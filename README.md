@@ -1,17 +1,13 @@
-# ram_notes
+# RAM-Notes
 
-A new Flutter project.
+Pure native Kotlin + classic Android Views working-memory app for ADHD focus (capped at 1 `NOW` card + 4 Parking Lot items).
 
-## Getting Started
-
-This project is a starting point for a Flutter application.
-
-A few resources to get you started if this is your first Flutter project:
-
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
-
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+- **Stack:** Kotlin (JVM 17), `android.app.Activity`, `android.widget.*`, `SQLiteOpenHelper`, `AppWidgetProvider`, `TileService`. Zero Flutter/Compose/AndroidX/Coroutines.
+- **Storage:** `<4 KB` atomic `hot_state.json` + lazy `archive.db` (SQLite).
+- **Build & Test:**
+  ```bash
+  cd android
+  ./gradlew :app:testDebugUnitTest
+  ./gradlew :app:assembleRelease
+  ```
+- **Docs:** [Architecture](docs/00_ARCHITECTURE_DECISION_RECORD.md) · [Data & Lifecycle](docs/01_DATA_AND_STORAGE_SPEC.md) · [UI Spec](docs/02_UI_AND_FEATURE_PARITY_SPEC.md) · [Archive](docs/archive/)
