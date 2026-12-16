@@ -1,5 +1,6 @@
 package com.ramnotes.ram_notes.data
 
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -216,5 +217,114 @@ class RamNotesRepositoryTest {
             listOf("Bump version", "Write notes", "Run tests"),
             afterUncheck.orderedSubTasks.map { it.title }
         )
+    }
+
+    @Test
+    fun multipleBuckets_createRenameMoveDelete_andPersist() {
+        val deadline = nowMs + 2L * 86_400_000L
+        val (s1, workBucket) = repo.createBucket("Work")
+        assertEquals(2, s1.buckets.size)
+        assertEquals("Work", workBucket.name)
+
+        // Rename default and second bucket
+        val defaultId = s1.buckets.first().id
+        repo.renameBucket(defaultId, "Personal")
+        repo.renameBucket(workBucket.id, "Deep Work")
+        // Blank rename is ignored
+        val afterBlankRename = repo.renameBucket(workBucket.id, "   ")
+        assertEquals("Personal", afterBlankRename.bucketById(defaultId)?.name)
+        assertEquals("Deep Work", afterBlankRename.bucketById(workBucket.id)?.name)
+
+        // Add tasks to separate buckets
+        repo.addTask("Buy milk", takeTimeMinutes = 15, deadlineAtMs = deadline, bucketId = defaultId)
+        val afterWorkAdd = repo.addTask("Ship release", takeTimeMinutes = 45, deadlineAtMs = deadline, bucketId = workBucket.id)
+        assertEquals(listOf("Buy milk"), afterWorkAdd.bucketById(defaultId)?.orderedTasks?.map { it.title })
+        assertEquals(listOf("Ship release"), afterWorkAdd.bucketById(workBucket.id)?.orderedTasks?.map { it.title })
+
+        // Move task from Personal to Deep Work via updateTask(targetBucketId)
+        val milkTaskId = afterWorkAdd.bucketById(defaultId)!!.tasks.first().id
+        val afterMove = repo.updateTask(
+            taskId = milkTaskId,
+            title = "Buy coffee for office",
+            description = "",
+            takeTimeMinutes = 10,
+            deadlineAtMs = deadline,
+            targetBucketId = workBucket.id
+        )
+        assertTrue(afterMove.bucketById(defaultId)!!.tasks.isEmpty())
+        assertEquals(
+            listOf("Buy coffee for office", "Ship release"),
+            afterMove.bucketById(workBucket.id)!!.orderedTasks.map { it.title }
+        )
+
+        // Persist across reload
+        val reloaded = HotStateStore(tempDir) { nowMs }.read()
+        assertEquals(2, reloaded.buckets.size)
+        assertEquals("Personal", reloaded.buckets[0].name)
+        assertEquals("Deep Work", reloaded.buckets[1].name)
+        assertEquals(2, reloaded.buckets[1].tasks.size)
+
+        // Deleting one bucket works; cannot delete the last remaining bucket
+        val afterDeleteWork = repo.deleteBucket(workBucket.id)
+        assertEquals(1, afterDeleteWork.buckets.size)
+        val afterDeleteLast = repo.deleteBucket(defaultId)
+        assertEquals(1, afterDeleteLast.buckets.size)
+    }
+
+    @Test
+    fun widgetBindings_mapSeparateWidgetsToSeparateBuckets_andCleanUp() {
+        val deadline = nowMs + 86_400_000L
+        val (_, bucketA) = repo.createBucket("Morning")
+        val (_, bucketB) = repo.createBucket("Evening")
+        val defaultId = repo.loadState().buckets.first().id
+
+        repo.addTask("Stretch", takeTimeMinutes = 10, deadlineAtMs = deadline, bucketId = bucketA.id)
+        repo.addTask("Read", takeTimeMinutes = 20, deadlineAtMs = deadline, bucketId = bucketB.id)
+
+        repo.bindWidgetToBucket(appWidgetId = 101, bucketId = bucketA.id)
+        val boundState = repo.bindWidgetToBucket(appWidgetId = 102, bucketId = bucketB.id)
+
+        assertEquals("Morning", boundState.bucketForWidget(101).name)
+        assertEquals(listOf("Stretch"), boundState.bucketForWidget(101).orderedTasks.map { it.title })
+
+        assertEquals("Evening", boundState.bucketForWidget(102).name)
+        assertEquals(listOf("Read"), boundState.bucketForWidget(102).orderedTasks.map { it.title })
+
+        // Unbound widget falls back to default/first bucket
+        assertEquals(defaultId, boundState.bucketForWidget(999).id)
+
+        // Deleting bucketA cleans up widget 101 binding and falls back to default bucket
+        val afterBucketDelete = repo.deleteBucket(bucketA.id)
+        assertFalse(afterBucketDelete.widgetBucketMap.containsKey(101))
+        assertEquals(bucketB.id, afterBucketDelete.widgetBucketMap[102])
+        assertEquals(defaultId, afterBucketDelete.bucketForWidget(101).id)
+
+        // Unbinding widget 102 removes it from widgetBucketMap
+        val afterUnbind = repo.unbindWidgets(intArrayOf(102))
+        assertFalse(afterUnbind.widgetBucketMap.containsKey(102))
+    }
+
+    @Test
+    fun hotState_migratesLegacyV3TopLevelTasksIntoDefaultBucket() {
+        val taskJson = TaskNote(
+            id = "task_legacy_1",
+            title = "Legacy Task",
+            description = "From v3",
+            takeTimeMinutes = 25,
+            deadlineAtMs = nowMs + 86_400_000L,
+            createdAtMs = nowMs,
+            updatedAtMs = nowMs
+        ).toJson()
+
+        val legacyV3 = JSONObject()
+            .put("version", 3)
+            .put("tasks", JSONArray().put(taskJson))
+            .put("timer", RunwayTimerState.initial(30).toJson())
+
+        val parsed = HotState.fromJson(legacyV3)
+        assertEquals(1, parsed.buckets.size)
+        assertEquals(TaskBucket.DEFAULT_BUCKET_NAME, parsed.buckets.first().name)
+        assertEquals(listOf("Legacy Task"), parsed.buckets.first().orderedTasks.map { it.title })
+        assertEquals(30, parsed.timer.durationMinutes)
     }
 }

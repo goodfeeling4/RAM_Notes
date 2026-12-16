@@ -16,6 +16,7 @@ import android.widget.Spinner
 import android.widget.TextView
 import android.widget.TimePicker
 import com.ramnotes.ram_notes.data.SubTask
+import com.ramnotes.ram_notes.data.TaskBucket
 import com.ramnotes.ram_notes.data.TaskNote
 import com.ramnotes.ram_notes.data.formatMinutesLabel
 import java.text.SimpleDateFormat
@@ -27,7 +28,8 @@ data class TaskFormData(
     val description: String,
     val takeTimeMinutes: Int,
     val deadlineAtMs: Long,
-    val subtasks: List<SubTask>
+    val subtasks: List<SubTask>,
+    val bucketId: String?
 )
 
 /**
@@ -36,9 +38,13 @@ data class TaskFormData(
 class TaskFormBinder(
     private val context: Context,
     rootView: View,
-    existing: TaskNote? = null
+    existing: TaskNote? = null,
+    private val buckets: List<TaskBucket> = emptyList(),
+    initialBucketId: String? = null
 ) {
     private val scrollView: ScrollView? = rootView as? ScrollView
+    private val bucketRow: View = rootView.findViewById(R.id.task_bucket_row)
+    private val bucketSpinner: Spinner = rootView.findViewById(R.id.task_bucket_spinner)
     val titleInput: EditText = rootView.findViewById(R.id.task_title_input)
     private val descInput: EditText = rootView.findViewById(R.id.task_desc_input)
     private val subtasksContainer: LinearLayout = rootView.findViewById(R.id.task_subtasks_list_container)
@@ -69,7 +75,28 @@ class TaskFormBinder(
 
     init {
         val heading = rootView.findViewById<TextView>(R.id.task_editor_heading)
-        heading.text = if (existing != null) "Edit Task" else "Add Task"
+        val initialBucket = buckets.firstOrNull { it.id == initialBucketId } ?: buckets.firstOrNull()
+        heading.text = when {
+            existing != null -> "Edit Task"
+            initialBucket != null && buckets.size <= 1 -> "Add to ${initialBucket.name}"
+            else -> "Add Task"
+        }
+
+        if (buckets.size > 1) {
+            bucketRow.visibility = View.VISIBLE
+            val bucketAdapter = ArrayAdapter(
+                context,
+                R.layout.spinner_time_item,
+                buckets.map { it.name }
+            ).apply {
+                setDropDownViewResource(R.layout.spinner_time_dropdown_item)
+            }
+            bucketSpinner.adapter = bucketAdapter
+            val selectedIdx = buckets.indexOfFirst { it.id == initialBucket?.id }.coerceAtLeast(0)
+            bucketSpinner.setSelection(selectedIdx, false)
+        } else {
+            bucketRow.visibility = View.GONE
+        }
 
         val initialMinutes = existing?.takeTimeMinutes ?: TaskNote.DEFAULT_TAKE_TIME_MINUTES
         if (existing != null) {
@@ -289,6 +316,13 @@ class TaskFormBinder(
         timeBtn.text = timeFmt.format(deadlineCal.time)
     }
 
+    private fun selectedBucketId(): String? {
+        if (buckets.isEmpty()) return null
+        if (buckets.size == 1) return buckets.first().id
+        val idx = bucketSpinner.selectedItemPosition
+        return buckets.getOrNull(idx)?.id ?: buckets.first().id
+    }
+
     fun readFormOrNull(): TaskFormData? {
         val title = titleInput.text?.toString()?.trim().orEmpty()
         if (title.isEmpty()) {
@@ -301,7 +335,8 @@ class TaskFormBinder(
             description = descInput.text?.toString()?.trim().orEmpty(),
             takeTimeMinutes = selectedMainMinutes(),
             deadlineAtMs = deadlineCal.timeInMillis,
-            subtasks = subtasksDraft.toList()
+            subtasks = subtasksDraft.toList(),
+            bucketId = selectedBucketId()
         )
     }
 

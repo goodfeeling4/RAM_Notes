@@ -1,5 +1,6 @@
 package com.ramnotes.ram_notes
 
+import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Paint
@@ -12,7 +13,27 @@ import com.ramnotes.ram_notes.data.TaskNote
 
 class RamNotesWidgetService : RemoteViewsService() {
     override fun onGetViewFactory(intent: Intent): RemoteViewsFactory {
-        return TaskBucketRemoteViewsFactory(applicationContext)
+        val appWidgetId = intent.getIntExtra(
+            AppWidgetManager.EXTRA_APPWIDGET_ID,
+            AppWidgetManager.INVALID_APPWIDGET_ID
+        )
+        return TaskBucketRemoteViewsFactory(applicationContext, appWidgetId)
+    }
+
+    companion object {
+        val BLUE_BG_DRAWABLES = intArrayOf(
+            R.drawable.widget_blue_00,
+            R.drawable.widget_blue_01,
+            R.drawable.widget_blue_02,
+            R.drawable.widget_blue_03,
+            R.drawable.widget_blue_04,
+            R.drawable.widget_blue_05,
+            R.drawable.widget_blue_06,
+            R.drawable.widget_blue_07,
+            R.drawable.widget_blue_08,
+            R.drawable.widget_blue_09,
+            R.drawable.widget_blue_10
+        )
     }
 }
 
@@ -22,9 +43,11 @@ private sealed class WidgetBucketRow {
 }
 
 private class TaskBucketRemoteViewsFactory(
-    private val context: Context
+    private val context: Context,
+    private val appWidgetId: Int
 ) : RemoteViewsService.RemoteViewsFactory {
 
+    private var currentBucketId: String = ""
     private var rows: List<WidgetBucketRow> = emptyList()
 
     override fun onCreate() {
@@ -36,9 +59,11 @@ private class TaskBucketRemoteViewsFactory(
     }
 
     private fun reloadRows() {
-        val orderedTasks = RamNotesRepository.getInstance(context).loadState().orderedTasks
+        val state = RamNotesRepository.getInstance(context).loadState()
+        val bucket = state.bucketForWidget(appWidgetId)
+        currentBucketId = bucket.id
         val nextRows = mutableListOf<WidgetBucketRow>()
-        for (task in orderedTasks) {
+        for (task in bucket.orderedTasks) {
             nextRows.add(WidgetBucketRow.MainTaskRow(task))
             if (task.isSubNotesVisible) {
                 for (sub in task.orderedSubTasks) {
@@ -71,7 +96,11 @@ private class TaskBucketRemoteViewsFactory(
         val level = task.deadlineColorLevel(nowMs)
         val useLightText = task.usesLightTextOnCard(nowMs)
 
-        views.setInt(R.id.widget_item_root, "setBackgroundResource", BLUE_BG_DRAWABLES[level])
+        views.setInt(
+            R.id.widget_item_root,
+            "setBackgroundResource",
+            RamNotesWidgetService.BLUE_BG_DRAWABLES[level]
+        )
 
         val primaryColor = context.getColor(
             if (useLightText) R.color.widget_on_blue_primary else R.color.widget_text_primary
@@ -91,6 +120,8 @@ private class TaskBucketRemoteViewsFactory(
 
         views.setTextViewText(R.id.widget_item_deadline, "· ${task.formattedDeadline(nowMs)}")
         views.setTextColor(R.id.widget_item_deadline, secondaryColor)
+
+        views.setViewVisibility(R.id.widget_item_edit, View.GONE)
 
         if (task.hasSubNotes) {
             views.setViewVisibility(R.id.widget_item_toggle_subnotes, View.VISIBLE)
@@ -112,6 +143,7 @@ private class TaskBucketRemoteViewsFactory(
 
             val toggleFillIn = Intent().apply {
                 putExtra(RamNotesWidgetProvider.EXTRA_SUB_ACTION, RamNotesWidgetProvider.SUB_ACTION_TOGGLE_SUBNOTES)
+                putExtra(RamNotesWidgetProvider.EXTRA_BUCKET_ID, currentBucketId)
                 putExtra(RamNotesWidgetProvider.EXTRA_TASK_ID, task.id)
             }
             views.setOnClickFillInIntent(R.id.widget_item_toggle_subnotes, toggleFillIn)
@@ -126,6 +158,7 @@ private class TaskBucketRemoteViewsFactory(
         )
         val doneFillIn = Intent().apply {
             putExtra(RamNotesWidgetProvider.EXTRA_SUB_ACTION, RamNotesWidgetProvider.SUB_ACTION_DELETE_TASK)
+            putExtra(RamNotesWidgetProvider.EXTRA_BUCKET_ID, currentBucketId)
             putExtra(RamNotesWidgetProvider.EXTRA_TASK_ID, task.id)
         }
         views.setOnClickFillInIntent(R.id.widget_item_done, doneFillIn)
@@ -139,7 +172,11 @@ private class TaskBucketRemoteViewsFactory(
         val useLightText = parent.usesLightTextOnCard(nowMs)
 
         // Subtask has no independent deadline; its blue intensity depends on the main task.
-        views.setInt(R.id.widget_subtask_row, "setBackgroundResource", BLUE_BG_DRAWABLES[level])
+        views.setInt(
+            R.id.widget_subtask_row,
+            "setBackgroundResource",
+            RamNotesWidgetService.BLUE_BG_DRAWABLES[level]
+        )
 
         val checkboxRes = when {
             subTask.done && useLightText -> R.drawable.ic_checkbox_on_white
@@ -183,6 +220,7 @@ private class TaskBucketRemoteViewsFactory(
 
         val toggleSubTaskFillIn = Intent().apply {
             putExtra(RamNotesWidgetProvider.EXTRA_SUB_ACTION, RamNotesWidgetProvider.SUB_ACTION_TOGGLE_SUBTASK)
+            putExtra(RamNotesWidgetProvider.EXTRA_BUCKET_ID, currentBucketId)
             putExtra(RamNotesWidgetProvider.EXTRA_TASK_ID, parent.id)
             putExtra(RamNotesWidgetProvider.EXTRA_SUBTASK_ID, subTask.id)
         }
@@ -204,20 +242,4 @@ private class TaskBucketRemoteViewsFactory(
     }
 
     override fun hasStableIds(): Boolean = true
-
-    companion object {
-        private val BLUE_BG_DRAWABLES = intArrayOf(
-            R.drawable.widget_blue_00,
-            R.drawable.widget_blue_01,
-            R.drawable.widget_blue_02,
-            R.drawable.widget_blue_03,
-            R.drawable.widget_blue_04,
-            R.drawable.widget_blue_05,
-            R.drawable.widget_blue_06,
-            R.drawable.widget_blue_07,
-            R.drawable.widget_blue_08,
-            R.drawable.widget_blue_09,
-            R.drawable.widget_blue_10
-        )
-    }
 }

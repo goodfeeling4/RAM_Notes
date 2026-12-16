@@ -41,18 +41,82 @@ class RamNotesRepository(
 
     fun loadState(): HotState = hotStore.read()
 
+    fun addBucket(name: String): HotState = createBucket(name).first
+
+    fun createBucket(name: String): Pair<HotState, TaskBucket> {
+        val cleanName = name.trim()
+        var createdBucket: TaskBucket? = null
+        val updated = mutate { state, nowMs ->
+            val resolvedName = cleanName.ifEmpty { "Bucket ${state.buckets.size + 1}" }
+            val bucket = TaskBucket(
+                id = nextId("bucket", nowMs),
+                name = resolvedName,
+                tasks = emptyList(),
+                createdAtMs = nowMs
+            )
+            createdBucket = bucket
+            state.copy(buckets = state.buckets + bucket)
+        }
+        return updated to (createdBucket ?: updated.buckets.last())
+    }
+
+    fun renameBucket(bucketId: String, newName: String): HotState {
+        val cleanName = newName.trim()
+        if (cleanName.isEmpty()) return loadState()
+        return mutate { state, _ ->
+            var changed = false
+            val nextBuckets = state.buckets.map { bucket ->
+                if (bucket.id == bucketId && bucket.name != cleanName) {
+                    changed = true
+                    bucket.copy(name = cleanName)
+                } else {
+                    bucket
+                }
+            }
+            if (changed) state.copy(buckets = nextBuckets) else state
+        }
+    }
+
+    fun deleteBucket(bucketId: String): HotState = mutate { state, _ ->
+        if (state.buckets.size <= 1) return@mutate state
+        val nextBuckets = state.buckets.filterNot { it.id == bucketId }
+        if (nextBuckets.size == state.buckets.size) return@mutate state
+        val nextBindings = state.widgetBucketMap.filterValues { it != bucketId }
+        state.copy(buckets = nextBuckets, widgetBucketMap = nextBindings)
+    }
+
+    fun bindWidgetToBucket(appWidgetId: Int, bucketId: String): HotState {
+        if (appWidgetId == 0) return loadState()
+        return mutate { state, _ ->
+            if (state.bucketById(bucketId) == null) return@mutate state
+            if (state.widgetBucketMap[appWidgetId] == bucketId) return@mutate state
+            state.copy(widgetBucketMap = state.widgetBucketMap + (appWidgetId to bucketId))
+        }
+    }
+
+    fun unbindWidgets(appWidgetIds: IntArray): HotState {
+        if (appWidgetIds.isEmpty()) return loadState()
+        val idSet = appWidgetIds.toSet()
+        return mutate { state, _ ->
+            val nextBindings = state.widgetBucketMap.filterKeys { it !in idSet }
+            if (nextBindings.size == state.widgetBucketMap.size) state else state.copy(widgetBucketMap = nextBindings)
+        }
+    }
+
     fun addTask(
         title: String,
         description: String = "",
         takeTimeMinutes: Int = TaskNote.DEFAULT_TAKE_TIME_MINUTES,
         deadlineAtMs: Long,
-        subtasks: List<SubTask> = emptyList()
+        subtasks: List<SubTask> = emptyList(),
+        bucketId: String? = null
     ): HotState {
         val cleanTitle = title.trim()
         if (cleanTitle.isEmpty()) return loadState()
         val cleanDesc = description.trim()
         val cleanMinutes = takeTimeMinutes.coerceAtLeast(1)
         return mutate { state, nowMs ->
+            val targetBucket = state.bucketOrDefault(bucketId)
             val note = TaskNote(
                 id = nextId("task", nowMs),
                 title = cleanTitle,
@@ -64,7 +128,14 @@ class RamNotesRepository(
                 isSubNotesVisible = false,
                 subtasks = normalizeSubTasks(subtasks, nowMs)
             )
-            state.copy(tasks = state.tasks + note)
+            val nextBuckets = state.buckets.map { bucket ->
+                if (bucket.id == targetBucket.id) {
+                    bucket.copy(tasks = bucket.tasks + note)
+                } else {
+                    bucket
+                }
+            }
+            state.copy(buckets = nextBuckets)
         }
     }
 
@@ -74,58 +145,99 @@ class RamNotesRepository(
         description: String,
         takeTimeMinutes: Int,
         deadlineAtMs: Long,
-        subtasks: List<SubTask> = emptyList()
+        subtasks: List<SubTask> = emptyList(),
+        targetBucketId: String? = null
     ): HotState {
         val cleanTitle = title.trim()
         if (cleanTitle.isEmpty()) return loadState()
         val cleanDesc = description.trim()
         val cleanMinutes = takeTimeMinutes.coerceAtLeast(1)
         return mutate { state, nowMs ->
-            val nextTasks = state.tasks.map { task ->
-                if (task.id == taskId) {
-                    task.copy(
-                        title = cleanTitle,
-                        description = cleanDesc,
-                        takeTimeMinutes = cleanMinutes,
-                        deadlineAtMs = deadlineAtMs,
-                        updatedAtMs = nowMs,
-                        subtasks = normalizeSubTasks(subtasks, nowMs)
-                    )
-                } else {
-                    task
+            val sourceBucket = state.findBucketContainingTask(taskId) ?: return@mutate state
+            val resolvedTargetId = targetBucketId?.takeIf { state.bucketById(it) != null } ?: sourceBucket.id
+            val existingTask = sourceBucket.tasks.firstOrNull { it.id == taskId } ?: return@mutate state
+            val updatedTask = existingTask.copy(
+                title = cleanTitle,
+                description = cleanDesc,
+                takeTimeMinutes = cleanMinutes,
+                deadlineAtMs = deadlineAtMs,
+                updatedAtMs = nowMs,
+                subtasks = normalizeSubTasks(subtasks, nowMs)
+            )
+
+            val nextBuckets = if (resolvedTargetId == sourceBucket.id) {
+                state.buckets.map { bucket ->
+                    if (bucket.id == sourceBucket.id) {
+                        bucket.copy(tasks = bucket.tasks.map { if (it.id == taskId) updatedTask else it })
+                    } else {
+                        bucket
+                    }
+                }
+            } else {
+                state.buckets.map { bucket ->
+                    when (bucket.id) {
+                        sourceBucket.id -> bucket.copy(tasks = bucket.tasks.filterNot { it.id == taskId })
+                        resolvedTargetId -> bucket.copy(tasks = bucket.tasks + updatedTask)
+                        else -> bucket
+                    }
                 }
             }
-            state.copy(tasks = nextTasks)
+            state.copy(buckets = nextBuckets)
         }
     }
 
-    fun deleteTask(taskId: String): HotState = mutate { state, _ ->
-        state.copy(tasks = state.tasks.filterNot { it.id == taskId })
-    }
-
-    fun toggleTaskSubNotes(taskId: String): HotState = mutate { state, _ ->
-        val nextTasks = state.tasks.map { task ->
-            if (task.id == taskId && task.hasSubNotes) {
-                task.copy(isSubNotesVisible = !task.isSubNotesVisible)
+    fun deleteTask(taskId: String, bucketId: String? = null): HotState = mutate { state, _ ->
+        val nextBuckets = state.buckets.map { bucket ->
+            if (bucketId == null || bucket.id == bucketId) {
+                bucket.copy(tasks = bucket.tasks.filterNot { it.id == taskId })
             } else {
-                task
+                bucket
             }
         }
-        state.copy(tasks = nextTasks)
+        state.copy(buckets = nextBuckets)
     }
 
-    fun toggleSubTaskDone(taskId: String, subTaskId: String): HotState = mutate { state, nowMs ->
-        val nextTasks = state.tasks.map { task ->
-            if (task.id == taskId) {
-                val nextSubs = task.subtasks.map { sub ->
-                    if (sub.id == subTaskId) sub.copy(done = !sub.done) else sub
+    fun toggleTaskSubNotes(taskId: String, bucketId: String? = null): HotState = mutate { state, _ ->
+        val nextBuckets = state.buckets.map { bucket ->
+            if (bucketId == null || bucket.id == bucketId) {
+                val nextTasks = bucket.tasks.map { task ->
+                    if (task.id == taskId && task.hasSubNotes) {
+                        task.copy(isSubNotesVisible = !task.isSubNotesVisible)
+                    } else {
+                        task
+                    }
                 }
-                task.copy(subtasks = nextSubs, updatedAtMs = nowMs)
+                bucket.copy(tasks = nextTasks)
             } else {
-                task
+                bucket
             }
         }
-        state.copy(tasks = nextTasks)
+        state.copy(buckets = nextBuckets)
+    }
+
+    fun toggleSubTaskDone(
+        taskId: String,
+        subTaskId: String,
+        bucketId: String? = null
+    ): HotState = mutate { state, nowMs ->
+        val nextBuckets = state.buckets.map { bucket ->
+            if (bucketId == null || bucket.id == bucketId) {
+                val nextTasks = bucket.tasks.map { task ->
+                    if (task.id == taskId) {
+                        val nextSubs = task.subtasks.map { sub ->
+                            if (sub.id == subTaskId) sub.copy(done = !sub.done) else sub
+                        }
+                        task.copy(subtasks = nextSubs, updatedAtMs = nowMs)
+                    } else {
+                        task
+                    }
+                }
+                bucket.copy(tasks = nextTasks)
+            } else {
+                bucket
+            }
+        }
+        state.copy(buckets = nextBuckets)
     }
 
     fun setTimerPreset(minutes: Int): HotState = mutateTimer { state, _ ->

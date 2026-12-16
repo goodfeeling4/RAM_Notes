@@ -9,11 +9,12 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.widget.RemoteViews
+import com.ramnotes.ram_notes.data.HotState
 import com.ramnotes.ram_notes.data.RamNotesRepository
 
 /**
- * Home-screen widget hosting the ordered task-notes bucket.
- * Uses data-changed notifications for list rows and launches QuickCaptureActivity or MainActivity.
+ * Home-screen widget hosting a single task bucket.
+ * Each widget instance binds to a specific bucket ID and displays its editable name at top center.
  */
 class RamNotesWidgetProvider : AppWidgetProvider() {
 
@@ -22,37 +23,58 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray
     ) {
+        if (appWidgetIds.isEmpty()) return
+        val state = RamNotesRepository.getInstance(context).loadState()
         for (appWidgetId in appWidgetIds) {
-            updateSingleWidget(context, appWidgetManager, appWidgetId)
+            updateSingleWidget(context, appWidgetManager, appWidgetId, state)
         }
+        appWidgetManager.notifyAppWidgetViewDataChanged(appWidgetIds, R.id.widget_notes_list)
+    }
+
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        super.onDeleted(context, appWidgetIds)
         if (appWidgetIds.isNotEmpty()) {
-            appWidgetManager.notifyAppWidgetViewDataChanged(appWidgetIds, R.id.widget_notes_list)
+            RamNotesRepository.getInstance(context).unbindWidgets(appWidgetIds)
         }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
-        if (intent.action != ACTION_LIST_ITEM_CLICK) return
-
         val repo = RamNotesRepository.getInstance(context)
-        when (intent.getStringExtra(EXTRA_SUB_ACTION)) {
-            SUB_ACTION_TOGGLE_SUBNOTES -> {
-                val taskId = intent.getStringExtra(EXTRA_TASK_ID).orEmpty()
-                if (taskId.isNotEmpty()) {
-                    repo.toggleTaskSubNotes(taskId)
+        when (intent.action) {
+            ACTION_LIST_ITEM_CLICK -> {
+                val bucketId = intent.getStringExtra(EXTRA_BUCKET_ID)
+                when (intent.getStringExtra(EXTRA_SUB_ACTION)) {
+                    SUB_ACTION_TOGGLE_SUBNOTES -> {
+                        val taskId = intent.getStringExtra(EXTRA_TASK_ID).orEmpty()
+                        if (taskId.isNotEmpty()) {
+                            repo.toggleTaskSubNotes(taskId, bucketId = bucketId)
+                        }
+                    }
+                    SUB_ACTION_DELETE_TASK -> {
+                        val taskId = intent.getStringExtra(EXTRA_TASK_ID).orEmpty()
+                        if (taskId.isNotEmpty()) {
+                            repo.deleteTask(taskId, bucketId = bucketId)
+                        }
+                    }
+                    SUB_ACTION_TOGGLE_SUBTASK -> {
+                        val taskId = intent.getStringExtra(EXTRA_TASK_ID).orEmpty()
+                        val subTaskId = intent.getStringExtra(EXTRA_SUBTASK_ID).orEmpty()
+                        if (taskId.isNotEmpty() && subTaskId.isNotEmpty()) {
+                            repo.toggleSubTaskDone(taskId, subTaskId, bucketId = bucketId)
+                        }
+                    }
                 }
             }
-            SUB_ACTION_DELETE_TASK -> {
-                val taskId = intent.getStringExtra(EXTRA_TASK_ID).orEmpty()
-                if (taskId.isNotEmpty()) {
-                    repo.deleteTask(taskId)
-                }
-            }
-            SUB_ACTION_TOGGLE_SUBTASK -> {
-                val taskId = intent.getStringExtra(EXTRA_TASK_ID).orEmpty()
-                val subTaskId = intent.getStringExtra(EXTRA_SUBTASK_ID).orEmpty()
-                if (taskId.isNotEmpty() && subTaskId.isNotEmpty()) {
-                    repo.toggleSubTaskDone(taskId, subTaskId)
+            ACTION_WIDGET_PINNED -> {
+                val appWidgetId = intent.getIntExtra(
+                    AppWidgetManager.EXTRA_APPWIDGET_ID,
+                    AppWidgetManager.INVALID_APPWIDGET_ID
+                )
+                val bucketId = intent.getStringExtra(EXTRA_BUCKET_ID).orEmpty()
+                if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID && bucketId.isNotEmpty()) {
+                    repo.bindWidgetToBucket(appWidgetId, bucketId)
+                    updateWidgetsForIds(context, intArrayOf(appWidgetId))
                 }
             }
         }
@@ -60,8 +82,10 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
 
     companion object {
         const val ACTION_LIST_ITEM_CLICK = "com.ramnotes.ram_notes.ACTION_LIST_ITEM_CLICK"
+        const val ACTION_WIDGET_PINNED = "com.ramnotes.ram_notes.ACTION_WIDGET_PINNED"
 
         const val EXTRA_SUB_ACTION = "extra_sub_action"
+        const val EXTRA_BUCKET_ID = "extra_bucket_id"
         const val EXTRA_TASK_ID = "extra_task_id"
         const val EXTRA_SUBTASK_ID = "extra_subtask_id"
 
@@ -74,41 +98,99 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
             val component = ComponentName(context, RamNotesWidgetProvider::class.java)
             val ids = manager.getAppWidgetIds(component)
             if (ids.isNotEmpty()) {
+                val state = RamNotesRepository.getInstance(context).loadState()
+                for (id in ids) {
+                    partiallyUpdateWidgetHeader(context, manager, id, state)
+                }
                 manager.notifyAppWidgetViewDataChanged(ids, R.id.widget_notes_list)
             }
+        }
+
+        fun updateWidgetsForIds(context: Context, appWidgetIds: IntArray) {
+            if (appWidgetIds.isEmpty()) return
+            val manager = AppWidgetManager.getInstance(context)
+            val state = RamNotesRepository.getInstance(context).loadState()
+            for (id in appWidgetIds) {
+                updateSingleWidget(context, manager, id, state)
+            }
+            manager.notifyAppWidgetViewDataChanged(appWidgetIds, R.id.widget_notes_list)
+        }
+
+        private fun buildOpenAppPendingIntent(
+            context: Context,
+            appWidgetId: Int,
+            bucketId: String
+        ): PendingIntent {
+            val openAppIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                data = Uri.parse("ramnotes://widget/$appWidgetId/open")
+                putExtra(MainActivity.EXTRA_BUCKET_ID, bucketId)
+            }
+            return PendingIntent.getActivity(
+                context,
+                appWidgetId * 10 + 1,
+                openAppIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+
+        private fun buildQuickAddPendingIntent(
+            context: Context,
+            appWidgetId: Int,
+            bucketId: String
+        ): PendingIntent {
+            val quickAddIntent = Intent(context, QuickCaptureActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                data = Uri.parse("ramnotes://widget/$appWidgetId/add")
+                putExtra(QuickCaptureActivity.EXTRA_BUCKET_ID, bucketId)
+            }
+            return PendingIntent.getActivity(
+                context,
+                appWidgetId * 10 + 2,
+                quickAddIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+
+        private fun partiallyUpdateWidgetHeader(
+            context: Context,
+            manager: AppWidgetManager,
+            appWidgetId: Int,
+            state: HotState
+        ) {
+            val bucket = state.bucketForWidget(appWidgetId)
+            val views = RemoteViews(context.packageName, R.layout.widget_ram_notes)
+            views.setTextViewText(R.id.widget_bucket_title, bucket.name)
+
+            val openAppPending = buildOpenAppPendingIntent(context, appWidgetId, bucket.id)
+            views.setOnClickPendingIntent(R.id.widget_btn_open_app, openAppPending)
+            views.setOnClickPendingIntent(
+                R.id.widget_btn_add_task,
+                buildQuickAddPendingIntent(context, appWidgetId, bucket.id)
+            )
+
+            manager.partiallyUpdateAppWidget(appWidgetId, views)
         }
 
         private fun updateSingleWidget(
             context: Context,
             manager: AppWidgetManager,
-            appWidgetId: Int
+            appWidgetId: Int,
+            state: HotState
         ) {
+            val bucket = state.bucketForWidget(appWidgetId)
             val views = RemoteViews(context.packageName, R.layout.widget_ram_notes)
 
-            val openAppIntent = Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            }
-            val openAppPending = PendingIntent.getActivity(
-                context,
-                100,
-                openAppIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
+            views.setTextViewText(R.id.widget_bucket_title, bucket.name)
+
+            val openAppPending = buildOpenAppPendingIntent(context, appWidgetId, bucket.id)
             views.setOnClickPendingIntent(R.id.widget_btn_open_app, openAppPending)
 
-            // "+" button opens floating QuickCaptureActivity to add a new task
-            val quickAddIntent = Intent(context, QuickCaptureActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            }
-            val quickAddPending = PendingIntent.getActivity(
-                context,
-                101,
-                quickAddIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            views.setOnClickPendingIntent(
+                R.id.widget_btn_add_task,
+                buildQuickAddPendingIntent(context, appWidgetId, bucket.id)
             )
-            views.setOnClickPendingIntent(R.id.widget_btn_add_task, quickAddPending)
 
-            // Ordered notes bucket ListView
             val serviceIntent = Intent(context, RamNotesWidgetService::class.java).apply {
                 putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
                 data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
@@ -119,6 +201,7 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
             val listClickTemplateIntent = Intent(context, RamNotesWidgetProvider::class.java).apply {
                 action = ACTION_LIST_ITEM_CLICK
                 component = ComponentName(context, RamNotesWidgetProvider::class.java)
+                data = Uri.parse("ramnotes://widget/$appWidgetId/list")
             }
             val mutableFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 PendingIntent.FLAG_MUTABLE
@@ -127,7 +210,7 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
             }
             val listClickTemplatePending = PendingIntent.getBroadcast(
                 context,
-                500,
+                appWidgetId * 10 + 3,
                 listClickTemplateIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or mutableFlag
             )

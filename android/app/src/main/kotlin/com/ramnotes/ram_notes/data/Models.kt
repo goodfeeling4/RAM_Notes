@@ -289,10 +289,11 @@ data class TaskNote(
     }
 }
 
-data class HotState(
-    val version: Int = CURRENT_VERSION,
+data class TaskBucket(
+    val id: String,
+    val name: String,
     val tasks: List<TaskNote> = emptyList(),
-    val timer: RunwayTimerState = RunwayTimerState.initial()
+    val createdAtMs: Long = 0L
 ) {
     /**
      * Ordered bucket of tasks sorted by assigned task take-time ascending, then deadline, then creation.
@@ -310,21 +311,24 @@ data class HotState(
         val arr = JSONArray()
         tasks.forEach { arr.put(it.toJson()) }
         return JSONObject()
-            .put("version", version)
+            .put("id", id)
+            .put("name", name)
             .put("tasks", arr)
-            .put("timer", timer.toJson())
+            .put("createdAtMs", createdAtMs)
     }
 
     companion object {
-        const val CURRENT_VERSION = 3
+        const val DEFAULT_BUCKET_ID = "bucket_default"
+        const val DEFAULT_BUCKET_NAME = "Task Bucket"
 
-        fun initial(): HotState = HotState(
-            version = CURRENT_VERSION,
-            tasks = emptyList(),
-            timer = RunwayTimerState.initial()
+        fun default(tasks: List<TaskNote> = emptyList()): TaskBucket = TaskBucket(
+            id = DEFAULT_BUCKET_ID,
+            name = DEFAULT_BUCKET_NAME,
+            tasks = tasks,
+            createdAtMs = 0L
         )
 
-        fun fromJson(json: JSONObject): HotState {
+        fun fromJson(json: JSONObject): TaskBucket {
             val rawTasks = json.optJSONArray("tasks")
             val parsedTasks = mutableListOf<TaskNote>()
             if (rawTasks != null) {
@@ -336,11 +340,126 @@ data class HotState(
                     }
                 }
             }
+            val cleanId = json.optString("id", "").ifBlank { DEFAULT_BUCKET_ID }
+            val cleanName = json.optString("name", "").trim().ifBlank { DEFAULT_BUCKET_NAME }
+            return TaskBucket(
+                id = cleanId,
+                name = cleanName,
+                tasks = parsedTasks,
+                createdAtMs = json.optLong("createdAtMs", 0L)
+            )
+        }
+    }
+}
+
+data class HotState(
+    val version: Int = CURRENT_VERSION,
+    val buckets: List<TaskBucket> = listOf(TaskBucket.default()),
+    val widgetBucketMap: Map<Int, String> = emptyMap(),
+    val timer: RunwayTimerState = RunwayTimerState.initial()
+) {
+    /**
+     * Convenience accessor for the default/first bucket's tasks.
+     */
+    val tasks: List<TaskNote>
+        get() = buckets.firstOrNull()?.tasks.orEmpty()
+
+    /**
+     * Convenience accessor for the default/first bucket's ordered tasks.
+     */
+    val orderedTasks: List<TaskNote>
+        get() = buckets.firstOrNull()?.orderedTasks.orEmpty()
+
+    fun bucketById(bucketId: String?): TaskBucket? {
+        if (bucketId.isNullOrBlank()) return null
+        return buckets.firstOrNull { it.id == bucketId }
+    }
+
+    fun bucketOrDefault(bucketId: String?): TaskBucket {
+        return bucketById(bucketId) ?: buckets.firstOrNull() ?: TaskBucket.default()
+    }
+
+    fun bucketForWidget(appWidgetId: Int): TaskBucket {
+        val mappedBucketId = widgetBucketMap[appWidgetId]
+        return bucketOrDefault(mappedBucketId)
+    }
+
+    fun findBucketContainingTask(taskId: String): TaskBucket? {
+        return buckets.firstOrNull { bucket -> bucket.tasks.any { it.id == taskId } }
+    }
+
+    fun toJson(): JSONObject {
+        val bucketsArr = JSONArray()
+        buckets.forEach { bucketsArr.put(it.toJson()) }
+        val bindingsObj = JSONObject()
+        for ((widgetId, bucketId) in widgetBucketMap) {
+            bindingsObj.put(widgetId.toString(), bucketId)
+        }
+        return JSONObject()
+            .put("version", version)
+            .put("buckets", bucketsArr)
+            .put("widgetBindings", bindingsObj)
+            .put("timer", timer.toJson())
+    }
+
+    companion object {
+        const val CURRENT_VERSION = 4
+
+        fun initial(): HotState = HotState(
+            version = CURRENT_VERSION,
+            buckets = listOf(TaskBucket.default()),
+            widgetBucketMap = emptyMap(),
+            timer = RunwayTimerState.initial()
+        )
+
+        fun fromJson(json: JSONObject): HotState {
+            val parsedBuckets = mutableListOf<TaskBucket>()
+            val rawBuckets = json.optJSONArray("buckets")
+            if (rawBuckets != null) {
+                for (i in 0 until rawBuckets.length()) {
+                    val obj = rawBuckets.optJSONObject(i) ?: continue
+                    parsedBuckets.add(TaskBucket.fromJson(obj))
+                }
+            } else {
+                // Migrate v3 single-bucket top-level "tasks" array into default bucket
+                val rawTasks = json.optJSONArray("tasks")
+                val parsedTasks = mutableListOf<TaskNote>()
+                if (rawTasks != null) {
+                    for (i in 0 until rawTasks.length()) {
+                        val obj = rawTasks.optJSONObject(i) ?: continue
+                        val note = TaskNote.fromJson(obj)
+                        if (note.id.isNotBlank() && note.title.isNotBlank()) {
+                            parsedTasks.add(note)
+                        }
+                    }
+                }
+                parsedBuckets.add(TaskBucket.default(parsedTasks))
+            }
+
+            if (parsedBuckets.isEmpty()) {
+                parsedBuckets.add(TaskBucket.default())
+            }
+
+            val parsedBindings = mutableMapOf<Int, String>()
+            val bindingsObj = json.optJSONObject("widgetBindings")
+            if (bindingsObj != null) {
+                val keys = bindingsObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val widgetId = key.toIntOrNull() ?: continue
+                    val bucketId = bindingsObj.optString(key, "")
+                    if (bucketId.isNotBlank()) {
+                        parsedBindings[widgetId] = bucketId
+                    }
+                }
+            }
+
             val timerObj = json.optJSONObject("timer")
                 ?: json.optJSONObject("nowCard")?.optJSONObject("timer")
             return HotState(
                 version = CURRENT_VERSION,
-                tasks = parsedTasks,
+                buckets = parsedBuckets,
+                widgetBucketMap = parsedBindings,
                 timer = if (timerObj != null) RunwayTimerState.fromJson(timerObj) else RunwayTimerState.initial()
             )
         }

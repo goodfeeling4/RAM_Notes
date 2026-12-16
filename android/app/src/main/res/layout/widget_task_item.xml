@@ -75,6 +75,17 @@
             android:src="@drawable/ic_show_notes" />
 
         <ImageView
+            android:id="@+id/widget_item_edit"
+            android:layout_width="30dp"
+            android:layout_height="30dp"
+            android:layout_marginStart="2dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Edit task"
+            android:padding="6dp"
+            android:src="@drawable/ic_edit"
+            android:visibility="gone" />
+
+        <ImageView
             android:id="@+id/widget_item_done"
             android:layout_width="30dp"
             android:layout_height="30dp"

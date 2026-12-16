@@ -11,7 +11,7 @@ import android.view.inputmethod.InputMethodManager
 import com.ramnotes.ram_notes.data.RamNotesRepository
 
 /**
- * Translucent floating add-task overlay launched by widget `+` or Quick Settings tile.
+ * Translucent floating add-task overlay launched by a bucket widget `+` button or Quick Settings tile.
  */
 class QuickCaptureActivity : Activity() {
 
@@ -32,7 +32,17 @@ class QuickCaptureActivity : Activity() {
         val cancelBtn = findViewById<View>(R.id.quick_capture_cancel)
         val saveBtn = findViewById<View>(R.id.quick_capture_save)
 
-        binder = TaskFormBinder(this, formView, existing = null)
+        val repo = RamNotesRepository.getInstance(applicationContext)
+        val state = repo.loadState()
+        val initialBucketId = intent.getStringExtra(EXTRA_BUCKET_ID)
+
+        binder = TaskFormBinder(
+            context = this,
+            rootView = formView,
+            existing = null,
+            buckets = state.buckets,
+            initialBucketId = initialBucketId
+        )
 
         scrim.setOnClickListener { closeOverlay() }
         cancelBtn.setOnClickListener { closeOverlay() }
@@ -59,7 +69,8 @@ class QuickCaptureActivity : Activity() {
             description = form.description,
             takeTimeMinutes = form.takeTimeMinutes,
             deadlineAtMs = form.deadlineAtMs,
-            subtasks = form.subtasks
+            subtasks = form.subtasks,
+            bucketId = form.bucketId
         )
         closeOverlay()
     }
@@ -72,5 +83,9 @@ class QuickCaptureActivity : Activity() {
             @Suppress("DEPRECATION")
             overridePendingTransition(0, 0)
         }
+    }
+
+    companion object {
+        const val EXTRA_BUCKET_ID = "extra_bucket_id"
     }
 }

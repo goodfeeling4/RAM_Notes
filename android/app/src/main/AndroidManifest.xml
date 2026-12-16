@@ -28,6 +28,18 @@
             android:theme="@style/Theme.RamNotes.QuickCapture"
             android:windowSoftInputMode="stateAlwaysVisible|adjustResize" />
 
+        <!-- Per-widget bucket picker when placing or reconfiguring a task bucket widget -->
+        <activity
+            android:name=".WidgetConfigureActivity"
+            android:exported="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.RamNotes"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
         <!-- Home-screen notes widget -->
         <receiver
             android:name=".RamNotesWidgetProvider"
@@ -36,6 +48,7 @@
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="com.ramnotes.ram_notes.ACTION_LIST_ITEM_CLICK" />
+                <action android:name="com.ramnotes.ram_notes.ACTION_WIDGET_PINNED" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
