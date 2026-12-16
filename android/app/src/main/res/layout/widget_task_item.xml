@@ -62,12 +62,13 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- ImageView (non-focusable) so ListView fill-in clicks always work reliably -->
+        <!-- ImageView (non-focusable) with borderless icon ripple just like in app -->
         <ImageView
             android:id="@+id/widget_item_toggle_subnotes"
             android:layout_width="30dp"
             android:layout_height="30dp"
             android:layout_marginStart="4dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
             android:contentDescription="Show or hide sub-notes"
             android:padding="5dp"
             android:src="@drawable/ic_show_notes" />
@@ -77,6 +78,7 @@
             android:layout_width="30dp"
             android:layout_height="30dp"
             android:layout_marginStart="2dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
             android:contentDescription="Complete task"
             android:padding="6dp"
             android:src="@drawable/ic_done_dark" />

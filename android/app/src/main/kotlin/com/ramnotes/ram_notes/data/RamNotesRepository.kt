@@ -6,7 +6,8 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class RamNotesRepository(
     private val hotStore: HotStateStore,
-    private val onMutated: () -> Unit = {},
+    private val onTasksMutated: () -> Unit = {},
+    private val onTimerMutated: () -> Unit = {},
     private val nowProvider: () -> Long = { System.currentTimeMillis() }
 ) {
     private val seq = AtomicInteger(0)
@@ -91,15 +92,15 @@ class RamNotesRepository(
         state.copy(tasks = nextTasks)
     }
 
-    fun setTimerPreset(minutes: Int): HotState = mutate { state, _ ->
+    fun setTimerPreset(minutes: Int): HotState = mutateTimer { state, _ ->
         state.copy(timer = state.timer.reset(newDurationMinutes = minutes))
     }
 
-    fun startTimerWithDuration(minutes: Int): HotState = mutate { state, nowMs ->
+    fun startTimerWithDuration(minutes: Int): HotState = mutateTimer { state, nowMs ->
         state.copy(timer = RunwayTimerState.initial(minutes.coerceAtLeast(1)).start(nowMs))
     }
 
-    fun toggleTimerRunning(): HotState = mutate { state, nowMs ->
+    fun toggleTimerRunning(): HotState = mutateTimer { state, nowMs ->
         val timer = state.timer
         val nextTimer = if (timer.isRunning) {
             timer.pause(nowMs)
@@ -109,11 +110,11 @@ class RamNotesRepository(
         state.copy(timer = nextTimer)
     }
 
-    fun resetTimer(): HotState = mutate { state, _ ->
+    fun resetTimer(): HotState = mutateTimer { state, _ ->
         state.copy(timer = state.timer.reset())
     }
 
-    fun completeTimerIfExpired(): HotState = mutate { state, nowMs ->
+    fun completeTimerIfExpired(): HotState = mutateTimer { state, nowMs ->
         if (state.timer.isRunning && state.timer.isCompleted(nowMs)) {
             state.copy(timer = state.timer.pause(nowMs))
         } else {
@@ -123,7 +124,13 @@ class RamNotesRepository(
 
     private fun mutate(transform: (HotState, Long) -> HotState): HotState {
         val updated = hotStore.update(transform = transform)
-        onMutated()
+        onTasksMutated()
+        return updated
+    }
+
+    private fun mutateTimer(transform: (HotState, Long) -> HotState): HotState {
+        val updated = hotStore.update(transform = transform)
+        onTimerMutated()
         return updated
     }
 
@@ -136,7 +143,8 @@ class RamNotesRepository(
             return instance ?: synchronized(this) {
                 instance ?: RamNotesRepository(
                     hotStore = HotStateStore(appCtx.filesDir),
-                    onMutated = { RamNotesWidgetProvider.updateAllWidgets(appCtx) }
+                    onTasksMutated = { RamNotesWidgetProvider.updateTaskListWidgets(appCtx) },
+                    onTimerMutated = { RamNotesWidgetProvider.updateTimerWidgets(appCtx) }
                 ).also { instance = it }
             }
         }

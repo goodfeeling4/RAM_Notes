@@ -18,6 +18,7 @@ import com.ramnotes.ram_notes.data.RunwayTimerState
 
 /**
  * Home-screen widget hosting the countdown timer and the ordered task-notes bucket.
+ * Uses partial updates for timer controls and data-changed notifications for list rows.
  */
 class RamNotesWidgetProvider : AppWidgetProvider() {
 
@@ -65,20 +66,6 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
                             repo.deleteTask(taskId)
                         }
                     }
-                    SUB_ACTION_START_TASK_TIMER -> {
-                        val mins = intent.getIntExtra(EXTRA_TAKE_MINUTES, 25)
-                        repo.startTimerWithDuration(mins)
-                    }
-                    SUB_ACTION_OPEN_TASK -> {
-                        val taskId = intent.getStringExtra(EXTRA_TASK_ID).orEmpty()
-                        val openIntent = Intent(context, MainActivity::class.java).apply {
-                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                            if (taskId.isNotEmpty()) {
-                                putExtra(MainActivity.EXTRA_EDIT_TASK_ID, taskId)
-                            }
-                        }
-                        context.startActivity(openIntent)
-                    }
                 }
             }
         }
@@ -94,12 +81,9 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
         const val EXTRA_PRESET_MINUTES = "extra_preset_minutes"
         const val EXTRA_SUB_ACTION = "extra_sub_action"
         const val EXTRA_TASK_ID = "extra_task_id"
-        const val EXTRA_TAKE_MINUTES = "extra_take_minutes"
 
         const val SUB_ACTION_TOGGLE_SUBNOTES = "toggle_subnotes"
         const val SUB_ACTION_DELETE_TASK = "delete_task"
-        const val SUB_ACTION_OPEN_TASK = "open_task"
-        const val SUB_ACTION_START_TASK_TIMER = "start_task_timer"
 
         private val PRESET_VIEW_IDS = mapOf(
             15 to R.id.widget_preset_15,
@@ -108,17 +92,31 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
             60 to R.id.widget_preset_60
         )
 
-        fun updateAllWidgets(context: Context) {
+        fun updateTaskListWidgets(context: Context) {
             val manager = AppWidgetManager.getInstance(context)
             val component = ComponentName(context, RamNotesWidgetProvider::class.java)
             val ids = manager.getAppWidgetIds(component)
             if (ids.isNotEmpty()) {
-                for (id in ids) {
-                    updateSingleWidget(context, manager, id)
-                }
                 manager.notifyAppWidgetViewDataChanged(ids, R.id.widget_notes_list)
-            } else {
-                syncTimerAlarm(context, RamNotesRepository.getInstance(context).loadState().timer)
+            }
+        }
+
+        fun updateTimerWidgets(context: Context) {
+            val manager = AppWidgetManager.getInstance(context)
+            val component = ComponentName(context, RamNotesWidgetProvider::class.java)
+            val ids = manager.getAppWidgetIds(component)
+            var state = RamNotesRepository.getInstance(context).loadState()
+            val nowMs = System.currentTimeMillis()
+            if (state.timer.isRunning && state.timer.isCompleted(nowMs)) {
+                state = state.copy(timer = state.timer.pause(nowMs))
+            }
+            syncTimerAlarm(context, state.timer)
+            if (ids.isNotEmpty()) {
+                val partialViews = RemoteViews(context.packageName, R.layout.widget_ram_notes)
+                bindTimerBar(context, partialViews, state.timer, nowMs)
+                for (id in ids) {
+                    manager.partiallyUpdateAppWidget(id, partialViews)
+                }
             }
         }
 
@@ -132,7 +130,6 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
             var state: HotState = repo.loadState()
             val nowMs = System.currentTimeMillis()
 
-            // Auto-settle expired running timer cleanly at 00:00
             if (state.timer.isRunning && state.timer.isCompleted(nowMs)) {
                 state = state.copy(timer = state.timer.pause(nowMs))
             }
@@ -140,7 +137,7 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
             bindTimerBar(context, views, state.timer, nowMs)
             syncTimerAlarm(context, state.timer)
 
-            // Open MainActivity when tapping "Tasks" label
+            // Only the bottom-right corner button opens MainActivity
             val openAppIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
@@ -150,7 +147,7 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
                 openAppIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            views.setOnClickPendingIntent(R.id.widget_open_app_tap, openAppPending)
+            views.setOnClickPendingIntent(R.id.widget_btn_open_app, openAppPending)
 
             // "+" button opens floating QuickCaptureActivity to add a new task
             val quickAddIntent = Intent(context, QuickCaptureActivity::class.java).apply {
@@ -213,14 +210,6 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
                 R.id.widget_btn_timer_play_pause,
                 if (timer.isRunning) R.drawable.ic_pause else R.drawable.ic_play
             )
-            views.setViewVisibility(
-                R.id.widget_btn_timer_reset,
-                if (timer.hasStarted) View.VISIBLE else View.GONE
-            )
-            views.setViewVisibility(
-                R.id.widget_timer_presets_row,
-                if (timer.isRunning) View.GONE else View.VISIBLE
-            )
 
             when {
                 timer.isCompleted(nowMs) -> {
@@ -232,36 +221,17 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
                     views.setViewVisibility(R.id.widget_timer_cue, View.VISIBLE)
                 }
                 else -> {
-                    views.setViewVisibility(R.id.widget_timer_cue, View.GONE)
+                    views.setViewVisibility(R.id.widget_timer_cue, View.INVISIBLE)
                 }
             }
 
-            val playPauseIntent = Intent(context, RamNotesWidgetProvider::class.java).apply {
-                action = ACTION_TIMER_PLAY_PAUSE
-                component = ComponentName(context, RamNotesWidgetProvider::class.java)
-            }
             views.setOnClickPendingIntent(
                 R.id.widget_btn_timer_play_pause,
-                PendingIntent.getBroadcast(
-                    context,
-                    201,
-                    playPauseIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
+                broadcastPendingIntent(context, 201, ACTION_TIMER_PLAY_PAUSE)
             )
-
-            val resetIntent = Intent(context, RamNotesWidgetProvider::class.java).apply {
-                action = ACTION_TIMER_RESET
-                component = ComponentName(context, RamNotesWidgetProvider::class.java)
-            }
             views.setOnClickPendingIntent(
                 R.id.widget_btn_timer_reset,
-                PendingIntent.getBroadcast(
-                    context,
-                    202,
-                    resetIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
+                broadcastPendingIntent(context, 202, ACTION_TIMER_RESET)
             )
 
             for ((minutes, viewId) in PRESET_VIEW_IDS) {
@@ -277,35 +247,37 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
                         if (selected) R.color.widget_accent else R.color.widget_text_secondary
                     )
                 )
-                val presetIntent = Intent(context, RamNotesWidgetProvider::class.java).apply {
-                    action = ACTION_TIMER_PRESET
-                    component = ComponentName(context, RamNotesWidgetProvider::class.java)
-                    putExtra(EXTRA_PRESET_MINUTES, minutes)
-                }
                 views.setOnClickPendingIntent(
                     viewId,
-                    PendingIntent.getBroadcast(
-                        context,
-                        210 + minutes,
-                        presetIntent,
-                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                    )
+                    broadcastPendingIntent(context, 210 + minutes, ACTION_TIMER_PRESET) {
+                        putExtra(EXTRA_PRESET_MINUTES, minutes)
+                    }
                 )
             }
         }
 
-        private fun syncTimerAlarm(context: Context, timer: RunwayTimerState) {
-            val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-            val completeIntent = Intent(context, RamNotesWidgetProvider::class.java).apply {
-                action = ACTION_TIMER_COMPLETE
+        private fun broadcastPendingIntent(
+            context: Context,
+            requestCode: Int,
+            actionName: String,
+            configure: Intent.() -> Unit = {}
+        ): PendingIntent {
+            val intent = Intent(context, RamNotesWidgetProvider::class.java).apply {
+                action = actionName
                 component = ComponentName(context, RamNotesWidgetProvider::class.java)
+                configure()
             }
-            val pending = PendingIntent.getBroadcast(
+            return PendingIntent.getBroadcast(
                 context,
-                299,
-                completeIntent,
+                requestCode,
+                intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
+        }
+
+        private fun syncTimerAlarm(context: Context, timer: RunwayTimerState) {
+            val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            val pending = broadcastPendingIntent(context, 299, ACTION_TIMER_COMPLETE)
             alarmManager.cancel(pending)
 
             val endsAtMs = timer.endsAtMs

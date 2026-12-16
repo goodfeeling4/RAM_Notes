@@ -7,7 +7,7 @@
     android:orientation="vertical"
     android:padding="10dp">
 
-    <!-- Moved Timer Bar + Add Task Button -->
+    <!-- Timer Bar + Add Task Button -->
     <LinearLayout
         android:id="@+id/widget_timer_bar"
         android:layout_width="match_parent"
@@ -30,6 +30,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:fontFeatureSettings="tnum"
+                android:minWidth="62dp"
                 android:textColor="@color/widget_text_primary"
                 android:textSize="20sp"
                 android:textStyle="bold" />
@@ -38,8 +39,10 @@
                 android:id="@+id/widget_timer_cue"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
+                android:layout_marginStart="6dp"
                 android:background="@drawable/widget_pill_accent"
+                android:gravity="center"
+                android:minWidth="56dp"
                 android:paddingStart="7dp"
                 android:paddingTop="2dp"
                 android:paddingEnd="7dp"
@@ -48,19 +51,12 @@
                 android:textColor="@color/widget_accent"
                 android:textSize="10sp"
                 android:textStyle="bold"
-                android:visibility="gone" />
+                android:visibility="invisible" />
 
             <TextView
-                android:id="@+id/widget_open_app_tap"
                 android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:gravity="end"
-                android:paddingEnd="6dp"
-                android:text="Tasks"
-                android:textColor="@color/widget_text_secondary"
-                android:textSize="11sp"
-                android:textStyle="bold" />
+                android:layout_height="1dp"
+                android:layout_weight="1" />
 
             <ImageButton
                 android:id="@+id/widget_btn_timer_play_pause"
@@ -68,6 +64,7 @@
                 android:layout_height="32dp"
                 android:background="@drawable/widget_pill_accent"
                 android:contentDescription="Start or pause timer"
+                android:foreground="?android:attr/selectableItemBackgroundBorderless"
                 android:padding="6dp"
                 android:src="@drawable/ic_play" />
 
@@ -78,9 +75,9 @@
                 android:layout_marginStart="4dp"
                 android:background="@drawable/widget_pill_muted"
                 android:contentDescription="Reset timer"
+                android:foreground="?android:attr/selectableItemBackgroundBorderless"
                 android:padding="6dp"
-                android:src="@drawable/ic_replay"
-                android:visibility="gone" />
+                android:src="@drawable/ic_replay" />
 
             <ImageButton
                 android:id="@+id/widget_btn_add_task"
@@ -89,11 +86,12 @@
                 android:layout_marginStart="6dp"
                 android:background="@drawable/widget_pill_accent"
                 android:contentDescription="Add task"
+                android:foreground="?android:attr/selectableItemBackgroundBorderless"
                 android:padding="5dp"
                 android:src="@drawable/ic_add_note" />
         </LinearLayout>
 
-        <!-- Timer Presets (hidden while running) -->
+        <!-- Timer Presets -->
         <LinearLayout
             android:id="@+id/widget_timer_presets_row"
             android:layout_width="match_parent"
@@ -107,13 +105,15 @@
                 android:layout_height="wrap_content"
                 android:layout_marginEnd="6dp"
                 android:background="@drawable/widget_pill_muted"
+                android:foreground="?android:attr/selectableItemBackgroundBorderless"
                 android:paddingStart="9dp"
                 android:paddingTop="3dp"
                 android:paddingEnd="9dp"
                 android:paddingBottom="3dp"
                 android:text="15m"
                 android:textColor="@color/widget_text_secondary"
-                android:textSize="11sp" />
+                android:textSize="11sp"
+                android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/widget_preset_25"
@@ -121,6 +121,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginEnd="6dp"
                 android:background="@drawable/widget_pill_accent"
+                android:foreground="?android:attr/selectableItemBackgroundBorderless"
                 android:paddingStart="9dp"
                 android:paddingTop="3dp"
                 android:paddingEnd="9dp"
@@ -136,30 +137,34 @@
                 android:layout_height="wrap_content"
                 android:layout_marginEnd="6dp"
                 android:background="@drawable/widget_pill_muted"
+                android:foreground="?android:attr/selectableItemBackgroundBorderless"
                 android:paddingStart="9dp"
                 android:paddingTop="3dp"
                 android:paddingEnd="9dp"
                 android:paddingBottom="3dp"
                 android:text="45m"
                 android:textColor="@color/widget_text_secondary"
-                android:textSize="11sp" />
+                android:textSize="11sp"
+                android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/widget_preset_60"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:background="@drawable/widget_pill_muted"
+                android:foreground="?android:attr/selectableItemBackgroundBorderless"
                 android:paddingStart="9dp"
                 android:paddingTop="3dp"
                 android:paddingEnd="9dp"
                 android:paddingBottom="3dp"
                 android:text="60m"
                 android:textColor="@color/widget_text_secondary"
-                android:textSize="11sp" />
+                android:textSize="11sp"
+                android:textStyle="bold" />
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Ordered Notes Bucket -->
+    <!-- Ordered Notes Bucket + Bottom-Right Open App Corner Button -->
     <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
@@ -169,9 +174,12 @@
         <ListView
             android:id="@+id/widget_notes_list"
             android:layout_width="match_parent"
-            android:layout_height="match_parent"
+            android:layout_height="wrap_content"
+            android:clipToPadding="false"
             android:divider="@android:color/transparent"
             android:dividerHeight="6dp"
+            android:listSelector="@android:color/transparent"
+            android:paddingBottom="42dp"
             android:scrollbars="none" />
 
         <TextView
@@ -184,6 +192,17 @@
             android:textColor="@color/widget_text_secondary"
             android:textSize="12sp"
             android:visibility="gone" />
+
+        <ImageButton
+            android:id="@+id/widget_btn_open_app"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:layout_gravity="bottom|end"
+            android:background="@drawable/widget_pill_accent"
+            android:contentDescription="Open app"
+            android:foreground="?android:attr/selectableItemBackgroundBorderless"
+            android:padding="7dp"
+            android:src="@drawable/ic_open_app" />
     </FrameLayout>
 
 </LinearLayout>

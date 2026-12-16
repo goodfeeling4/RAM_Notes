@@ -103,18 +103,6 @@ private class TaskBucketRemoteViewsFactory(
         }
         views.setOnClickFillInIntent(R.id.widget_item_done, doneFillIn)
 
-        val takeTimeFillIn = Intent().apply {
-            putExtra(RamNotesWidgetProvider.EXTRA_SUB_ACTION, RamNotesWidgetProvider.SUB_ACTION_START_TASK_TIMER)
-            putExtra(RamNotesWidgetProvider.EXTRA_TAKE_MINUTES, task.takeTimeMinutes)
-        }
-        views.setOnClickFillInIntent(R.id.widget_item_take_time, takeTimeFillIn)
-
-        val openFillIn = Intent().apply {
-            putExtra(RamNotesWidgetProvider.EXTRA_SUB_ACTION, RamNotesWidgetProvider.SUB_ACTION_OPEN_TASK)
-            putExtra(RamNotesWidgetProvider.EXTRA_TASK_ID, task.id)
-        }
-        views.setOnClickFillInIntent(R.id.widget_item_text_tap, openFillIn)
-
         return views
     }
 
