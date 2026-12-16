@@ -12,9 +12,26 @@ class RamNotesRepository(
 ) {
     private val seq = AtomicInteger(0)
 
-    private fun nextId(nowMs: Long): String {
+    private fun nextId(prefix: String, nowMs: Long): String {
         val count = seq.incrementAndGet()
-        return "task_${nowMs}_$count"
+        return "${prefix}_${nowMs}_$count"
+    }
+
+    private fun normalizeSubTasks(raw: List<SubTask>, nowMs: Long): List<SubTask> {
+        return raw.mapNotNull { sub ->
+            val cleanTitle = sub.title.trim()
+            if (cleanTitle.isEmpty()) {
+                null
+            } else {
+                SubTask(
+                    id = sub.id.ifBlank { nextId("sub", nowMs) },
+                    title = cleanTitle,
+                    takeTimeMinutes = sub.takeTimeMinutes.coerceAtLeast(1),
+                    done = sub.done,
+                    createdAtMs = if (sub.createdAtMs > 0L) sub.createdAtMs else nowMs
+                )
+            }
+        }
     }
 
     fun addListener(listener: (HotState) -> Unit) = hotStore.addListener(listener)
@@ -27,7 +44,8 @@ class RamNotesRepository(
         title: String,
         description: String = "",
         takeTimeMinutes: Int = TaskNote.DEFAULT_TAKE_TIME_MINUTES,
-        deadlineAtMs: Long
+        deadlineAtMs: Long,
+        subtasks: List<SubTask> = emptyList()
     ): HotState {
         val cleanTitle = title.trim()
         if (cleanTitle.isEmpty()) return loadState()
@@ -35,14 +53,15 @@ class RamNotesRepository(
         val cleanMinutes = takeTimeMinutes.coerceAtLeast(1)
         return mutate { state, nowMs ->
             val note = TaskNote(
-                id = nextId(nowMs),
+                id = nextId("task", nowMs),
                 title = cleanTitle,
                 description = cleanDesc,
                 takeTimeMinutes = cleanMinutes,
                 deadlineAtMs = deadlineAtMs,
                 createdAtMs = nowMs,
                 updatedAtMs = nowMs,
-                isSubNotesVisible = false
+                isSubNotesVisible = false,
+                subtasks = normalizeSubTasks(subtasks, nowMs)
             )
             state.copy(tasks = state.tasks + note)
         }
@@ -53,7 +72,8 @@ class RamNotesRepository(
         title: String,
         description: String,
         takeTimeMinutes: Int,
-        deadlineAtMs: Long
+        deadlineAtMs: Long,
+        subtasks: List<SubTask> = emptyList()
     ): HotState {
         val cleanTitle = title.trim()
         if (cleanTitle.isEmpty()) return loadState()
@@ -67,7 +87,8 @@ class RamNotesRepository(
                         description = cleanDesc,
                         takeTimeMinutes = cleanMinutes,
                         deadlineAtMs = deadlineAtMs,
-                        updatedAtMs = nowMs
+                        updatedAtMs = nowMs,
+                        subtasks = normalizeSubTasks(subtasks, nowMs)
                     )
                 } else {
                     task
@@ -85,6 +106,20 @@ class RamNotesRepository(
         val nextTasks = state.tasks.map { task ->
             if (task.id == taskId && task.hasSubNotes) {
                 task.copy(isSubNotesVisible = !task.isSubNotesVisible)
+            } else {
+                task
+            }
+        }
+        state.copy(tasks = nextTasks)
+    }
+
+    fun toggleSubTaskDone(taskId: String, subTaskId: String): HotState = mutate { state, nowMs ->
+        val nextTasks = state.tasks.map { task ->
+            if (task.id == taskId) {
+                val nextSubs = task.subtasks.map { sub ->
+                    if (sub.id == subTaskId) sub.copy(done = !sub.done) else sub
+                }
+                task.copy(subtasks = nextSubs, updatedAtMs = nowMs)
             } else {
                 task
             }

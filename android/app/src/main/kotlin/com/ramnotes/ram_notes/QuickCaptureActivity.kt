@@ -58,7 +58,8 @@ class QuickCaptureActivity : Activity() {
             title = form.title,
             description = form.description,
             takeTimeMinutes = form.takeTimeMinutes,
-            deadlineAtMs = form.deadlineAtMs
+            deadlineAtMs = form.deadlineAtMs,
+            subtasks = form.subtasks
         )
         closeOverlay()
     }

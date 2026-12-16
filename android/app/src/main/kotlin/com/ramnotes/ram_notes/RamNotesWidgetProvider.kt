@@ -66,6 +66,13 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
                             repo.deleteTask(taskId)
                         }
                     }
+                    SUB_ACTION_TOGGLE_SUBTASK -> {
+                        val taskId = intent.getStringExtra(EXTRA_TASK_ID).orEmpty()
+                        val subTaskId = intent.getStringExtra(EXTRA_SUBTASK_ID).orEmpty()
+                        if (taskId.isNotEmpty() && subTaskId.isNotEmpty()) {
+                            repo.toggleSubTaskDone(taskId, subTaskId)
+                        }
+                    }
                 }
             }
         }
@@ -81,9 +88,11 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
         const val EXTRA_PRESET_MINUTES = "extra_preset_minutes"
         const val EXTRA_SUB_ACTION = "extra_sub_action"
         const val EXTRA_TASK_ID = "extra_task_id"
+        const val EXTRA_SUBTASK_ID = "extra_subtask_id"
 
         const val SUB_ACTION_TOGGLE_SUBNOTES = "toggle_subnotes"
         const val SUB_ACTION_DELETE_TASK = "delete_task"
+        const val SUB_ACTION_TOGGLE_SUBTASK = "toggle_subtask"
 
         private val PRESET_VIEW_IDS = mapOf(
             15 to R.id.widget_preset_15,

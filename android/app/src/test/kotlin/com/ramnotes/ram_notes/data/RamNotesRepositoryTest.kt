@@ -162,4 +162,59 @@ class RamNotesRepositoryTest {
         assertTrue(parsed.tasks.isEmpty())
         assertEquals(45, parsed.timer.durationMinutes)
     }
+
+    @Test
+    fun subtasks_sortedByTimeRequired_andCheckedMovesLastWithoutHiding() {
+        val deadline = nowMs + 2L * 86_400_000L
+        val added = repo.addTask(
+            title = "Prepare release",
+            takeTimeMinutes = 60,
+            deadlineAtMs = deadline,
+            subtasks = listOf(
+                SubTask(id = "", title = "Write notes", takeTimeMinutes = 30),
+                SubTask(id = "", title = "Bump version", takeTimeMinutes = 5),
+                SubTask(id = "", title = "Run tests", takeTimeMinutes = 15)
+            )
+        )
+        val task = added.orderedTasks.first()
+        assertTrue(task.hasSubNotes)
+        assertFalse(task.isSubNotesVisible)
+        assertEquals(
+            listOf("Bump version", "Run tests", "Write notes"),
+            task.orderedSubTasks.map { it.title }
+        )
+
+        // Check the shortest subtask ("Bump version"): stays visible, moves to last
+        val bumpId = task.orderedSubTasks.first().id
+        val afterFirstCheck = repo.toggleSubTaskDone(task.id, bumpId).orderedTasks.first()
+        assertEquals(3, afterFirstCheck.orderedSubTasks.size)
+        assertEquals(
+            listOf("Run tests", "Write notes", "Bump version"),
+            afterFirstCheck.orderedSubTasks.map { it.title }
+        )
+        assertTrue(afterFirstCheck.orderedSubTasks.last().done)
+
+        // Check "Run tests" (15m): moves after unchecked, and among checked sorts by time (5m then 15m)
+        val runTestsId = afterFirstCheck.orderedSubTasks.first().id
+        val afterSecondCheck = repo.toggleSubTaskDone(task.id, runTestsId).orderedTasks.first()
+        assertEquals(
+            listOf("Write notes", "Bump version", "Run tests"),
+            afterSecondCheck.orderedSubTasks.map { it.title }
+        )
+
+        // Persisted cleanly across reload
+        val reloadedTask = HotStateStore(tempDir) { nowMs }.read().orderedTasks.first()
+        assertEquals(
+            listOf("Write notes", "Bump version", "Run tests"),
+            reloadedTask.orderedSubTasks.map { it.title }
+        )
+        assertEquals(listOf(false, true, true), reloadedTask.orderedSubTasks.map { it.done })
+
+        // Unchecking moves it back to its time-sorted unchecked position
+        val afterUncheck = repo.toggleSubTaskDone(task.id, bumpId).orderedTasks.first()
+        assertEquals(
+            listOf("Bump version", "Write notes", "Run tests"),
+            afterUncheck.orderedSubTasks.map { it.title }
+        )
+    }
 }

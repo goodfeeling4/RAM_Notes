@@ -2,10 +2,12 @@ package com.ramnotes.ram_notes
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Paint
 import android.view.View
 import android.widget.RemoteViews
 import android.widget.RemoteViewsService
 import com.ramnotes.ram_notes.data.RamNotesRepository
+import com.ramnotes.ram_notes.data.SubTask
 import com.ramnotes.ram_notes.data.TaskNote
 
 class RamNotesWidgetService : RemoteViewsService() {
@@ -14,32 +16,58 @@ class RamNotesWidgetService : RemoteViewsService() {
     }
 }
 
+private sealed class WidgetBucketRow {
+    data class MainTaskRow(val task: TaskNote) : WidgetBucketRow()
+    data class SubTaskRow(val parent: TaskNote, val subTask: SubTask) : WidgetBucketRow()
+}
+
 private class TaskBucketRemoteViewsFactory(
     private val context: Context
 ) : RemoteViewsService.RemoteViewsFactory {
 
-    private var tasks: List<TaskNote> = emptyList()
+    private var rows: List<WidgetBucketRow> = emptyList()
 
     override fun onCreate() {
-        tasks = RamNotesRepository.getInstance(context).loadState().orderedTasks
+        reloadRows()
     }
 
     override fun onDataSetChanged() {
-        tasks = RamNotesRepository.getInstance(context).loadState().orderedTasks
+        reloadRows()
+    }
+
+    private fun reloadRows() {
+        val orderedTasks = RamNotesRepository.getInstance(context).loadState().orderedTasks
+        val nextRows = mutableListOf<WidgetBucketRow>()
+        for (task in orderedTasks) {
+            nextRows.add(WidgetBucketRow.MainTaskRow(task))
+            if (task.isSubNotesVisible) {
+                for (sub in task.orderedSubTasks) {
+                    nextRows.add(WidgetBucketRow.SubTaskRow(task, sub))
+                }
+            }
+        }
+        rows = nextRows
     }
 
     override fun onDestroy() {
-        tasks = emptyList()
+        rows = emptyList()
     }
 
-    override fun getCount(): Int = tasks.size
+    override fun getCount(): Int = rows.size
 
     override fun getViewAt(position: Int): RemoteViews {
-        val views = RemoteViews(context.packageName, R.layout.widget_task_item)
-        if (position !in tasks.indices) return views
-
-        val task = tasks[position]
+        if (position !in rows.indices) {
+            return RemoteViews(context.packageName, R.layout.widget_task_item)
+        }
         val nowMs = System.currentTimeMillis()
+        return when (val row = rows[position]) {
+            is WidgetBucketRow.MainTaskRow -> buildMainTaskView(row.task, nowMs)
+            is WidgetBucketRow.SubTaskRow -> buildSubTaskView(row.parent, row.subTask, nowMs)
+        }
+    }
+
+    private fun buildMainTaskView(task: TaskNote, nowMs: Long): RemoteViews {
+        val views = RemoteViews(context.packageName, R.layout.widget_task_item)
         val level = task.deadlineColorLevel(nowMs)
         val useLightText = task.usesLightTextOnCard(nowMs)
 
@@ -64,7 +92,6 @@ private class TaskBucketRemoteViewsFactory(
         views.setTextViewText(R.id.widget_item_deadline, "· ${task.formattedDeadline(nowMs)}")
         views.setTextColor(R.id.widget_item_deadline, secondaryColor)
 
-        // Sub-notes / description: shown ONLY when toggled visible via the show icon button
         if (task.hasSubNotes) {
             views.setViewVisibility(R.id.widget_item_toggle_subnotes, View.VISIBLE)
             val iconRes = when {
@@ -75,7 +102,7 @@ private class TaskBucketRemoteViewsFactory(
             }
             views.setImageViewResource(R.id.widget_item_toggle_subnotes, iconRes)
 
-            if (task.isSubNotesVisible) {
+            if (task.isSubNotesVisible && task.description.isNotBlank()) {
                 views.setViewVisibility(R.id.widget_item_subnotes, View.VISIBLE)
                 views.setTextViewText(R.id.widget_item_subnotes, task.description)
                 views.setTextColor(R.id.widget_item_subnotes, secondaryColor)
@@ -106,12 +133,74 @@ private class TaskBucketRemoteViewsFactory(
         return views
     }
 
+    private fun buildSubTaskView(parent: TaskNote, subTask: SubTask, nowMs: Long): RemoteViews {
+        val views = RemoteViews(context.packageName, R.layout.widget_subtask_item)
+        val level = parent.deadlineColorLevel(nowMs)
+        val useLightText = parent.usesLightTextOnCard(nowMs)
+
+        // Subtask has no independent deadline; its blue intensity depends on the main task.
+        views.setInt(R.id.widget_subtask_row, "setBackgroundResource", BLUE_BG_DRAWABLES[level])
+
+        val checkboxRes = when {
+            subTask.done && useLightText -> R.drawable.ic_checkbox_on_white
+            subTask.done -> R.drawable.ic_checkbox_on
+            useLightText -> R.drawable.ic_checkbox_off_white
+            else -> R.drawable.ic_checkbox_off
+        }
+        views.setImageViewResource(R.id.widget_subtask_checkbox, checkboxRes)
+
+        val titleColor = context.getColor(
+            when {
+                subTask.done && useLightText -> R.color.widget_checked_on_blue
+                subTask.done -> R.color.widget_checked_dim
+                useLightText -> R.color.widget_on_blue_primary
+                else -> R.color.widget_text_primary
+            }
+        )
+        val timeColor = context.getColor(
+            when {
+                subTask.done && useLightText -> R.color.widget_checked_on_blue
+                subTask.done -> R.color.widget_checked_dim
+                useLightText -> R.color.widget_on_blue_secondary
+                else -> R.color.widget_accent
+            }
+        )
+
+        views.setTextViewText(R.id.widget_subtask_title, subTask.title)
+        views.setTextColor(R.id.widget_subtask_title, titleColor)
+        views.setInt(
+            R.id.widget_subtask_title,
+            "setPaintFlags",
+            if (subTask.done) {
+                Paint.ANTI_ALIAS_FLAG or Paint.STRIKE_THRU_TEXT_FLAG
+            } else {
+                Paint.ANTI_ALIAS_FLAG
+            }
+        )
+
+        views.setTextViewText(R.id.widget_subtask_time, subTask.formattedTakeTime())
+        views.setTextColor(R.id.widget_subtask_time, timeColor)
+
+        val toggleSubTaskFillIn = Intent().apply {
+            putExtra(RamNotesWidgetProvider.EXTRA_SUB_ACTION, RamNotesWidgetProvider.SUB_ACTION_TOGGLE_SUBTASK)
+            putExtra(RamNotesWidgetProvider.EXTRA_TASK_ID, parent.id)
+            putExtra(RamNotesWidgetProvider.EXTRA_SUBTASK_ID, subTask.id)
+        }
+        views.setOnClickFillInIntent(R.id.widget_subtask_row, toggleSubTaskFillIn)
+
+        return views
+    }
+
     override fun getLoadingView(): RemoteViews? = null
 
-    override fun getViewTypeCount(): Int = 1
+    override fun getViewTypeCount(): Int = 2
 
     override fun getItemId(position: Int): Long {
-        return if (position in tasks.indices) tasks[position].id.hashCode().toLong() else position.toLong()
+        if (position !in rows.indices) return position.toLong()
+        return when (val row = rows[position]) {
+            is WidgetBucketRow.MainTaskRow -> row.task.id.hashCode().toLong()
+            is WidgetBucketRow.SubTaskRow -> ("${row.parent.id}::${row.subTask.id}").hashCode().toLong() or (1L shl 32)
+        }
     }
 
     override fun hasStableIds(): Boolean = true

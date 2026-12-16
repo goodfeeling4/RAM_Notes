@@ -8,6 +8,15 @@ import java.util.Locale
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
+fun formatMinutesLabel(minutes: Int): String {
+    val mins = minutes.coerceAtLeast(1)
+    return when {
+        mins < 60 -> "${mins}m"
+        mins % 60 == 0 -> "${mins / 60}h"
+        else -> "${mins / 60}h ${mins % 60}m"
+    }
+}
+
 data class RunwayTimerState(
     val durationMinutes: Int,
     val remainingSeconds: Int,
@@ -122,6 +131,40 @@ data class RunwayTimerState(
     }
 }
 
+/**
+ * A checkable subtask belonging to a parent TaskNote.
+ * Has no independent deadline (inherits deadline urgency from its main task)
+ * and sorts unchecked-first, then by takeTimeMinutes ascending.
+ */
+data class SubTask(
+    val id: String,
+    val title: String,
+    val takeTimeMinutes: Int = DEFAULT_TAKE_TIME_MINUTES,
+    val done: Boolean = false,
+    val createdAtMs: Long = 0L
+) {
+    fun formattedTakeTime(): String = formatMinutesLabel(takeTimeMinutes)
+
+    fun toJson(): JSONObject = JSONObject()
+        .put("id", id)
+        .put("title", title)
+        .put("takeTimeMinutes", takeTimeMinutes)
+        .put("done", done)
+        .put("createdAtMs", createdAtMs)
+
+    companion object {
+        const val DEFAULT_TAKE_TIME_MINUTES = 10
+
+        fun fromJson(json: JSONObject): SubTask = SubTask(
+            id = json.optString("id", ""),
+            title = json.optString("title", ""),
+            takeTimeMinutes = json.optInt("takeTimeMinutes", DEFAULT_TAKE_TIME_MINUTES).coerceAtLeast(1),
+            done = json.optBoolean("done", false),
+            createdAtMs = json.optLong("createdAtMs", 0L)
+        )
+    }
+}
+
 data class TaskNote(
     val id: String,
     val title: String,
@@ -130,19 +173,27 @@ data class TaskNote(
     val deadlineAtMs: Long,
     val createdAtMs: Long,
     val updatedAtMs: Long,
-    val isSubNotesVisible: Boolean = false
+    val isSubNotesVisible: Boolean = false,
+    val subtasks: List<SubTask> = emptyList()
 ) {
     val hasSubNotes: Boolean
-        get() = description.trim().isNotEmpty()
+        get() = description.trim().isNotEmpty() || subtasks.isNotEmpty()
 
-    fun formattedTakeTime(): String {
-        val mins = takeTimeMinutes.coerceAtLeast(1)
-        return when {
-            mins < 60 -> "${mins}m"
-            mins % 60 == 0 -> "${mins / 60}h"
-            else -> "${mins / 60}h ${mins % 60}m"
-        }
-    }
+    /**
+     * Subtasks sorted with unchecked items first (ordered by time required ascending)
+     * and checked items moved to the bottom (also ordered by time required ascending).
+     */
+    val orderedSubTasks: List<SubTask>
+        get() = subtasks.sortedWith(
+            compareBy<SubTask>(
+                { it.done },
+                { it.takeTimeMinutes },
+                { it.createdAtMs },
+                { it.title.lowercase() }
+            )
+        )
+
+    fun formattedTakeTime(): String = formatMinutesLabel(takeTimeMinutes)
 
     fun formattedDeadline(nowMs: Long): String {
         val formatted = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date(deadlineAtMs))
@@ -188,15 +239,20 @@ data class TaskNote(
         return deadlineColorLevel(nowMs) >= 5
     }
 
-    fun toJson(): JSONObject = JSONObject()
-        .put("id", id)
-        .put("title", title)
-        .put("description", description)
-        .put("takeTimeMinutes", takeTimeMinutes)
-        .put("deadlineAtMs", deadlineAtMs)
-        .put("createdAtMs", createdAtMs)
-        .put("updatedAtMs", updatedAtMs)
-        .put("isSubNotesVisible", isSubNotesVisible)
+    fun toJson(): JSONObject {
+        val subtasksArr = JSONArray()
+        subtasks.forEach { subtasksArr.put(it.toJson()) }
+        return JSONObject()
+            .put("id", id)
+            .put("title", title)
+            .put("description", description)
+            .put("takeTimeMinutes", takeTimeMinutes)
+            .put("deadlineAtMs", deadlineAtMs)
+            .put("createdAtMs", createdAtMs)
+            .put("updatedAtMs", updatedAtMs)
+            .put("isSubNotesVisible", isSubNotesVisible)
+            .put("subtasks", subtasksArr)
+    }
 
     companion object {
         const val DEFAULT_TAKE_TIME_MINUTES = 25
@@ -206,16 +262,30 @@ data class TaskNote(
         const val BLUE_G = 99
         const val BLUE_B = 235
 
-        fun fromJson(json: JSONObject): TaskNote = TaskNote(
-            id = json.optString("id", ""),
-            title = json.optString("title", ""),
-            description = json.optString("description", ""),
-            takeTimeMinutes = json.optInt("takeTimeMinutes", DEFAULT_TAKE_TIME_MINUTES).coerceAtLeast(1),
-            deadlineAtMs = json.optLong("deadlineAtMs", 0L),
-            createdAtMs = json.optLong("createdAtMs", 0L),
-            updatedAtMs = json.optLong("updatedAtMs", 0L),
-            isSubNotesVisible = json.optBoolean("isSubNotesVisible", false)
-        )
+        fun fromJson(json: JSONObject): TaskNote {
+            val rawSubtasks = json.optJSONArray("subtasks")
+            val parsedSubtasks = mutableListOf<SubTask>()
+            if (rawSubtasks != null) {
+                for (i in 0 until rawSubtasks.length()) {
+                    val obj = rawSubtasks.optJSONObject(i) ?: continue
+                    val sub = SubTask.fromJson(obj)
+                    if (sub.id.isNotBlank() && sub.title.isNotBlank()) {
+                        parsedSubtasks.add(sub)
+                    }
+                }
+            }
+            return TaskNote(
+                id = json.optString("id", ""),
+                title = json.optString("title", ""),
+                description = json.optString("description", ""),
+                takeTimeMinutes = json.optInt("takeTimeMinutes", DEFAULT_TAKE_TIME_MINUTES).coerceAtLeast(1),
+                deadlineAtMs = json.optLong("deadlineAtMs", 0L),
+                createdAtMs = json.optLong("createdAtMs", 0L),
+                updatedAtMs = json.optLong("updatedAtMs", 0L),
+                isSubNotesVisible = json.optBoolean("isSubNotesVisible", false),
+                subtasks = parsedSubtasks
+            )
+        }
     }
 }
 

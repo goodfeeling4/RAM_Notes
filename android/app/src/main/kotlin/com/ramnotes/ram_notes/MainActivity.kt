@@ -3,25 +3,29 @@ package com.ramnotes.ram_notes
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.graphics.Paint
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.WindowInsets
 import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.ramnotes.ram_notes.data.HotState
 import com.ramnotes.ram_notes.data.RamNotesRepository
+import com.ramnotes.ram_notes.data.SubTask
 import com.ramnotes.ram_notes.data.TaskNote
 
 /**
  * Clean task-bucket manager activity.
  * Displays ordered tasks (by task take-time) with clear-to-full blue deadline backgrounds
- * and collapsible description/sub-notes. Contains no timer or extra clutter.
+ * and collapsible checkable subtasks sorted by time required. Contains no timer or extra clutter.
  */
 class MainActivity : Activity() {
 
@@ -109,8 +113,9 @@ class MainActivity : Activity() {
 
         val inflater = LayoutInflater.from(this)
         val nowMs = System.currentTimeMillis()
-        val cornerPx = 14f * resources.displayMetrics.density
-        val strokePx = (1.2f * resources.displayMetrics.density).toInt().coerceAtLeast(1)
+        val dp = resources.displayMetrics.density
+        val cornerPx = 14f * dp
+        val strokePx = (1.2f * dp).toInt().coerceAtLeast(1)
 
         for (task in ordered) {
             val row = inflater.inflate(R.layout.item_task_note, tasksListContainer, false)
@@ -134,6 +139,7 @@ class MainActivity : Activity() {
             val editBtn = row.findViewById<ImageButton>(R.id.btn_item_edit)
             val doneBtn = row.findViewById<ImageButton>(R.id.btn_item_done)
             val subnotesView = row.findViewById<TextView>(R.id.item_task_subnotes)
+            val subtasksContainer = row.findViewById<LinearLayout>(R.id.item_task_subtasks_container)
 
             titleView.text = task.title
             titleView.setTextColor(primaryColor)
@@ -159,16 +165,32 @@ class MainActivity : Activity() {
                     renderTasks(currentState)
                 }
 
-                if (task.isSubNotesVisible) {
+                if (task.isSubNotesVisible && task.description.isNotBlank()) {
                     subnotesView.visibility = View.VISIBLE
                     subnotesView.text = task.description
                     subnotesView.setTextColor(secondaryColor)
                 } else {
                     subnotesView.visibility = View.GONE
                 }
+
+                val orderedSubs = task.orderedSubTasks
+                if (task.isSubNotesVisible && orderedSubs.isNotEmpty()) {
+                    subtasksContainer.visibility = View.VISIBLE
+                    subtasksContainer.removeAllViews()
+                    for (sub in orderedSubs) {
+                        subtasksContainer.addView(
+                            buildSubTaskRow(task.id, sub, useLightText, primaryColor, timeColor, dp)
+                        )
+                    }
+                } else {
+                    subtasksContainer.visibility = View.GONE
+                    subtasksContainer.removeAllViews()
+                }
             } else {
                 toggleBtn.visibility = View.GONE
                 subnotesView.visibility = View.GONE
+                subtasksContainer.visibility = View.GONE
+                subtasksContainer.removeAllViews()
             }
 
             editBtn.setImageResource(if (useLightText) R.drawable.ic_edit_white else R.drawable.ic_edit)
@@ -182,6 +204,68 @@ class MainActivity : Activity() {
 
             tasksListContainer.addView(row)
         }
+    }
+
+    private fun buildSubTaskRow(
+        parentTaskId: String,
+        subTask: SubTask,
+        useLightText: Boolean,
+        primaryColor: Int,
+        timeColor: Int,
+        dp: Float
+    ): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((4 * dp).toInt(), (5 * dp).toInt(), (4 * dp).toInt(), (5 * dp).toInt())
+            // Checked subtasks stay visible at the bottom of the task's subtasks, dimmed
+            alpha = if (subTask.done) 0.48f else 1.0f
+        }
+
+        val checkbox = ImageView(this).apply {
+            val iconRes = when {
+                subTask.done && useLightText -> R.drawable.ic_checkbox_on_white
+                subTask.done -> R.drawable.ic_checkbox_on
+                useLightText -> R.drawable.ic_checkbox_off_white
+                else -> R.drawable.ic_checkbox_off
+            }
+            setImageResource(iconRes)
+            layoutParams = LinearLayout.LayoutParams((20 * dp).toInt(), (20 * dp).toInt())
+        }
+
+        val titleView = TextView(this).apply {
+            text = subTask.title
+            textSize = 13.5f
+            setTextColor(primaryColor)
+            paintFlags = if (subTask.done) {
+                Paint.ANTI_ALIAS_FLAG or Paint.STRIKE_THRU_TEXT_FLAG
+            } else {
+                Paint.ANTI_ALIAS_FLAG
+            }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = (8 * dp).toInt()
+            }
+        }
+
+        val timeView = TextView(this).apply {
+            text = subTask.formattedTakeTime()
+            textSize = 11.5f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(timeColor)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = (8 * dp).toInt() }
+        }
+
+        row.addView(checkbox)
+        row.addView(titleView)
+        row.addView(timeView)
+        row.setOnClickListener {
+            currentState = repo.toggleSubTaskDone(parentTaskId, subTask.id)
+            renderTasks(currentState)
+        }
+        return row
     }
 
     private fun showTaskEditorDialog(existing: TaskNote?) {
@@ -202,7 +286,8 @@ class MainActivity : Activity() {
                         title = form.title,
                         description = form.description,
                         takeTimeMinutes = form.takeTimeMinutes,
-                        deadlineAtMs = form.deadlineAtMs
+                        deadlineAtMs = form.deadlineAtMs,
+                        subtasks = form.subtasks
                     )
                 } else {
                     repo.updateTask(
@@ -210,7 +295,8 @@ class MainActivity : Activity() {
                         title = form.title,
                         description = form.description,
                         takeTimeMinutes = form.takeTimeMinutes,
-                        deadlineAtMs = form.deadlineAtMs
+                        deadlineAtMs = form.deadlineAtMs,
+                        subtasks = form.subtasks
                     )
                 }
                 renderTasks(currentState)

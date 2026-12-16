@@ -13,6 +13,8 @@
     <color name="widget_amber">#1D4ED8</color>
     <color name="widget_on_blue_primary">#FFFFFF</color>
     <color name="widget_on_blue_secondary">#DBEAFE</color>
+    <color name="widget_checked_dim">#70475569</color>
+    <color name="widget_checked_on_blue">#78FFFFFF</color>
 
     <!-- Light App Palette (Blue theme) -->
     <color name="bg_screen">#F8FAFC</color>
