@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="widget_description">RAM-Notes working memory: 1 NOW card, quick checkboxes, and auto-fading Parking Lot.</string>
-    <string name="qs_tile_label">Quick Note</string>
+    <string name="widget_description">Ordered task bucket sorted by task time, deadline-graded blue cards, expandable sub-notes, and home-screen timer.</string>
+    <string name="qs_tile_label">Add Task</string>
 </resources>

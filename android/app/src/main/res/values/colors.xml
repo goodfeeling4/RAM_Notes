@@ -1,30 +1,32 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Widget colors -->
-    <color name="widget_bg">#FFFDF9</color>
-    <color name="widget_surface">#EFECE4</color>
-    <color name="widget_border">#DCD6C8</color>
-    <color name="widget_text_primary">#1F2421</color>
-    <color name="widget_text_secondary">#636963</color>
-    <color name="widget_text_dimmed">#9A9E98</color>
-    <color name="widget_accent">#D96B27</color>
-    <color name="widget_accent_soft">#F8E6D9</color>
-    <color name="widget_teal">#2E7D6B</color>
-    <color name="widget_amber">#D9822B</color>
+    <!-- Widget colors (Blue theme) -->
+    <color name="widget_bg">#F2F8FAFC</color>
+    <color name="widget_surface">#EBF3FE</color>
+    <color name="widget_border">#BFDBFE</color>
+    <color name="widget_text_primary">#0F172A</color>
+    <color name="widget_text_secondary">#475569</color>
+    <color name="widget_text_dimmed">#64748B</color>
+    <color name="widget_accent">#2563EB</color>
+    <color name="widget_accent_soft">#DBEAFE</color>
+    <color name="widget_teal">#2563EB</color>
+    <color name="widget_amber">#1D4ED8</color>
+    <color name="widget_on_blue_primary">#FFFFFF</color>
+    <color name="widget_on_blue_secondary">#DBEAFE</color>
 
-    <!-- Paper (Light) App Palette -->
-    <color name="bg_screen">#F6F4EF</color>
-    <color name="bg_now_card">#FFFDF9</color>
-    <color name="bg_card">#EFECE4</color>
-    <color name="bg_card_muted">#E6E1D6</color>
-    <color name="border_card">#DCD6C8</color>
-    <color name="text_primary">#1F2421</color>
-    <color name="text_secondary">#636963</color>
-    <color name="text_dimmed">#9A9E98</color>
-    <color name="accent">#D96B27</color>
-    <color name="accent_soft">#F8E6D9</color>
-    <color name="runway_teal">#2E7D6B</color>
-    <color name="runway_amber">#D9822B</color>
-    <color name="keeper_tint">#2B6F63</color>
-    <color name="study_tint">#EBF0EA</color>
+    <!-- Light App Palette (Blue theme) -->
+    <color name="bg_screen">#F8FAFC</color>
+    <color name="bg_now_card">#FFFFFF</color>
+    <color name="bg_card">#EFF6FF</color>
+    <color name="bg_card_muted">#E2E8F0</color>
+    <color name="border_card">#BFDBFE</color>
+    <color name="text_primary">#0F172A</color>
+    <color name="text_secondary">#475569</color>
+    <color name="text_dimmed">#64748B</color>
+    <color name="accent">#2563EB</color>
+    <color name="accent_soft">#DBEAFE</color>
+    <color name="runway_teal">#2563EB</color>
+    <color name="runway_amber">#1D4ED8</color>
+    <color name="keeper_tint">#1D4ED8</color>
+    <color name="study_tint">#EFF6FF</color>
 </resources>

@@ -2,95 +2,11 @@ package com.ramnotes.ram_notes.data
 
 import org.json.JSONArray
 import org.json.JSONObject
-import kotlin.math.max
-
-enum class AppMode {
-    focus,
-    study;
-
-    companion object {
-        fun fromWire(value: String?): AppMode =
-            entries.firstOrNull { it.name == value } ?: focus
-    }
-}
-
-enum class AppThemePreference {
-    system,
-    light,
-    dark;
-
-    companion object {
-        fun fromWire(value: String?): AppThemePreference =
-            entries.firstOrNull { it.name == value } ?: system
-    }
-}
-
-enum class CaptureKind {
-    parkingLot,
-    studyGap,
-    studyScaffold;
-
-    companion object {
-        fun fromWire(value: String?): CaptureKind =
-            entries.firstOrNull { it.name == value } ?: parkingLot
-    }
-}
-
-enum class LifecycleStage {
-    active,
-    coldBuffer,
-    keeper;
-
-    companion object {
-        fun fromWire(value: String?): LifecycleStage =
-            entries.firstOrNull { it.name == value } ?: active
-    }
-}
-
-data class ParsedCapture(
-    val text: String,
-    val isKeeper: Boolean
-)
-
-private val KEEP_PREFIX_REGEX = Regex("^keep\\s*:\\s*", RegexOption.IGNORE_CASE)
-
-/** Parses inline `!` or `keep:` prefixes used for opt-in permanent archiving. */
-fun parseCaptureInput(raw: String): ParsedCapture {
-    val trimmed = raw.trim()
-    if (trimmed.isEmpty()) {
-        return ParsedCapture(text = "", isKeeper = false)
-    }
-    if (trimmed.startsWith("!")) {
-        return ParsedCapture(text = trimmed.substring(1).trim(), isKeeper = true)
-    }
-    val match = KEEP_PREFIX_REGEX.find(trimmed)
-    if (match != null) {
-        return ParsedCapture(
-            text = trimmed.substring(match.range.last + 1).trim(),
-            isKeeper = true
-        )
-    }
-    return ParsedCapture(text = trimmed, isKeeper = false)
-}
-
-data class NowStep(
-    val id: String,
-    val text: String,
-    val done: Boolean
-) {
-    fun toJson(): JSONObject = JSONObject()
-        .put("id", id)
-        .put("text", text)
-        .put("done", done)
-
-    companion object {
-        fun fromJson(json: JSONObject): NowStep = NowStep(
-            id = json.optString("id", ""),
-            text = json.optString("text", ""),
-            done = json.optBoolean("done", false)
-        )
-    }
-}
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.pow
+import kotlin.math.roundToInt
 
 data class RunwayTimerState(
     val durationMinutes: Int,
@@ -127,9 +43,14 @@ data class RunwayTimerState(
 
     fun formattedRemaining(nowMs: Long): String {
         val sec = effectiveRemainingSeconds(nowMs)
-        val minutes = sec / 60
+        val hours = sec / 3600
+        val minutes = (sec % 3600) / 60
         val seconds = sec % 60
-        return "%02d:%02d".format(minutes, seconds)
+        return if (hours > 0) {
+            "%d:%02d:%02d".format(hours, minutes, seconds)
+        } else {
+            "%02d:%02d".format(minutes, seconds)
+        }
     }
 
     fun start(nowMs: Long): RunwayTimerState {
@@ -201,387 +122,156 @@ data class RunwayTimerState(
     }
 }
 
-data class NowCard(
-    val id: String = "now_active",
-    val title: String = "",
-    val steps: List<NowStep> = emptyList(),
-    val resumeStoppedAt: String = "",
-    val resumeNextStep: String = "",
-    val timer: RunwayTimerState = RunwayTimerState.initial(),
-    val updatedAtMs: Long = 0L
-) {
-    val isEmpty: Boolean
-        get() = title.trim().isEmpty() &&
-            steps.isEmpty() &&
-            resumeStoppedAt.trim().isEmpty() &&
-            resumeNextStep.trim().isEmpty()
-
-    val formattedResumeLine: String
-        get() {
-            val stopped = resumeStoppedAt.trim()
-            val next = resumeNextStep.trim()
-            if (stopped.isEmpty() && next.isEmpty()) return ""
-            if (stopped.isNotEmpty() && next.isNotEmpty()) {
-                return "Stopped at $stopped → Next tiny step: $next"
-            }
-            if (stopped.isNotEmpty()) {
-                return "Stopped at $stopped"
-            }
-            return "Next tiny step: $next"
-        }
-
-    fun toJson(): JSONObject {
-        val arr = JSONArray()
-        steps.take(MAX_STEPS).forEach { arr.put(it.toJson()) }
-        return JSONObject()
-            .put("id", id)
-            .put("title", title)
-            .put("steps", arr)
-            .put("resumeStoppedAt", resumeStoppedAt)
-            .put("resumeNextStep", resumeNextStep)
-            .put("timer", timer.toJson())
-            .put("updatedAtMs", updatedAtMs)
-    }
-
-    companion object {
-        const val MAX_STEPS = 3
-
-        private val STOPPED_AT_REGEX = Regex("^stopped\\s+at\\s*:?\\s*", RegexOption.IGNORE_CASE)
-        private val NEXT_STEP_REGEX = Regex("^next(\\s+tiny)?\\s+step\\s*:?\\s*", RegexOption.IGNORE_CASE)
-
-        fun empty(nowMs: Long): NowCard = NowCard(
-            id = "now_active",
-            title = "",
-            steps = emptyList(),
-            resumeStoppedAt = "",
-            resumeNextStep = "",
-            timer = RunwayTimerState.initial(),
-            updatedAtMs = nowMs
-        )
-
-        fun parseResumeLine(raw: String): Pair<String, String> {
-            val trimmed = raw.trim()
-            if (trimmed.isEmpty()) return "" to ""
-            val arrowIdx = trimmed.indexOf('→')
-            val asciiArrowIdx = trimmed.indexOf("->")
-            val splitIdx = if (arrowIdx >= 0) arrowIdx else asciiArrowIdx
-            if (splitIdx >= 0) {
-                val sepLen = if (arrowIdx >= 0) 1 else 2
-                var left = trimmed.substring(0, splitIdx).trim()
-                var right = trimmed.substring(splitIdx + sepLen).trim()
-                left = left.replaceFirst(STOPPED_AT_REGEX, "")
-                right = right.replaceFirst(NEXT_STEP_REGEX, "")
-                return left.trim() to right.trim()
-            }
-            return trimmed to ""
-        }
-
-        fun fromJson(json: JSONObject): NowCard {
-            val rawSteps = json.optJSONArray("steps")
-            val parsedSteps = mutableListOf<NowStep>()
-            if (rawSteps != null) {
-                for (i in 0 until minOf(MAX_STEPS, rawSteps.length())) {
-                    val obj = rawSteps.optJSONObject(i) ?: continue
-                    parsedSteps.add(NowStep.fromJson(obj))
-                }
-            }
-            val timerObj = json.optJSONObject("timer")
-            return NowCard(
-                id = json.optString("id", "now_active"),
-                title = json.optString("title", ""),
-                steps = parsedSteps,
-                resumeStoppedAt = json.optString("resumeStoppedAt", ""),
-                resumeNextStep = json.optString("resumeNextStep", ""),
-                timer = if (timerObj != null) RunwayTimerState.fromJson(timerObj) else RunwayTimerState.initial(),
-                updatedAtMs = json.optLong("updatedAtMs", 0L)
-            )
-        }
-    }
-}
-
-data class CaptureItem(
+data class TaskNote(
     val id: String,
-    val kind: CaptureKind,
-    val title: String = "",
-    val text: String,
+    val title: String,
+    val description: String = "",
+    val takeTimeMinutes: Int = DEFAULT_TAKE_TIME_MINUTES,
+    val deadlineAtMs: Long,
     val createdAtMs: Long,
     val updatedAtMs: Long,
-    val stage: LifecycleStage,
-    val archivedAtMs: Long? = null
+    val isSubNotesVisible: Boolean = false
 ) {
-    fun elapsedDays(nowMs: Long): Int {
-        val diff = nowMs - createdAtMs
-        return max(0L, diff / DAY_MS).toInt()
-    }
+    val hasSubNotes: Boolean
+        get() = description.trim().isNotEmpty()
 
-    fun displayDay(nowMs: Long): Int = elapsedDays(nowMs) + 1
-
-    fun isDimmed(nowMs: Long): Boolean {
-        if (stage != LifecycleStage.active) return false
-        val days = elapsedDays(nowMs)
-        return days in DIM_START_ELAPSED_DAYS until COLD_BUFFER_START_ELAPSED_DAYS
-    }
-
-    fun shouldMoveToColdBuffer(nowMs: Long): Boolean {
-        return stage == LifecycleStage.active && elapsedDays(nowMs) >= COLD_BUFFER_START_ELAPSED_DAYS
-    }
-
-    fun shouldAutoPurge(nowMs: Long): Boolean {
-        return stage != LifecycleStage.keeper && elapsedDays(nowMs) >= AUTO_PURGE_ELAPSED_DAYS
-    }
-
-    fun daysUntilPurge(nowMs: Long): Int {
-        return (AUTO_PURGE_ELAPSED_DAYS - elapsedDays(nowMs)).coerceIn(0, AUTO_PURGE_ELAPSED_DAYS)
-    }
-
-    fun ageLabel(nowMs: Long): String {
-        if (stage == LifecycleStage.keeper) return "Keeper"
-        val elapsed = elapsedDays(nowMs)
+    fun formattedTakeTime(): String {
+        val mins = takeTimeMinutes.coerceAtLeast(1)
         return when {
-            elapsed == 0 -> "Today"
-            elapsed == 1 -> "Day 2"
-            elapsed < COLD_BUFFER_START_ELAPSED_DAYS -> "Day ${elapsed + 1} · Fading"
-            elapsed < AUTO_PURGE_ELAPSED_DAYS -> "Cold · ${daysUntilPurge(nowMs)}d left"
-            else -> "Purging"
+            mins < 60 -> "${mins}m"
+            mins % 60 == 0 -> "${mins / 60}h"
+            else -> "${mins / 60}h ${mins % 60}m"
         }
     }
 
-    fun matchesQuery(normalizedQuery: String): Boolean {
-        if (normalizedQuery.isEmpty()) return false
-        return title.lowercase().contains(normalizedQuery) ||
-            text.lowercase().contains(normalizedQuery)
+    fun formattedDeadline(nowMs: Long): String {
+        val formatted = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date(deadlineAtMs))
+        return if (deadlineAtMs <= nowMs) {
+            "Overdue · $formatted"
+        } else {
+            "Due $formatted"
+        }
+    }
+
+    /**
+     * Returns 0.0 (far from deadline -> clear background) to 1.0 (at/past deadline -> full blue).
+     */
+    fun deadlineUrgency(nowMs: Long): Float {
+        val remainingMs = deadlineAtMs - nowMs
+        if (remainingMs <= 0L) return 1.0f
+        val ratio = (remainingMs.toDouble() / DEADLINE_HORIZON_MS.toDouble()).coerceIn(0.0, 1.0)
+        return (1.0 - ratio.pow(0.45)).toFloat().coerceIn(0.0f, 1.0f)
+    }
+
+    /**
+     * Discrete 0..10 bucket for widget RemoteViews rounded-rectangle blue backgrounds.
+     */
+    fun deadlineColorLevel(nowMs: Long): Int {
+        return (deadlineUrgency(nowMs) * 10f).roundToInt().coerceIn(0, 10)
+    }
+
+    /**
+     * Smooth ARGB blue background color from clear (alpha=0) to full blue (alpha=255).
+     */
+    fun deadlineFillColorArgb(nowMs: Long): Int {
+        val alpha = (deadlineUrgency(nowMs) * 255f).roundToInt().coerceIn(0, 255)
+        return (alpha shl 24) or (BLUE_R shl 16) or (BLUE_G shl 8) or BLUE_B
+    }
+
+    fun deadlineStrokeColorArgb(nowMs: Long): Int {
+        val urgency = deadlineUrgency(nowMs)
+        val alpha = (77 + urgency * 178f).roundToInt().coerceIn(77, 255)
+        return (alpha shl 24) or (BLUE_R shl 16) or (BLUE_G shl 8) or BLUE_B
+    }
+
+    fun usesLightTextOnCard(nowMs: Long): Boolean {
+        return deadlineColorLevel(nowMs) >= 5
     }
 
     fun toJson(): JSONObject = JSONObject()
         .put("id", id)
-        .put("kind", kind.name)
         .put("title", title)
-        .put("text", text)
+        .put("description", description)
+        .put("takeTimeMinutes", takeTimeMinutes)
+        .put("deadlineAtMs", deadlineAtMs)
         .put("createdAtMs", createdAtMs)
         .put("updatedAtMs", updatedAtMs)
-        .put("stage", stage.name)
-        .put("archivedAtMs", archivedAtMs ?: JSONObject.NULL)
+        .put("isSubNotesVisible", isSubNotesVisible)
 
     companion object {
-        const val DAY_MS = 86_400_000L
-        const val DIM_START_ELAPSED_DAYS = 2
-        const val COLD_BUFFER_START_ELAPSED_DAYS = 5
-        const val AUTO_PURGE_ELAPSED_DAYS = 30
+        const val DEFAULT_TAKE_TIME_MINUTES = 25
+        const val DEADLINE_HORIZON_MS = 7L * 24L * 60L * 60L * 1000L // 7 days
 
-        fun fromJson(json: JSONObject): CaptureItem {
-            val archivedVal = if (json.isNull("archivedAtMs")) null else json.optLong("archivedAtMs")
-            return CaptureItem(
-                id = json.optString("id", ""),
-                kind = CaptureKind.fromWire(json.optString("kind", "parkingLot")),
-                title = json.optString("title", ""),
-                text = json.optString("text", ""),
-                createdAtMs = json.optLong("createdAtMs", 0L),
-                updatedAtMs = json.optLong("updatedAtMs", 0L),
-                stage = LifecycleStage.fromWire(json.optString("stage", "active")),
-                archivedAtMs = archivedVal
-            )
-        }
-    }
-}
+        const val BLUE_R = 37
+        const val BLUE_G = 99
+        const val BLUE_B = 235
 
-data class SynthesisCard(
-    val id: String = "synthesis_active",
-    val topic: String = "",
-    val lines: List<String> = emptyList(),
-    val updatedAtMs: Long = 0L
-) {
-    val isEmpty: Boolean get() = topic.trim().isEmpty() && lines.isEmpty()
-
-    fun toJson(): JSONObject {
-        val arr = JSONArray()
-        lines.take(MAX_LINES).forEach { arr.put(it) }
-        return JSONObject()
-            .put("id", id)
-            .put("topic", topic)
-            .put("lines", arr)
-            .put("updatedAtMs", updatedAtMs)
-    }
-
-    companion object {
-        const val MAX_LINES = 5
-
-        fun empty(nowMs: Long): SynthesisCard = SynthesisCard(
-            id = "synthesis_active",
-            topic = "",
-            lines = emptyList(),
-            updatedAtMs = nowMs
-        )
-
-        fun fromJson(json: JSONObject): SynthesisCard {
-            val rawLines = json.optJSONArray("lines")
-            val parsed = mutableListOf<String>()
-            if (rawLines != null) {
-                for (i in 0 until rawLines.length()) {
-                    val line = rawLines.optString(i, "").trim()
-                    if (line.isNotEmpty()) {
-                        parsed.add(line)
-                        if (parsed.size >= MAX_LINES) break
-                    }
-                }
-            }
-            return SynthesisCard(
-                id = json.optString("id", "synthesis_active"),
-                topic = json.optString("topic", ""),
-                lines = parsed,
-                updatedAtMs = json.optLong("updatedAtMs", 0L)
-            )
-        }
-    }
-}
-
-data class RecallPrompt(
-    val id: String,
-    val question: String,
-    val answer: String,
-    val updatedAtMs: Long
-) {
-    fun toJson(): JSONObject = JSONObject()
-        .put("id", id)
-        .put("question", question)
-        .put("answer", answer)
-        .put("updatedAtMs", updatedAtMs)
-
-    companion object {
-        fun fromJson(json: JSONObject): RecallPrompt = RecallPrompt(
+        fun fromJson(json: JSONObject): TaskNote = TaskNote(
             id = json.optString("id", ""),
-            question = json.optString("question", ""),
-            answer = json.optString("answer", ""),
-            updatedAtMs = json.optLong("updatedAtMs", 0L)
+            title = json.optString("title", ""),
+            description = json.optString("description", ""),
+            takeTimeMinutes = json.optInt("takeTimeMinutes", DEFAULT_TAKE_TIME_MINUTES).coerceAtLeast(1),
+            deadlineAtMs = json.optLong("deadlineAtMs", 0L),
+            createdAtMs = json.optLong("createdAtMs", 0L),
+            updatedAtMs = json.optLong("updatedAtMs", 0L),
+            isSubNotesVisible = json.optBoolean("isSubNotesVisible", false)
         )
-    }
-}
-
-data class StudyState(
-    val synthesis: SynthesisCard,
-    val recallPrompts: List<RecallPrompt>
-) {
-    fun toJson(): JSONObject {
-        val arr = JSONArray()
-        recallPrompts.take(MAX_RECALL_PROMPTS).forEach { arr.put(it.toJson()) }
-        return JSONObject()
-            .put("synthesis", synthesis.toJson())
-            .put("recallPrompts", arr)
-    }
-
-    companion object {
-        const val MAX_RECALL_PROMPTS = 2
-
-        fun initial(nowMs: Long): StudyState = StudyState(
-            synthesis = SynthesisCard.empty(nowMs),
-            recallPrompts = emptyList()
-        )
-
-        fun fromJson(json: JSONObject, nowMs: Long): StudyState {
-            val synthObj = json.optJSONObject("synthesis")
-            val rawPrompts = json.optJSONArray("recallPrompts")
-            val parsed = mutableListOf<RecallPrompt>()
-            if (rawPrompts != null) {
-                for (i in 0 until minOf(MAX_RECALL_PROMPTS, rawPrompts.length())) {
-                    val obj = rawPrompts.optJSONObject(i) ?: continue
-                    parsed.add(RecallPrompt.fromJson(obj))
-                }
-            }
-            return StudyState(
-                synthesis = if (synthObj != null) SynthesisCard.fromJson(synthObj) else SynthesisCard.empty(nowMs),
-                recallPrompts = parsed
-            )
-        }
     }
 }
 
 data class HotState(
     val version: Int = CURRENT_VERSION,
-    val mode: AppMode = AppMode.focus,
-    val themePreference: AppThemePreference = AppThemePreference.system,
-    val hasDismissedOemHint: Boolean = false,
-    val lastSweepDayEpoch: Long = 0L,
-    val nowCard: NowCard = NowCard(),
-    val activeItems: List<CaptureItem> = emptyList(),
-    val study: StudyState = StudyState.initial(0L)
+    val tasks: List<TaskNote> = emptyList(),
+    val timer: RunwayTimerState = RunwayTimerState.initial()
 ) {
-    fun activeItemsOfKind(kind: CaptureKind): List<CaptureItem> {
-        return activeItems
-            .filter { it.kind == kind && it.stage == LifecycleStage.active }
-            .sortedByDescending { it.createdAtMs }
-    }
-
-    val activeParkingLot: List<CaptureItem>
-        get() = activeItemsOfKind(CaptureKind.parkingLot)
-
-    val visibleParkingLot: List<CaptureItem>
-        get() = activeParkingLot.take(MAX_VISIBLE_PARKING_ITEMS)
-
-    val parkingOverflowCount: Int
-        get() = max(0, activeParkingLot.size - MAX_VISIBLE_PARKING_ITEMS)
-
-    val activeStudyGaps: List<CaptureItem>
-        get() = activeItemsOfKind(CaptureKind.studyGap)
-
-    val activeStudyScaffolds: List<CaptureItem>
-        get() = activeItemsOfKind(CaptureKind.studyScaffold)
-
-    val visibleFocusCardCount: Int
-        get() = (if (nowCard.isEmpty) 0 else 1) + visibleParkingLot.size
+    /**
+     * Ordered bucket of tasks sorted by assigned task take-time ascending, then deadline, then creation.
+     */
+    val orderedTasks: List<TaskNote>
+        get() = tasks.sortedWith(
+            compareBy<TaskNote>(
+                { it.takeTimeMinutes },
+                { it.deadlineAtMs },
+                { it.createdAtMs }
+            )
+        )
 
     fun toJson(): JSONObject {
-        val itemsArr = JSONArray()
-        activeItems.forEach { itemsArr.put(it.toJson()) }
+        val arr = JSONArray()
+        tasks.forEach { arr.put(it.toJson()) }
         return JSONObject()
             .put("version", version)
-            .put("mode", mode.name)
-            .put("themePreference", themePreference.name)
-            .put("hasDismissedOemHint", hasDismissedOemHint)
-            .put("lastSweepDayEpoch", lastSweepDayEpoch)
-            .put("nowCard", nowCard.toJson())
-            .put("activeItems", itemsArr)
-            .put("study", study.toJson())
+            .put("tasks", arr)
+            .put("timer", timer.toJson())
     }
 
     companion object {
-        const val CURRENT_VERSION = 2
-        const val MAX_VISIBLE_PARKING_ITEMS = 4
-        const val MAX_VISIBLE_STUDY_GAPS = 4
-        const val MAX_VISIBLE_STUDY_SCAFFOLDS = 1
+        const val CURRENT_VERSION = 3
 
-        fun initial(nowMs: Long): HotState = HotState(
+        fun initial(): HotState = HotState(
             version = CURRENT_VERSION,
-            mode = AppMode.focus,
-            themePreference = AppThemePreference.system,
-            hasDismissedOemHint = false,
-            lastSweepDayEpoch = nowMs / CaptureItem.DAY_MS,
-            nowCard = NowCard.empty(nowMs),
-            activeItems = emptyList(),
-            study = StudyState.initial(nowMs)
+            tasks = emptyList(),
+            timer = RunwayTimerState.initial()
         )
 
-        fun fromJson(json: JSONObject, nowMs: Long): HotState {
-            val nowObj = json.optJSONObject("nowCard")
-            val studyObj = json.optJSONObject("study")
-            val rawItems = json.optJSONArray("activeItems")
-            val parsedItems = mutableListOf<CaptureItem>()
-            if (rawItems != null) {
-                for (i in 0 until rawItems.length()) {
-                    val obj = rawItems.optJSONObject(i) ?: continue
-                    val item = CaptureItem.fromJson(obj)
-                    if (item.stage == LifecycleStage.active) {
-                        parsedItems.add(item)
+        fun fromJson(json: JSONObject): HotState {
+            val rawTasks = json.optJSONArray("tasks")
+            val parsedTasks = mutableListOf<TaskNote>()
+            if (rawTasks != null) {
+                for (i in 0 until rawTasks.length()) {
+                    val obj = rawTasks.optJSONObject(i) ?: continue
+                    val note = TaskNote.fromJson(obj)
+                    if (note.id.isNotBlank() && note.title.isNotBlank()) {
+                        parsedTasks.add(note)
                     }
                 }
             }
+            val timerObj = json.optJSONObject("timer")
+                ?: json.optJSONObject("nowCard")?.optJSONObject("timer")
             return HotState(
-                version = json.optInt("version", CURRENT_VERSION),
-                mode = AppMode.fromWire(json.optString("mode", "focus")),
-                themePreference = AppThemePreference.fromWire(json.optString("themePreference", "system")),
-                hasDismissedOemHint = json.optBoolean("hasDismissedOemHint", false),
-                lastSweepDayEpoch = json.optLong("lastSweepDayEpoch", 0L),
-                nowCard = if (nowObj != null) NowCard.fromJson(nowObj) else NowCard.empty(nowMs),
-                activeItems = parsedItems,
-                study = if (studyObj != null) StudyState.fromJson(studyObj, nowMs) else StudyState.initial(nowMs)
+                version = CURRENT_VERSION,
+                tasks = parsedTasks,
+                timer = if (timerObj != null) RunwayTimerState.fromJson(timerObj) else RunwayTimerState.initial()
             )
         }
     }

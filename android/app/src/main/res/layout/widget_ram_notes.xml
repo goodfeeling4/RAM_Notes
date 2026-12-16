@@ -5,436 +5,185 @@
     android:layout_height="match_parent"
     android:background="@drawable/widget_bg"
     android:orientation="vertical"
-    android:padding="12dp">
+    android:padding="10dp">
 
-    <!-- Header Row -->
+    <!-- Moved Timer Bar + Add Task Button -->
     <LinearLayout
+        android:id="@+id/widget_timer_bar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
-
-        <LinearLayout
-            android:id="@+id/widget_header_tap"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="RAM-Notes"
-                android:textColor="@color/widget_text_primary"
-                android:textSize="14sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/widget_count_badge"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
-                android:background="@drawable/widget_pill_accent"
-                android:paddingStart="7dp"
-                android:paddingTop="1dp"
-                android:paddingEnd="7dp"
-                android:paddingBottom="1dp"
-                android:text="0/5"
-                android:textColor="@color/widget_accent"
-                android:textSize="10sp"
-                android:textStyle="bold" />
-        </LinearLayout>
-
-        <ImageButton
-            android:id="@+id/btn_quick_add"
-            android:layout_width="32dp"
-            android:layout_height="32dp"
-            android:background="@drawable/widget_pill_accent"
-            android:contentDescription="Quick capture note"
-            android:padding="6dp"
-            android:src="@drawable/ic_add_note" />
-    </LinearLayout>
-
-    <!-- NOW Card Slot -->
-    <LinearLayout
-        android:id="@+id/now_container"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
         android:background="@drawable/widget_surface_bg"
         android:orientation="vertical"
-        android:padding="10dp">
+        android:paddingStart="10dp"
+        android:paddingTop="8dp"
+        android:paddingEnd="8dp"
+        android:paddingBottom="8dp">
 
         <LinearLayout
-            android:id="@+id/now_title_tap"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
-            <TextView
+            <Chronometer
+                android:id="@+id/widget_timer_chronometer"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:fontFeatureSettings="tnum"
+                android:textColor="@color/widget_text_primary"
+                android:textSize="20sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/widget_timer_cue"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
                 android:background="@drawable/widget_pill_accent"
-                android:paddingStart="6dp"
-                android:paddingTop="1dp"
-                android:paddingEnd="6dp"
-                android:paddingBottom="1dp"
-                android:text="NOW"
+                android:paddingStart="7dp"
+                android:paddingTop="2dp"
+                android:paddingEnd="7dp"
+                android:paddingBottom="2dp"
+                android:text="Done"
                 android:textColor="@color/widget_accent"
-                android:textSize="9sp"
-                android:textStyle="bold" />
+                android:textSize="10sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
 
             <TextView
-                android:id="@+id/now_title"
+                android:id="@+id/widget_open_app_tap"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:gravity="end"
+                android:paddingEnd="6dp"
+                android:text="Tasks"
+                android:textColor="@color/widget_text_secondary"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <ImageButton
+                android:id="@+id/widget_btn_timer_play_pause"
+                android:layout_width="32dp"
+                android:layout_height="32dp"
+                android:background="@drawable/widget_pill_accent"
+                android:contentDescription="Start or pause timer"
+                android:padding="6dp"
+                android:src="@drawable/ic_play" />
+
+            <ImageButton
+                android:id="@+id/widget_btn_timer_reset"
+                android:layout_width="32dp"
+                android:layout_height="32dp"
+                android:layout_marginStart="4dp"
+                android:background="@drawable/widget_pill_muted"
+                android:contentDescription="Reset timer"
+                android:padding="6dp"
+                android:src="@drawable/ic_replay"
+                android:visibility="gone" />
+
+            <ImageButton
+                android:id="@+id/widget_btn_add_task"
+                android:layout_width="32dp"
+                android:layout_height="32dp"
                 android:layout_marginStart="6dp"
-                android:layout_weight="1"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:text="Tap to set 1 micro-goal"
-                android:textColor="@color/widget_text_primary"
-                android:textSize="13sp"
-                android:textStyle="bold" />
+                android:background="@drawable/widget_pill_accent"
+                android:contentDescription="Add task"
+                android:padding="5dp"
+                android:src="@drawable/ic_add_note" />
         </LinearLayout>
 
-        <ProgressBar
-            android:id="@+id/now_runway_progress"
-            style="?android:attr/progressBarStyleHorizontal"
+        <!-- Timer Presets (hidden while running) -->
+        <LinearLayout
+            android:id="@+id/widget_timer_presets_row"
             android:layout_width="match_parent"
-            android:layout_height="4dp"
+            android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:max="100"
-            android:progress="100"
-            android:progressDrawable="@drawable/widget_progress_bar"
-            android:visibility="gone" />
-
-        <!-- Step 0 -->
-        <LinearLayout
-            android:id="@+id/step_row_0"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="5dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingTop="2dp"
-            android:paddingBottom="2dp"
-            android:visibility="gone">
-
-            <ImageView
-                android:id="@+id/step_icon_0"
-                android:layout_width="16dp"
-                android:layout_height="16dp"
-                android:contentDescription="Toggle step 1"
-                android:src="@drawable/ic_check_off" />
+            android:orientation="horizontal">
 
             <TextView
-                android:id="@+id/step_text_0"
-                android:layout_width="0dp"
+                android:id="@+id/widget_preset_15"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="7dp"
-                android:layout_weight="1"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:textColor="@color/widget_text_primary"
-                android:textSize="12sp" />
-        </LinearLayout>
-
-        <!-- Step 1 -->
-        <LinearLayout
-            android:id="@+id/step_row_1"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="3dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingTop="2dp"
-            android:paddingBottom="2dp"
-            android:visibility="gone">
-
-            <ImageView
-                android:id="@+id/step_icon_1"
-                android:layout_width="16dp"
-                android:layout_height="16dp"
-                android:contentDescription="Toggle step 2"
-                android:src="@drawable/ic_check_off" />
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/widget_pill_muted"
+                android:paddingStart="9dp"
+                android:paddingTop="3dp"
+                android:paddingEnd="9dp"
+                android:paddingBottom="3dp"
+                android:text="15m"
+                android:textColor="@color/widget_text_secondary"
+                android:textSize="11sp" />
 
             <TextView
-                android:id="@+id/step_text_1"
-                android:layout_width="0dp"
+                android:id="@+id/widget_preset_25"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="7dp"
-                android:layout_weight="1"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:textColor="@color/widget_text_primary"
-                android:textSize="12sp" />
-        </LinearLayout>
-
-        <!-- Step 2 -->
-        <LinearLayout
-            android:id="@+id/step_row_2"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="3dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingTop="2dp"
-            android:paddingBottom="2dp"
-            android:visibility="gone">
-
-            <ImageView
-                android:id="@+id/step_icon_2"
-                android:layout_width="16dp"
-                android:layout_height="16dp"
-                android:contentDescription="Toggle step 3"
-                android:src="@drawable/ic_check_off" />
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/widget_pill_accent"
+                android:paddingStart="9dp"
+                android:paddingTop="3dp"
+                android:paddingEnd="9dp"
+                android:paddingBottom="3dp"
+                android:text="25m"
+                android:textColor="@color/widget_accent"
+                android:textSize="11sp"
+                android:textStyle="bold" />
 
             <TextView
-                android:id="@+id/step_text_2"
-                android:layout_width="0dp"
+                android:id="@+id/widget_preset_45"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="7dp"
-                android:layout_weight="1"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:textColor="@color/widget_text_primary"
-                android:textSize="12sp" />
-        </LinearLayout>
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/widget_pill_muted"
+                android:paddingStart="9dp"
+                android:paddingTop="3dp"
+                android:paddingEnd="9dp"
+                android:paddingBottom="3dp"
+                android:text="45m"
+                android:textColor="@color/widget_text_secondary"
+                android:textSize="11sp" />
 
-        <TextView
-            android:id="@+id/now_resume_line"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="5dp"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:singleLine="true"
-            android:textColor="@color/widget_text_secondary"
-            android:textSize="11sp"
-            android:visibility="gone" />
+            <TextView
+                android:id="@+id/widget_preset_60"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/widget_pill_muted"
+                android:paddingStart="9dp"
+                android:paddingTop="3dp"
+                android:paddingEnd="9dp"
+                android:paddingBottom="3dp"
+                android:text="60m"
+                android:textColor="@color/widget_text_secondary"
+                android:textSize="11sp" />
+        </LinearLayout>
     </LinearLayout>
 
-    <!-- Parking Lot Section (max 4 items) -->
-    <TextView
+    <!-- Ordered Notes Bucket -->
+    <FrameLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
+        android:layout_height="0dp"
         android:layout_marginTop="8dp"
-        android:text="PARKING LOT"
-        android:textColor="@color/widget_text_secondary"
-        android:textSize="10sp"
-        android:textStyle="bold" />
+        android:layout_weight="1">
 
-    <TextView
-        android:id="@+id/parking_empty"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        android:text="Clear. Tap + to drop a 1-line thought."
-        android:textColor="@color/widget_text_secondary"
-        android:textSize="11.5sp"
-        android:visibility="gone" />
-
-    <!-- Parking Row 0 -->
-    <LinearLayout
-        android:id="@+id/parking_row_0"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:visibility="gone">
+        <ListView
+            android:id="@+id/widget_notes_list"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:divider="@android:color/transparent"
+            android:dividerHeight="6dp"
+            android:scrollbars="none" />
 
         <TextView
-            android:id="@+id/parking_text_0"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:textColor="@color/widget_text_primary"
-            android:textSize="12sp" />
-
-        <TextView
-            android:id="@+id/parking_keep_0"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:background="@drawable/widget_btn_outline"
-            android:paddingStart="7dp"
-            android:paddingTop="2dp"
-            android:paddingEnd="7dp"
-            android:paddingBottom="2dp"
-            android:text="Keep"
-            android:textColor="@color/widget_teal"
-            android:textSize="10sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/parking_done_0"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="4dp"
-            android:background="@drawable/widget_btn_outline"
-            android:paddingStart="7dp"
-            android:paddingTop="2dp"
-            android:paddingEnd="7dp"
-            android:paddingBottom="2dp"
-            android:text="Done"
+            android:id="@+id/widget_empty_view"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:gravity="center"
+            android:padding="12dp"
+            android:text="No tasks yet. Tap + to add a note."
             android:textColor="@color/widget_text_secondary"
-            android:textSize="10sp" />
-    </LinearLayout>
-
-    <!-- Parking Row 1 -->
-    <LinearLayout
-        android:id="@+id/parking_row_1"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:visibility="gone">
-
-        <TextView
-            android:id="@+id/parking_text_1"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:textColor="@color/widget_text_primary"
-            android:textSize="12sp" />
-
-        <TextView
-            android:id="@+id/parking_keep_1"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:background="@drawable/widget_btn_outline"
-            android:paddingStart="7dp"
-            android:paddingTop="2dp"
-            android:paddingEnd="7dp"
-            android:paddingBottom="2dp"
-            android:text="Keep"
-            android:textColor="@color/widget_teal"
-            android:textSize="10sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/parking_done_1"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="4dp"
-            android:background="@drawable/widget_btn_outline"
-            android:paddingStart="7dp"
-            android:paddingTop="2dp"
-            android:paddingEnd="7dp"
-            android:paddingBottom="2dp"
-            android:text="Done"
-            android:textColor="@color/widget_text_secondary"
-            android:textSize="10sp" />
-    </LinearLayout>
-
-    <!-- Parking Row 2 -->
-    <LinearLayout
-        android:id="@+id/parking_row_2"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:visibility="gone">
-
-        <TextView
-            android:id="@+id/parking_text_2"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:textColor="@color/widget_text_primary"
-            android:textSize="12sp" />
-
-        <TextView
-            android:id="@+id/parking_keep_2"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:background="@drawable/widget_btn_outline"
-            android:paddingStart="7dp"
-            android:paddingTop="2dp"
-            android:paddingEnd="7dp"
-            android:paddingBottom="2dp"
-            android:text="Keep"
-            android:textColor="@color/widget_teal"
-            android:textSize="10sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/parking_done_2"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="4dp"
-            android:background="@drawable/widget_btn_outline"
-            android:paddingStart="7dp"
-            android:paddingTop="2dp"
-            android:paddingEnd="7dp"
-            android:paddingBottom="2dp"
-            android:text="Done"
-            android:textColor="@color/widget_text_secondary"
-            android:textSize="10sp" />
-    </LinearLayout>
-
-    <!-- Parking Row 3 -->
-    <LinearLayout
-        android:id="@+id/parking_row_3"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:visibility="gone">
-
-        <TextView
-            android:id="@+id/parking_text_3"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:textColor="@color/widget_text_primary"
-            android:textSize="12sp" />
-
-        <TextView
-            android:id="@+id/parking_keep_3"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:background="@drawable/widget_btn_outline"
-            android:paddingStart="7dp"
-            android:paddingTop="2dp"
-            android:paddingEnd="7dp"
-            android:paddingBottom="2dp"
-            android:text="Keep"
-            android:textColor="@color/widget_teal"
-            android:textSize="10sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/parking_done_3"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="4dp"
-            android:background="@drawable/widget_btn_outline"
-            android:paddingStart="7dp"
-            android:paddingTop="2dp"
-            android:paddingEnd="7dp"
-            android:paddingBottom="2dp"
-            android:text="Done"
-            android:textColor="@color/widget_text_secondary"
-            android:textSize="10sp" />
-    </LinearLayout>
+            android:textSize="12sp"
+            android:visibility="gone" />
+    </FrameLayout>
 
 </LinearLayout>

@@ -18,7 +18,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Translucent floating 1-line quick-capture overlay -->
+        <!-- Translucent floating add-task overlay -->
         <activity
             android:name=".QuickCaptureActivity"
             android:exported="false"
@@ -34,14 +34,21 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.ramnotes.ram_notes.ACTION_TOGGLE_NOW_STEP" />
-                <action android:name="com.ramnotes.ram_notes.ACTION_KEEP_PARKING" />
-                <action android:name="com.ramnotes.ram_notes.ACTION_DISMISS_PARKING" />
+                <action android:name="com.ramnotes.ram_notes.ACTION_TIMER_PLAY_PAUSE" />
+                <action android:name="com.ramnotes.ram_notes.ACTION_TIMER_RESET" />
+                <action android:name="com.ramnotes.ram_notes.ACTION_TIMER_PRESET" />
+                <action android:name="com.ramnotes.ram_notes.ACTION_TIMER_COMPLETE" />
+                <action android:name="com.ramnotes.ram_notes.ACTION_LIST_ITEM_CLICK" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/ram_notes_widget_info" />
         </receiver>
+
+        <service
+            android:name=".RamNotesWidgetService"
+            android:exported="false"
+            android:permission="android.permission.BIND_REMOTEVIEWS" />
 
         <!-- Quick Settings Tile launching QuickCaptureActivity -->
         <service
