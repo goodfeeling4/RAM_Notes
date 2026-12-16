@@ -3,6 +3,7 @@ package com.ramnotes.ram_notes
 import android.app.Activity
 import android.app.AlertDialog
 import android.graphics.Paint
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -11,6 +12,7 @@ import android.text.TextWatcher
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
+import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
 import android.widget.CheckBox
 import android.widget.EditText
@@ -71,12 +73,14 @@ class MainActivity : Activity() {
     private lateinit var studyViewContainer: View
 
     // Focus Views
+    private lateinit var btnClearNow: View
     private lateinit var nowTitleEdit: EditText
     private lateinit var runwayCountdown: TextView
     private lateinit var runwayExitCue: TextView
     private lateinit var btnRunwayPlayPause: ImageButton
     private lateinit var btnRunwayReset: ImageButton
     private lateinit var runwayProgress: ProgressBar
+    private lateinit var runwayPresetsRow: View
     private lateinit var presetViews: Map<Int, TextView>
     private lateinit var nowStepsContainer: LinearLayout
     private lateinit var nowAddStepEdit: EditText
@@ -90,14 +94,17 @@ class MainActivity : Activity() {
     private lateinit var parkingListContainer: LinearLayout
 
     // Study Views
+    private lateinit var synthesisHeaderLabel: TextView
     private lateinit var synthesisTopicEdit: EditText
     private lateinit var synthesisLinesContainer: LinearLayout
     private lateinit var synthesisAddLineEdit: EditText
     private lateinit var btnAddRecall: View
+    private lateinit var recallEmptyHint: View
     private lateinit var recallListContainer: LinearLayout
     private lateinit var studyGapInput: EditText
     private lateinit var studyGapsContainer: LinearLayout
     private lateinit var btnAddScaffold: View
+    private lateinit var scaffoldEmptyHint: View
     private lateinit var studyScaffoldContainer: LinearLayout
 
     private val revealedRecallIds = mutableSetOf<String>()
@@ -118,13 +125,18 @@ class MainActivity : Activity() {
 
         val root = findViewById<View>(R.id.main_root)
         root.setOnApplyWindowInsetsListener { v, insets ->
-            @Suppress("DEPRECATION")
-            v.setPadding(
-                insets.systemWindowInsetLeft,
-                insets.systemWindowInsetTop,
-                insets.systemWindowInsetRight,
-                insets.systemWindowInsetBottom
-            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val sys = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
+                v.setPadding(sys.left, sys.top, sys.right, sys.bottom)
+            } else {
+                @Suppress("DEPRECATION")
+                v.setPadding(
+                    insets.systemWindowInsetLeft,
+                    insets.systemWindowInsetTop,
+                    insets.systemWindowInsetRight,
+                    insets.systemWindowInsetBottom
+                )
+            }
             insets
         }
 
@@ -141,10 +153,24 @@ class MainActivity : Activity() {
         scheduleRunwayTickIfNeeded()
     }
 
+    override fun onPause() {
+        super.onPause()
+        commitPendingTextEdits()
+    }
+
     override fun onStop() {
         super.onStop()
         mainHandler.removeCallbacks(runwayTickRunnable)
         repo.removeListener(stateListener)
+    }
+
+    private fun commitPendingTextEdits() {
+        if (!::currentState.isInitialized) return
+        if (currentState.mode == AppMode.focus) {
+            commitNowTitle()
+        } else {
+            commitSynthesisTopic()
+        }
     }
 
     private fun bindViews() {
@@ -155,12 +181,14 @@ class MainActivity : Activity() {
         focusViewContainer = findViewById(R.id.focus_view_container)
         studyViewContainer = findViewById(R.id.study_view_container)
 
+        btnClearNow = findViewById(R.id.btn_clear_now)
         nowTitleEdit = findViewById(R.id.now_title_edit)
         runwayCountdown = findViewById(R.id.runway_countdown)
         runwayExitCue = findViewById(R.id.runway_exit_cue)
         btnRunwayPlayPause = findViewById(R.id.btn_runway_play_pause)
         btnRunwayReset = findViewById(R.id.btn_runway_reset)
         runwayProgress = findViewById(R.id.runway_progress)
+        runwayPresetsRow = findViewById(R.id.runway_presets_row)
         presetViews = mapOf(
             15 to findViewById(R.id.preset_15),
             25 to findViewById(R.id.preset_25),
@@ -178,23 +206,28 @@ class MainActivity : Activity() {
         parkingEmptyCard = findViewById(R.id.parking_empty_card)
         parkingListContainer = findViewById(R.id.parking_list_container)
 
+        synthesisHeaderLabel = findViewById(R.id.synthesis_header_label)
         synthesisTopicEdit = findViewById(R.id.synthesis_topic_edit)
         synthesisLinesContainer = findViewById(R.id.synthesis_lines_container)
         synthesisAddLineEdit = findViewById(R.id.synthesis_add_line_edit)
         btnAddRecall = findViewById(R.id.btn_add_recall)
+        recallEmptyHint = findViewById(R.id.recall_empty_hint)
         recallListContainer = findViewById(R.id.recall_list_container)
         studyGapInput = findViewById(R.id.study_gap_input)
         studyGapsContainer = findViewById(R.id.study_gaps_container)
         btnAddScaffold = findViewById(R.id.btn_add_scaffold)
+        scaffoldEmptyHint = findViewById(R.id.scaffold_empty_hint)
         studyScaffoldContainer = findViewById(R.id.study_scaffold_container)
     }
 
     private fun setupInteractions() {
         btnModeFocus.setOnClickListener {
+            commitPendingTextEdits()
             currentState = repo.setMode(AppMode.focus)
             renderAll(currentState)
         }
         btnModeStudy.setOnClickListener {
+            commitPendingTextEdits()
             currentState = repo.setMode(AppMode.study)
             renderAll(currentState)
         }
@@ -225,6 +258,7 @@ class MainActivity : Activity() {
         }
 
         btnRunwayPlayPause.setOnClickListener {
+            commitNowTitle()
             currentState = repo.toggleTimerRunning()
             renderAll(currentState)
             scheduleRunwayTickIfNeeded()
@@ -245,6 +279,7 @@ class MainActivity : Activity() {
         setOnDoneAction(nowAddStepEdit) {
             val text = nowAddStepEdit.text?.toString()?.trim().orEmpty()
             if (text.isNotEmpty()) {
+                commitNowTitle()
                 nowAddStepEdit.setText("")
                 currentState = repo.addNowStep(text)
                 renderAll(currentState)
@@ -369,7 +404,14 @@ class MainActivity : Activity() {
     }
 
     private fun renderHeader(state: HotState) {
-        headerCountPill.text = "${state.visibleFocusCardCount}/5"
+        val count = state.visibleFocusCardCount
+        headerCountPill.text = "$count/5"
+        headerCountPill.setBackgroundResource(
+            if (count >= 5) R.drawable.bg_pill_accent else R.drawable.bg_pill_muted
+        )
+        headerCountPill.setTextColor(
+            getColor(if (count >= 5) R.color.accent else R.color.text_secondary)
+        )
         val isFocus = state.mode == AppMode.focus
 
         btnModeFocus.setBackgroundResource(if (isFocus) R.drawable.bg_pill_accent else 0)
@@ -383,11 +425,17 @@ class MainActivity : Activity() {
 
     private fun renderFocusView(state: HotState) {
         val nowCard = state.nowCard
+        btnClearNow.visibility = if (nowCard.title.isNotBlank() || nowCard.steps.isNotEmpty()) {
+            View.VISIBLE
+        } else {
+            View.GONE
+        }
         if (!nowTitleEdit.hasFocus() && nowTitleEdit.text?.toString() != nowCard.title) {
             nowTitleEdit.setText(nowCard.title)
         }
 
         renderRunwayTimerOnly(nowCard.timer, System.currentTimeMillis())
+        runwayPresetsRow.visibility = if (nowCard.timer.isRunning) View.GONE else View.VISIBLE
 
         for ((minutes, chip) in presetViews) {
             val selected = nowCard.timer.durationMinutes == minutes
@@ -446,14 +494,14 @@ class MainActivity : Activity() {
             nowResumeStrip.text = resumeLine
             nowResumeStrip.setTextColor(getColor(R.color.text_primary))
         } else {
-            nowResumeStrip.text = "Resume strip: tap to record where you stopped"
-            nowResumeStrip.setTextColor(getColor(R.color.text_secondary))
+            nowResumeStrip.text = "Stopped at… (tap to record)"
+            nowResumeStrip.setTextColor(getColor(R.color.text_dimmed))
         }
 
         // Parking Lot (max 4 visible)
         val visibleParking = state.visibleParkingLot
         val overflow = state.parkingOverflowCount
-        parkingSubtitle.text = "${visibleParking.size}/4 shown · auto-fades Day 3–5"
+        parkingSubtitle.text = "${visibleParking.size}/4 · fades Day 3–5"
         if (overflow > 0) {
             parkingOverflowBadge.text = "+$overflow queued"
             parkingOverflowBadge.visibility = View.VISIBLE
@@ -501,6 +549,7 @@ class MainActivity : Activity() {
     private fun renderStudyView(state: HotState) {
         val inflater = LayoutInflater.from(this)
         val synth = state.study.synthesis
+        synthesisHeaderLabel.text = "1-CARD SYNTHESIS · ${synth.lines.size}/5"
         if (!synthesisTopicEdit.hasFocus() && synthesisTopicEdit.text?.toString() != synth.topic) {
             synthesisTopicEdit.setText(synth.topic)
         }
@@ -537,6 +586,7 @@ class MainActivity : Activity() {
         // Recall Prompts (max 2)
         val prompts = state.study.recallPrompts
         btnAddRecall.visibility = if (prompts.size >= 2) View.GONE else View.VISIBLE
+        recallEmptyHint.visibility = if (prompts.isEmpty()) View.VISIBLE else View.GONE
         recallListContainer.removeAllViews()
         for (prompt in prompts) {
             recallListContainer.addView(createRecallCard(prompt))
@@ -550,8 +600,11 @@ class MainActivity : Activity() {
         }
 
         // Temporary Scaffold (max 1 visible)
+        val scaffolds = state.activeStudyScaffolds.take(HotState.MAX_VISIBLE_STUDY_SCAFFOLDS)
+        scaffoldEmptyHint.visibility = if (scaffolds.isEmpty()) View.VISIBLE else View.GONE
+        btnAddScaffold.visibility = if (scaffolds.isEmpty()) View.VISIBLE else View.GONE
         studyScaffoldContainer.removeAllViews()
-        for (item in state.activeStudyScaffolds.take(HotState.MAX_VISIBLE_STUDY_SCAFFOLDS)) {
+        for (item in scaffolds) {
             studyScaffoldContainer.addView(createCaptureItemRow(inflater, item, nowMs, allowPromote = false))
         }
     }

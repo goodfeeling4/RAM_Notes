@@ -4,6 +4,8 @@ import android.app.Activity
 import android.content.Context
 import android.os.Build
 import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsets
@@ -14,6 +16,7 @@ import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.Toast
 import com.ramnotes.ram_notes.data.RamNotesRepository
+import com.ramnotes.ram_notes.data.parseCaptureInput
 
 /**
  * Translucent floating 1-line quick-capture overlay launched by widget `+` or Quick Settings tile.
@@ -39,6 +42,17 @@ class QuickCaptureActivity : Activity() {
 
         scrim.setOnClickListener { closeOverlay() }
         sendBtn.setOnClickListener { submitAndClose() }
+
+        inputField.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                val isKeeper = parseCaptureInput(s?.toString().orEmpty()).isKeeper
+                sendBtn.setColorFilter(
+                    getColor(if (isKeeper) R.color.keeper_tint else R.color.widget_accent)
+                )
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
 
         inputField.setOnEditorActionListener { _, actionId, event ->
             val isEnter = event != null &&
