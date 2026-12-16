@@ -179,6 +179,9 @@ data class TaskNote(
     val hasSubNotes: Boolean
         get() = description.trim().isNotEmpty() || subtasks.isNotEmpty()
 
+    val totalSubTasksMinutes: Int
+        get() = subtasks.sumOf { it.takeTimeMinutes }
+
     /**
      * Subtasks sorted with unchecked items first (ordered by time required ascending)
      * and checked items moved to the bottom (also ordered by time required ascending).
