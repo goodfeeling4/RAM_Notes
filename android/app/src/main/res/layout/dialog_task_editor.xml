@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/task_editor_scroll"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:fillViewport="true">
@@ -19,20 +20,42 @@
             android:textSize="17sp"
             android:textStyle="bold" />
 
-        <EditText
-            android:id="@+id/task_title_input"
+        <!-- Main task title box + required time dropdown beside it -->
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            android:background="@drawable/bg_input"
-            android:hint="Task title"
-            android:imeOptions="actionNext"
-            android:inputType="textCapSentences"
-            android:maxLines="2"
-            android:padding="12dp"
-            android:textColor="@color/text_primary"
-            android:textColorHint="@color/text_dimmed"
-            android:textSize="14sp" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <EditText
+                android:id="@+id/task_title_input"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:background="@drawable/bg_input"
+                android:gravity="top|start"
+                android:hint="Main task title"
+                android:imeOptions="actionNext"
+                android:inputType="textCapSentences"
+                android:maxLines="3"
+                android:minHeight="60dp"
+                android:padding="14dp"
+                android:textColor="@color/text_primary"
+                android:textColorHint="@color/text_dimmed"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <Spinner
+                android:id="@+id/task_take_time_spinner"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_time_dropdown"
+                android:minWidth="88dp"
+                android:popupBackground="@drawable/bg_dropdown_popup"
+                android:spinnerMode="dropdown" />
+        </LinearLayout>
 
         <EditText
             android:id="@+id/task_desc_input"
@@ -50,7 +73,7 @@
             android:textColorHint="@color/text_dimmed"
             android:textSize="13sp" />
 
-        <!-- Subtasks section -->
+        <!-- Subtasks section with matching styled time dropdown -->
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
@@ -90,22 +113,15 @@
                 android:textColorHint="@color/text_dimmed"
                 android:textSize="13sp" />
 
-            <EditText
-                android:id="@+id/subtask_time_input"
-                android:layout_width="56dp"
+            <Spinner
+                android:id="@+id/subtask_time_spinner"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="6dp"
-                android:background="@drawable/bg_input"
-                android:gravity="center"
-                android:hint="min"
-                android:inputType="number"
-                android:maxLength="4"
-                android:padding="10dp"
-                android:text="10"
-                android:textColor="@color/text_primary"
-                android:textColorHint="@color/text_dimmed"
-                android:textSize="13sp"
-                android:textStyle="bold" />
+                android:background="@drawable/bg_time_dropdown"
+                android:minWidth="84dp"
+                android:popupBackground="@drawable/bg_dropdown_popup"
+                android:spinnerMode="dropdown" />
 
             <TextView
                 android:id="@+id/btn_add_subtask"
@@ -121,136 +137,6 @@
                 android:textColor="@color/accent"
                 android:textSize="12sp"
                 android:textStyle="bold" />
-        </LinearLayout>
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            android:text="Task Take Time (minutes · orders notes)"
-            android:textColor="@color/text_secondary"
-            android:textSize="12sp"
-            android:textStyle="bold" />
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <EditText
-                android:id="@+id/task_take_time_input"
-                android:layout_width="76dp"
-                android:layout_height="wrap_content"
-                android:background="@drawable/bg_input"
-                android:gravity="center"
-                android:inputType="number"
-                android:maxLength="4"
-                android:padding="8dp"
-                android:text="25"
-                android:textColor="@color/text_primary"
-                android:textSize="14sp"
-                android:textStyle="bold" />
-
-            <HorizontalScrollView
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
-                android:layout_weight="1"
-                android:scrollbars="none">
-
-                <LinearLayout
-                    android:id="@+id/task_take_time_chips"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:id="@+id/chip_take_10"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginEnd="6dp"
-                        android:background="@drawable/bg_pill_muted"
-                        android:paddingStart="10dp"
-                        android:paddingTop="5dp"
-                        android:paddingEnd="10dp"
-                        android:paddingBottom="5dp"
-                        android:text="10m"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="12sp" />
-
-                    <TextView
-                        android:id="@+id/chip_take_15"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginEnd="6dp"
-                        android:background="@drawable/bg_pill_muted"
-                        android:paddingStart="10dp"
-                        android:paddingTop="5dp"
-                        android:paddingEnd="10dp"
-                        android:paddingBottom="5dp"
-                        android:text="15m"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="12sp" />
-
-                    <TextView
-                        android:id="@+id/chip_take_25"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginEnd="6dp"
-                        android:background="@drawable/bg_pill_accent"
-                        android:paddingStart="10dp"
-                        android:paddingTop="5dp"
-                        android:paddingEnd="10dp"
-                        android:paddingBottom="5dp"
-                        android:text="25m"
-                        android:textColor="@color/accent"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/chip_take_45"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginEnd="6dp"
-                        android:background="@drawable/bg_pill_muted"
-                        android:paddingStart="10dp"
-                        android:paddingTop="5dp"
-                        android:paddingEnd="10dp"
-                        android:paddingBottom="5dp"
-                        android:text="45m"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="12sp" />
-
-                    <TextView
-                        android:id="@+id/chip_take_60"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginEnd="6dp"
-                        android:background="@drawable/bg_pill_muted"
-                        android:paddingStart="10dp"
-                        android:paddingTop="5dp"
-                        android:paddingEnd="10dp"
-                        android:paddingBottom="5dp"
-                        android:text="1h"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="12sp" />
-
-                    <TextView
-                        android:id="@+id/chip_take_120"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:background="@drawable/bg_pill_muted"
-                        android:paddingStart="10dp"
-                        android:paddingTop="5dp"
-                        android:paddingEnd="10dp"
-                        android:paddingBottom="5dp"
-                        android:text="2h"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="12sp" />
-                </LinearLayout>
-            </HorizontalScrollView>
         </LinearLayout>
 
         <TextView
@@ -290,6 +176,35 @@
                 android:padding="10dp"
                 android:textColor="@color/text_primary"
                 android:textSize="13sp" />
+        </LinearLayout>
+
+        <!-- Inline Calendar & Scrollable Time Window linked directly inside the edit window -->
+        <LinearLayout
+            android:id="@+id/deadline_picker_container"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_input"
+            android:gravity="center_horizontal"
+            android:orientation="vertical"
+            android:padding="6dp"
+            android:visibility="gone">
+
+            <DatePicker
+                android:id="@+id/deadline_date_picker"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:calendarViewShown="true"
+                android:datePickerMode="calendar"
+                android:spinnersShown="false"
+                android:visibility="gone" />
+
+            <TimePicker
+                android:id="@+id/deadline_time_picker"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:timePickerMode="spinner"
+                android:visibility="gone" />
         </LinearLayout>
     </LinearLayout>
 </ScrollView>

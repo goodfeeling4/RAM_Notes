@@ -1,20 +1,23 @@
 package com.ramnotes.ram_notes
 
-import android.app.DatePickerDialog
-import android.app.TimePickerDialog
 import android.content.Context
 import android.graphics.Paint
-import android.text.Editable
-import android.text.TextWatcher
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.ArrayAdapter
+import android.widget.DatePicker
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Spinner
 import android.widget.TextView
+import android.widget.TimePicker
 import com.ramnotes.ram_notes.data.SubTask
 import com.ramnotes.ram_notes.data.TaskNote
+import com.ramnotes.ram_notes.data.formatMinutesLabel
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -35,26 +38,22 @@ class TaskFormBinder(
     rootView: View,
     existing: TaskNote? = null
 ) {
+    private val scrollView: ScrollView? = rootView as? ScrollView
     val titleInput: EditText = rootView.findViewById(R.id.task_title_input)
     private val descInput: EditText = rootView.findViewById(R.id.task_desc_input)
     private val subtasksContainer: LinearLayout = rootView.findViewById(R.id.task_subtasks_list_container)
     private val subtaskTitleInput: EditText = rootView.findViewById(R.id.subtask_title_input)
-    private val subtaskTimeInput: EditText = rootView.findViewById(R.id.subtask_time_input)
+    private val subtaskTimeSpinner: Spinner = rootView.findViewById(R.id.subtask_time_spinner)
     private val addSubtaskBtn: View = rootView.findViewById(R.id.btn_add_subtask)
-    private val takeTimeInput: EditText = rootView.findViewById(R.id.task_take_time_input)
+    private val takeTimeSpinner: Spinner = rootView.findViewById(R.id.task_take_time_spinner)
     private val dateBtn: TextView = rootView.findViewById(R.id.btn_pick_deadline_date)
     private val timeBtn: TextView = rootView.findViewById(R.id.btn_pick_deadline_time)
+    private val pickerContainer: View = rootView.findViewById(R.id.deadline_picker_container)
+    private val datePicker: DatePicker = rootView.findViewById(R.id.deadline_date_picker)
+    private val timePicker: TimePicker = rootView.findViewById(R.id.deadline_time_picker)
 
     private val subtasksDraft = mutableListOf<SubTask>()
-
-    private val chipMap: Map<Int, TextView> = mapOf(
-        10 to rootView.findViewById(R.id.chip_take_10),
-        15 to rootView.findViewById(R.id.chip_take_15),
-        25 to rootView.findViewById(R.id.chip_take_25),
-        45 to rootView.findViewById(R.id.chip_take_45),
-        60 to rootView.findViewById(R.id.chip_take_60),
-        120 to rootView.findViewById(R.id.chip_take_120)
-    )
+    private val mainTimeOptions: List<Int>
 
     private val deadlineCal: Calendar = Calendar.getInstance().apply {
         if (existing != null && existing.deadlineAtMs > 0L) {
@@ -72,19 +71,33 @@ class TaskFormBinder(
         val heading = rootView.findViewById<TextView>(R.id.task_editor_heading)
         heading.text = if (existing != null) "Edit Task" else "Add Task"
 
+        val initialMinutes = existing?.takeTimeMinutes ?: TaskNote.DEFAULT_TAKE_TIME_MINUTES
         if (existing != null) {
             titleInput.setText(existing.title)
             descInput.setText(existing.description)
-            takeTimeInput.setText(existing.takeTimeMinutes.toString())
             subtasksDraft.addAll(existing.orderedSubTasks)
-        } else {
-            takeTimeInput.setText(TaskNote.DEFAULT_TAKE_TIME_MINUTES.toString())
         }
 
-        subtaskTimeInput.setText(SubTask.DEFAULT_TAKE_TIME_MINUTES.toString())
+        mainTimeOptions = if (initialMinutes in TIME_OPTIONS) {
+            TIME_OPTIONS
+        } else {
+            (TIME_OPTIONS + initialMinutes).sorted()
+        }
+
+        setupTimeSpinner(
+            spinner = takeTimeSpinner,
+            options = mainTimeOptions,
+            selectedMinutes = initialMinutes
+        )
+        setupTimeSpinner(
+            spinner = subtaskTimeSpinner,
+            options = TIME_OPTIONS,
+            selectedMinutes = SubTask.DEFAULT_TAKE_TIME_MINUTES
+        )
+
         renderSubtasksDraft()
-        updateChipHighlight(currentMinutes())
         updateDeadlineLabels()
+        setupInlineDeadlinePickers()
 
         addSubtaskBtn.setOnClickListener { appendPendingSubtask() }
         subtaskTitleInput.setOnEditorActionListener { _, actionId, event ->
@@ -98,32 +111,97 @@ class TaskFormBinder(
                 false
             }
         }
+    }
 
-        for ((mins, chip) in chipMap) {
-            chip.setOnClickListener {
-                takeTimeInput.setText(mins.toString())
-                takeTimeInput.setSelection(takeTimeInput.text?.length ?: 0)
-                updateChipHighlight(mins)
-            }
+    private fun setupInlineDeadlinePickers() {
+        datePicker.init(
+            deadlineCal.get(Calendar.YEAR),
+            deadlineCal.get(Calendar.MONTH),
+            deadlineCal.get(Calendar.DAY_OF_MONTH)
+        ) { _, year, monthOfYear, dayOfMonth ->
+            deadlineCal.set(Calendar.YEAR, year)
+            deadlineCal.set(Calendar.MONTH, monthOfYear)
+            deadlineCal.set(Calendar.DAY_OF_MONTH, dayOfMonth)
+            updateDeadlineLabels()
         }
 
-        takeTimeInput.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                updateChipHighlight(currentMinutes())
-            }
-            override fun afterTextChanged(s: Editable?) {}
-        })
+        timePicker.setIs24HourView(false)
+        timePicker.hour = deadlineCal.get(Calendar.HOUR_OF_DAY)
+        timePicker.minute = deadlineCal.get(Calendar.MINUTE)
+        timePicker.setOnTimeChangedListener { _, hourOfDay, minute ->
+            deadlineCal.set(Calendar.HOUR_OF_DAY, hourOfDay)
+            deadlineCal.set(Calendar.MINUTE, minute)
+            deadlineCal.set(Calendar.SECOND, 0)
+            deadlineCal.set(Calendar.MILLISECOND, 0)
+            updateDeadlineLabels()
+        }
 
-        dateBtn.setOnClickListener { showDatePicker() }
-        timeBtn.setOnClickListener { showTimePicker() }
+        dateBtn.setOnClickListener { toggleInlinePicker(showDate = true) }
+        timeBtn.setOnClickListener { toggleInlinePicker(showDate = false) }
+    }
+
+    private fun toggleInlinePicker(showDate: Boolean) {
+        val targetVisible = if (showDate) {
+            datePicker.visibility != View.VISIBLE
+        } else {
+            timePicker.visibility != View.VISIBLE
+        }
+
+        if (!targetVisible) {
+            pickerContainer.visibility = View.GONE
+            datePicker.visibility = View.GONE
+            timePicker.visibility = View.GONE
+        } else {
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.hideSoftInputFromWindow(pickerContainer.windowToken, 0)
+            pickerContainer.visibility = View.VISIBLE
+            datePicker.visibility = if (showDate) View.VISIBLE else View.GONE
+            timePicker.visibility = if (showDate) View.GONE else View.VISIBLE
+            scrollView?.post { scrollView.fullScroll(View.FOCUS_DOWN) }
+        }
+        updatePickerButtonHighlight()
+    }
+
+    private fun updatePickerButtonHighlight() {
+        val dateActive = datePicker.visibility == View.VISIBLE
+        val timeActive = timePicker.visibility == View.VISIBLE
+        stylePickerButton(dateBtn, dateActive)
+        stylePickerButton(timeBtn, timeActive)
+    }
+
+    private fun stylePickerButton(btn: TextView, active: Boolean) {
+        btn.setBackgroundResource(if (active) R.drawable.bg_time_dropdown else R.drawable.bg_input)
+        btn.setTextColor(context.getColor(if (active) R.color.accent else R.color.text_primary))
+    }
+
+    private fun setupTimeSpinner(
+        spinner: Spinner,
+        options: List<Int>,
+        selectedMinutes: Int
+    ) {
+        val labels = options.map(::formatMinutesLabel)
+        val adapter = ArrayAdapter(context, R.layout.spinner_time_item, labels).apply {
+            setDropDownViewResource(R.layout.spinner_time_dropdown_item)
+        }
+        spinner.adapter = adapter
+        val idx = options.indexOf(selectedMinutes).coerceAtLeast(0)
+        spinner.setSelection(idx, false)
+    }
+
+    private fun selectedSubtaskMinutes(): Int {
+        val idx = subtaskTimeSpinner.selectedItemPosition
+        return TIME_OPTIONS.getOrElse(idx) { SubTask.DEFAULT_TAKE_TIME_MINUTES }
+    }
+
+    private fun selectedMainMinutes(): Int {
+        val idx = takeTimeSpinner.selectedItemPosition
+        return mainTimeOptions.getOrElse(idx) { TaskNote.DEFAULT_TAKE_TIME_MINUTES }
     }
 
     private fun appendPendingSubtask() {
         val rawTitle = subtaskTitleInput.text?.toString()?.trim().orEmpty()
         if (rawTitle.isEmpty()) return
-        val mins = subtaskTimeInput.text?.toString()?.trim()?.toIntOrNull()?.coerceAtLeast(1)
-            ?: SubTask.DEFAULT_TAKE_TIME_MINUTES
+        val mins = selectedSubtaskMinutes()
         val nowMs = System.currentTimeMillis()
         subtasksDraft.add(
             SubTask(
@@ -135,7 +213,8 @@ class TaskFormBinder(
             )
         )
         subtaskTitleInput.setText("")
-        subtaskTimeInput.setText(SubTask.DEFAULT_TAKE_TIME_MINUTES.toString())
+        val defaultIdx = TIME_OPTIONS.indexOf(SubTask.DEFAULT_TAKE_TIME_MINUTES).coerceAtLeast(0)
+        subtaskTimeSpinner.setSelection(defaultIdx)
         renderSubtasksDraft()
     }
 
@@ -203,55 +282,11 @@ class TaskFormBinder(
         }
     }
 
-    private fun currentMinutes(): Int {
-        return takeTimeInput.text?.toString()?.trim()?.toIntOrNull()?.coerceAtLeast(1)
-            ?: TaskNote.DEFAULT_TAKE_TIME_MINUTES
-    }
-
-    private fun updateChipHighlight(selectedMins: Int) {
-        for ((mins, chip) in chipMap) {
-            val selected = mins == selectedMins
-            chip.setBackgroundResource(if (selected) R.drawable.bg_pill_accent else R.drawable.bg_pill_muted)
-            chip.setTextColor(context.getColor(if (selected) R.color.accent else R.color.text_secondary))
-        }
-    }
-
     private fun updateDeadlineLabels() {
         val dateFmt = SimpleDateFormat("EEE, MMM d, yyyy", Locale.getDefault())
         val timeFmt = SimpleDateFormat("h:mm a", Locale.getDefault())
         dateBtn.text = dateFmt.format(deadlineCal.time)
         timeBtn.text = timeFmt.format(deadlineCal.time)
-    }
-
-    private fun showDatePicker() {
-        DatePickerDialog(
-            context,
-            { _, year, month, dayOfMonth ->
-                deadlineCal.set(Calendar.YEAR, year)
-                deadlineCal.set(Calendar.MONTH, month)
-                deadlineCal.set(Calendar.DAY_OF_MONTH, dayOfMonth)
-                updateDeadlineLabels()
-            },
-            deadlineCal.get(Calendar.YEAR),
-            deadlineCal.get(Calendar.MONTH),
-            deadlineCal.get(Calendar.DAY_OF_MONTH)
-        ).show()
-    }
-
-    private fun showTimePicker() {
-        TimePickerDialog(
-            context,
-            { _, hourOfDay, minute ->
-                deadlineCal.set(Calendar.HOUR_OF_DAY, hourOfDay)
-                deadlineCal.set(Calendar.MINUTE, minute)
-                deadlineCal.set(Calendar.SECOND, 0)
-                deadlineCal.set(Calendar.MILLISECOND, 0)
-                updateDeadlineLabels()
-            },
-            deadlineCal.get(Calendar.HOUR_OF_DAY),
-            deadlineCal.get(Calendar.MINUTE),
-            false
-        ).show()
     }
 
     fun readFormOrNull(): TaskFormData? {
@@ -264,9 +299,13 @@ class TaskFormBinder(
         return TaskFormData(
             title = title,
             description = descInput.text?.toString()?.trim().orEmpty(),
-            takeTimeMinutes = currentMinutes(),
+            takeTimeMinutes = selectedMainMinutes(),
             deadlineAtMs = deadlineCal.timeInMillis,
             subtasks = subtasksDraft.toList()
         )
+    }
+
+    companion object {
+        private val TIME_OPTIONS = listOf(5, 10, 15, 20, 25, 30, 45, 60, 90, 120)
     }
 }

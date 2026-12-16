@@ -24,12 +24,15 @@
         <item name="android:colorAccent">#60A5FA</item>
     </style>
 
-    <!-- Translucent floating quick-capture overlay theme -->
-    <style name="Theme.RamNotes.QuickCapture" parent="@android:style/Theme.Translucent.NoTitleBar">
+    <!-- Translucent floating quick-capture overlay with modern DeviceDefault controls -->
+    <style name="Theme.RamNotes.QuickCapture" parent="@android:style/Theme.DeviceDefault.Light.NoActionBar">
         <item name="android:windowIsTranslucent">true</item>
         <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:colorBackgroundCacheHint">@null</item>
         <item name="android:backgroundDimEnabled">true</item>
         <item name="android:backgroundDimAmount">0.42</item>
+        <item name="android:colorAccent">#2563EB</item>
         <item name="android:windowSoftInputMode">stateAlwaysVisible|adjustResize</item>
     </style>
 </resources>

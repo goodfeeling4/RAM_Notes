@@ -2,6 +2,7 @@ package com.ramnotes.ram_notes.data
 
 import android.content.Context
 import com.ramnotes.ram_notes.RamNotesWidgetProvider
+import com.ramnotes.ram_notes.TimerWidgetProvider
 import java.util.concurrent.atomic.AtomicInteger
 
 class RamNotesRepository(
@@ -179,7 +180,7 @@ class RamNotesRepository(
                 instance ?: RamNotesRepository(
                     hotStore = HotStateStore(appCtx.filesDir),
                     onTasksMutated = { RamNotesWidgetProvider.updateTaskListWidgets(appCtx) },
-                    onTimerMutated = { RamNotesWidgetProvider.updateTimerWidgets(appCtx) }
+                    onTimerMutated = { TimerWidgetProvider.updateTimerWidgets(appCtx) }
                 ).also { instance = it }
             }
         }
