@@ -9,10 +9,11 @@ import android.content.Intent
 import android.graphics.Paint
 import android.view.View
 import android.widget.RemoteViews
+import com.ramnotes.ram_notes.data.RamNotesRepository
 
 /**
  * Native Kotlin AppWidgetProvider for <50ms checkbox toggles and 1-tap Keep/Done actions.
- * Deliberately avoids launching or cold-booting Flutter during widget interactions.
+ * Reads and writes directly via RamNotesRepository (hot_state.json + archive.db).
  */
 class RamNotesWidgetProvider : AppWidgetProvider() {
 
@@ -28,26 +29,24 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
+        val repo = RamNotesRepository.getInstance(context)
         when (intent.action) {
             ACTION_TOGGLE_NOW_STEP -> {
                 val index = intent.getIntExtra(EXTRA_STEP_INDEX, -1)
                 if (index >= 0) {
-                    WidgetStateStore.toggleNowStepAndEnqueue(context, index)
-                    updateAllWidgets(context)
+                    repo.toggleNowStepByIndex(index)
                 }
             }
             ACTION_KEEP_PARKING -> {
                 val itemId = intent.getStringExtra(EXTRA_ITEM_ID) ?: ""
                 if (itemId.isNotEmpty()) {
-                    WidgetStateStore.keepOrDismissParkingAndEnqueue(context, itemId, "keep")
-                    updateAllWidgets(context)
+                    repo.keepActiveItem(itemId)
                 }
             }
             ACTION_DISMISS_PARKING -> {
                 val itemId = intent.getStringExtra(EXTRA_ITEM_ID) ?: ""
                 if (itemId.isNotEmpty()) {
-                    WidgetStateStore.keepOrDismissParkingAndEnqueue(context, itemId, "dismiss")
-                    updateAllWidgets(context)
+                    repo.dismissActiveItem(itemId)
                 }
             }
         }
@@ -95,12 +94,12 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
             appWidgetId: Int
         ) {
             val views = RemoteViews(context.packageName, R.layout.widget_ram_notes)
-            val snapshot = WidgetStateStore.readSnapshot(context)
+            val state = RamNotesRepository.getInstance(context).loadAndSync()
+            val nowMs = System.currentTimeMillis()
 
-            val totalCount = snapshot.optInt("totalActiveCount", 0)
-            views.setTextViewText(R.id.widget_count_badge, "$totalCount/5")
+            views.setTextViewText(R.id.widget_count_badge, "${state.visibleFocusCardCount}/5")
 
-            // Header & NOW title open the main Flutter app
+            // Header & NOW title open MainActivity
             val openAppIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
@@ -126,8 +125,8 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
             views.setOnClickPendingIntent(R.id.btn_quick_add, quickAddPending)
 
             // Render NOW slot
-            val nowObj = snapshot.optJSONObject("now")
-            if (nowObj == null) {
+            val nowCard = state.nowCard
+            if (nowCard.isEmpty) {
                 views.setTextViewText(R.id.now_title, "Tap to set 1 micro-goal")
                 views.setTextColor(R.id.now_title, context.getColor(R.color.widget_text_secondary))
                 views.setViewVisibility(R.id.now_runway_progress, View.GONE)
@@ -136,12 +135,12 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
                     views.setViewVisibility(STEP_ROW_IDS[i], View.GONE)
                 }
             } else {
-                val title = nowObj.optString("title", "").ifBlank { "Tap to set 1 micro-goal" }
+                val title = nowCard.title.ifBlank { "Tap to set 1 micro-goal" }
                 views.setTextViewText(R.id.now_title, title)
                 views.setTextColor(
                     R.id.now_title,
                     context.getColor(
-                        if (nowObj.optString("title", "").isBlank()) {
+                        if (nowCard.title.isBlank()) {
                             R.color.widget_text_secondary
                         } else {
                             R.color.widget_text_primary
@@ -149,75 +148,58 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
                     )
                 )
 
-                val timerHasStarted = nowObj.optBoolean("timerHasStarted", false)
-                val timerRunning = nowObj.optBoolean("timerRunning", false)
-                if (timerHasStarted || timerRunning) {
-                    val totalSec = maxOf(1, nowObj.optInt("timerDurationSec", 1500))
-                    val endsAtMs = nowObj.optLong("timerEndsAtMs", 0L)
-                    val remainingSec = if (timerRunning && endsAtMs > 0L) {
-                        ((endsAtMs - System.currentTimeMillis() + 999L) / 1000L)
-                            .toInt()
-                            .coerceIn(0, totalSec)
-                    } else {
-                        nowObj.optInt("timerRemainingSec", totalSec).coerceIn(0, totalSec)
-                    }
-                    val percent = ((remainingSec * 100.0) / totalSec).toInt().coerceIn(0, 100)
+                val timer = nowCard.timer
+                if (timer.hasStarted || timer.isRunning) {
+                    val percent = (timer.progress(nowMs) * 100f).toInt().coerceIn(0, 100)
                     views.setProgressBar(R.id.now_runway_progress, 100, percent, false)
                     views.setViewVisibility(R.id.now_runway_progress, View.VISIBLE)
                 } else {
                     views.setViewVisibility(R.id.now_runway_progress, View.GONE)
                 }
 
-                val steps = nowObj.optJSONArray("steps")
                 for (i in STEP_ROW_IDS.indices) {
-                    if (steps != null && i < steps.length()) {
-                        val step = steps.optJSONObject(i)
-                        if (step != null) {
-                            val done = step.optBoolean("done", false)
-                            val text = step.optString("text", "")
-                            views.setViewVisibility(STEP_ROW_IDS[i], View.VISIBLE)
-                            views.setTextViewText(STEP_TEXT_IDS[i], text)
-                            views.setImageViewResource(
-                                STEP_ICON_IDS[i],
-                                if (done) R.drawable.ic_check_on else R.drawable.ic_check_off
+                    if (i < nowCard.steps.size) {
+                        val step = nowCard.steps[i]
+                        views.setViewVisibility(STEP_ROW_IDS[i], View.VISIBLE)
+                        views.setTextViewText(STEP_TEXT_IDS[i], step.text)
+                        views.setImageViewResource(
+                            STEP_ICON_IDS[i],
+                            if (step.done) R.drawable.ic_check_on else R.drawable.ic_check_off
+                        )
+                        views.setTextColor(
+                            STEP_TEXT_IDS[i],
+                            context.getColor(
+                                if (step.done) R.color.widget_text_secondary else R.color.widget_text_primary
                             )
-                            views.setTextColor(
-                                STEP_TEXT_IDS[i],
-                                context.getColor(
-                                    if (done) R.color.widget_text_secondary else R.color.widget_text_primary
-                                )
-                            )
-                            views.setInt(
-                                STEP_TEXT_IDS[i],
-                                "setPaintFlags",
-                                if (done) {
-                                    Paint.ANTI_ALIAS_FLAG or Paint.STRIKE_THRU_TEXT_FLAG
-                                } else {
-                                    Paint.ANTI_ALIAS_FLAG
-                                }
-                            )
-
-                            val toggleIntent = Intent(context, RamNotesWidgetProvider::class.java).apply {
-                                action = ACTION_TOGGLE_NOW_STEP
-                                component = ComponentName(context, RamNotesWidgetProvider::class.java)
-                                putExtra(EXTRA_STEP_INDEX, i)
+                        )
+                        views.setInt(
+                            STEP_TEXT_IDS[i],
+                            "setPaintFlags",
+                            if (step.done) {
+                                Paint.ANTI_ALIAS_FLAG or Paint.STRIKE_THRU_TEXT_FLAG
+                            } else {
+                                Paint.ANTI_ALIAS_FLAG
                             }
-                            val togglePending = PendingIntent.getBroadcast(
-                                context,
-                                200 + i,
-                                toggleIntent,
-                                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                            )
-                            views.setOnClickPendingIntent(STEP_ROW_IDS[i], togglePending)
-                        } else {
-                            views.setViewVisibility(STEP_ROW_IDS[i], View.GONE)
+                        )
+
+                        val toggleIntent = Intent(context, RamNotesWidgetProvider::class.java).apply {
+                            action = ACTION_TOGGLE_NOW_STEP
+                            component = ComponentName(context, RamNotesWidgetProvider::class.java)
+                            putExtra(EXTRA_STEP_INDEX, i)
                         }
+                        val togglePending = PendingIntent.getBroadcast(
+                            context,
+                            200 + i,
+                            toggleIntent,
+                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                        )
+                        views.setOnClickPendingIntent(STEP_ROW_IDS[i], togglePending)
                     } else {
                         views.setViewVisibility(STEP_ROW_IDS[i], View.GONE)
                     }
                 }
 
-                val resumeLine = nowObj.optString("resumeLine", "")
+                val resumeLine = nowCard.formattedResumeLine
                 if (resumeLine.isNotBlank()) {
                     views.setTextViewText(R.id.now_resume_line, resumeLine)
                     views.setViewVisibility(R.id.now_resume_line, View.VISIBLE)
@@ -227,54 +209,47 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
             }
 
             // Render Parking Lot (max 4 items)
-            val parking = snapshot.optJSONArray("parkingLot")
-            val count = minOf(PARKING_ROW_IDS.size, parking?.length() ?: 0)
-            views.setViewVisibility(R.id.parking_empty, if (count == 0) View.VISIBLE else View.GONE)
+            val parking = state.visibleParkingLot
+            views.setViewVisibility(R.id.parking_empty, if (parking.isEmpty()) View.VISIBLE else View.GONE)
 
             for (i in PARKING_ROW_IDS.indices) {
-                if (parking != null && i < count) {
-                    val item = parking.optJSONObject(i)
-                    if (item != null) {
-                        val itemId = item.optString("id", "")
-                        val text = item.optString("text", "")
-                        val dimmed = item.optBoolean("dimmed", false)
-                        views.setViewVisibility(PARKING_ROW_IDS[i], View.VISIBLE)
-                        views.setTextViewText(PARKING_TEXT_IDS[i], text)
-                        views.setTextColor(
-                            PARKING_TEXT_IDS[i],
-                            context.getColor(
-                                if (dimmed) R.color.widget_text_dimmed else R.color.widget_text_primary
-                            )
+                if (i < parking.size) {
+                    val item = parking[i]
+                    val dimmed = item.isDimmed(nowMs)
+                    views.setViewVisibility(PARKING_ROW_IDS[i], View.VISIBLE)
+                    views.setTextViewText(PARKING_TEXT_IDS[i], item.text)
+                    views.setTextColor(
+                        PARKING_TEXT_IDS[i],
+                        context.getColor(
+                            if (dimmed) R.color.widget_text_dimmed else R.color.widget_text_primary
                         )
+                    )
 
-                        val keepIntent = Intent(context, RamNotesWidgetProvider::class.java).apply {
-                            action = ACTION_KEEP_PARKING
-                            component = ComponentName(context, RamNotesWidgetProvider::class.java)
-                            putExtra(EXTRA_ITEM_ID, itemId)
-                        }
-                        val keepPending = PendingIntent.getBroadcast(
-                            context,
-                            300 + i,
-                            keepIntent,
-                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                        )
-                        views.setOnClickPendingIntent(PARKING_KEEP_IDS[i], keepPending)
-
-                        val doneIntent = Intent(context, RamNotesWidgetProvider::class.java).apply {
-                            action = ACTION_DISMISS_PARKING
-                            component = ComponentName(context, RamNotesWidgetProvider::class.java)
-                            putExtra(EXTRA_ITEM_ID, itemId)
-                        }
-                        val donePending = PendingIntent.getBroadcast(
-                            context,
-                            400 + i,
-                            doneIntent,
-                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                        )
-                        views.setOnClickPendingIntent(PARKING_DONE_IDS[i], donePending)
-                    } else {
-                        views.setViewVisibility(PARKING_ROW_IDS[i], View.GONE)
+                    val keepIntent = Intent(context, RamNotesWidgetProvider::class.java).apply {
+                        action = ACTION_KEEP_PARKING
+                        component = ComponentName(context, RamNotesWidgetProvider::class.java)
+                        putExtra(EXTRA_ITEM_ID, item.id)
                     }
+                    val keepPending = PendingIntent.getBroadcast(
+                        context,
+                        300 + i,
+                        keepIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                    views.setOnClickPendingIntent(PARKING_KEEP_IDS[i], keepPending)
+
+                    val doneIntent = Intent(context, RamNotesWidgetProvider::class.java).apply {
+                        action = ACTION_DISMISS_PARKING
+                        component = ComponentName(context, RamNotesWidgetProvider::class.java)
+                        putExtra(EXTRA_ITEM_ID, item.id)
+                    }
+                    val donePending = PendingIntent.getBroadcast(
+                        context,
+                        400 + i,
+                        doneIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                    views.setOnClickPendingIntent(PARKING_DONE_IDS[i], donePending)
                 } else {
                     views.setViewVisibility(PARKING_ROW_IDS[i], View.GONE)
                 }

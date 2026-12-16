@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- Widget colors -->
     <color name="widget_bg">#1E211E</color>
     <color name="widget_surface">#262A26</color>
     <color name="widget_border">#363C36</color>
@@ -10,4 +11,20 @@
     <color name="widget_accent_soft">#33241B</color>
     <color name="widget_teal">#58B09C</color>
     <color name="widget_amber">#E5A44D</color>
+
+    <!-- Ink (Dark) App Palette -->
+    <color name="bg_screen">#151715</color>
+    <color name="bg_now_card">#1E211E</color>
+    <color name="bg_card">#191C19</color>
+    <color name="bg_card_muted">#242824</color>
+    <color name="border_card">#303530</color>
+    <color name="text_primary">#EDEAE2</color>
+    <color name="text_secondary">#9EA49C</color>
+    <color name="text_dimmed">#6F756E</color>
+    <color name="accent">#E88B52</color>
+    <color name="accent_soft">#33241B</color>
+    <color name="runway_teal">#58B09C</color>
+    <color name="runway_amber">#E5A44D</color>
+    <color name="keeper_tint">#65BAA7</color>
+    <color name="study_tint">#1D241E</color>
 </resources>

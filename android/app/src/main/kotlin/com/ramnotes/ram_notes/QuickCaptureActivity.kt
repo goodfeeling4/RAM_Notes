@@ -13,6 +13,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.Toast
+import com.ramnotes.ram_notes.data.RamNotesRepository
 
 /**
  * Translucent floating 1-line quick-capture overlay launched by widget `+` or Quick Settings tile.
@@ -25,6 +26,7 @@ class QuickCaptureActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        @Suppress("DEPRECATION")
         window.setSoftInputMode(
             WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or
                 WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
@@ -73,9 +75,8 @@ class QuickCaptureActivity : Activity() {
             return
         }
         submitted = true
-        val isKeeper = WidgetStateStore.addQuickCaptureAndEnqueue(applicationContext, raw)
-        RamNotesWidgetProvider.updateAllWidgets(applicationContext)
-        if (isKeeper) {
+        val result = RamNotesRepository.getInstance(applicationContext).addCapture(raw)
+        if (result.savedAsKeeper) {
             Toast.makeText(applicationContext, "Saved to Keepers", Toast.LENGTH_SHORT).show()
         }
         closeOverlay()
