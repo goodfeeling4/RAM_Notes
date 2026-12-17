@@ -43,6 +43,14 @@ object DeviceIdentity {
         return computeDeviceId(pubBytes)
     }
 
+    fun regenerate() {
+        val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+        if (ks.containsAlias(KEY_ALIAS)) {
+            ks.deleteEntry(KEY_ALIAS)
+        }
+        ensureKeyPair()
+    }
+
     fun getPublicKeyB64(): String {
         val pubBytes = ensureKeyPair().certificate.publicKey.encoded
         return Base64.encodeToString(pubBytes, Base64.NO_WRAP)
@@ -129,6 +137,10 @@ object SyncCipher {
         if (!existing.isNullOrBlank() && !existingPriv.isNullOrBlank()) {
             return existing
         }
+        return regenerateEcdh(repo)
+    }
+
+    fun regenerateEcdh(repo: RamNotesRepository): String {
         val kpg = KeyPairGenerator.getInstance("EC").apply {
             initialize(ECGenParameterSpec("secp256r1"))
         }

@@ -214,6 +214,13 @@ pub fn revoke_trusted_peer(dir: &Path, device_id: &str) {
     }
 }
 
+pub fn clear_trusted_peers(dir: &Path) {
+    if let Ok(conn) = open_db(dir) {
+        let _ = conn.execute("DELETE FROM trusted_peers", []);
+        let _ = conn.execute("DELETE FROM app_meta WHERE key = 'last_sync_peer_id'", []);
+    }
+}
+
 pub fn load_state(dir: &Path) -> HotState {
     let Ok(mut conn) = open_db(dir) else {
         return HotState::default();

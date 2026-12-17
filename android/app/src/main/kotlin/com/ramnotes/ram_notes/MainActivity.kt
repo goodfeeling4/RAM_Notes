@@ -26,6 +26,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import com.ramnotes.ram_notes.data.DeviceIdentity
 import com.ramnotes.ram_notes.data.HotState
 import com.ramnotes.ram_notes.data.LanSyncManager
 import com.ramnotes.ram_notes.data.RamNotesRepository
@@ -730,6 +731,26 @@ class MainActivity : Activity() {
             }
         }
 
+        val regenBtn = TextView(this).apply {
+            text = "Regenerate Keys (Unpair All)"
+            setBackgroundResource(R.drawable.bg_pill_muted)
+            setTextColor(getColor(R.color.accent))
+            textSize = 12f
+            setPadding((12 * dp).toInt(), (8 * dp).toInt(), (12 * dp).toInt(), (8 * dp).toInt())
+            gravity = android.view.Gravity.CENTER
+            setOnClickListener {
+                repo.regenerateDeviceKeys()
+                peersContainer.removeAllViews()
+                peersContainer.addView(TextView(this@MainActivity).apply {
+                    text = "No paired devices · Tap Scan QR"
+                    setTextColor(getColor(R.color.text_dimmed))
+                    textSize = 12f
+                })
+                statusTv.text = "New keys generated (${DeviceIdentity.getDeviceId()}). Re-scan QR."
+                Toast.makeText(this@MainActivity, "Device keys regenerated", Toast.LENGTH_SHORT).show()
+            }
+        }
+
         container.addView(infoTv)
         container.addView(statusTv)
         container.addView(serverBtn)
@@ -737,6 +758,7 @@ class MainActivity : Activity() {
         container.addView(peerInput)
         container.addView(peersHeader)
         container.addView(peersContainer)
+        container.addView(regenBtn)
 
         val dialog = AlertDialog.Builder(this)
             .setTitle("Hotspot / LAN Sync")

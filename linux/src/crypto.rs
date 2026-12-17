@@ -56,6 +56,12 @@ impl DeviceIdentity {
         })
     }
 
+    pub fn regenerate(data_dir: &Path) -> Result<Self, String> {
+        let key_path = data_dir.join(KEY_FILE);
+        let _ = fs::remove_file(&key_path);
+        Self::load_or_create(data_dir)
+    }
+
     pub fn public_key_b64(&self) -> String {
         B64_STD.encode(&self.public_key_spki)
     }

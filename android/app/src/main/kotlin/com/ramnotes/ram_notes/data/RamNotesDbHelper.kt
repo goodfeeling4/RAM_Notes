@@ -200,6 +200,11 @@ class RamNotesDbHelper(context: Context) :
         writableDatabase.delete("trusted_peers", "device_id = ?", arrayOf(deviceId))
     }
 
+    fun clearTrustedPeers() {
+        writableDatabase.delete("trusted_peers", null, null)
+        writableDatabase.delete("app_meta", "key = ?", arrayOf("last_sync_peer_id"))
+    }
+
     fun readState(): HotState {
         val db = readableDatabase
         val meta = mutableMapOf<String, String>()

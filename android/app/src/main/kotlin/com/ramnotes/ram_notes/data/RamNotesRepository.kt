@@ -339,6 +339,12 @@ class RamNotesRepository(
         dbHelper?.revokeTrustedPeer(deviceId)
     }
 
+    fun regenerateDeviceKeys() {
+        dbHelper?.clearTrustedPeers()
+        DeviceIdentity.regenerate()
+        SyncCipher.regenerateEcdh(this)
+    }
+
     fun mergeRemoteState(remote: HotState): HotState {
         val updated = hotStore.update { state, nowMs ->
             state.mergeWith(remote, nowMs)

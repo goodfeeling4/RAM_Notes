@@ -1,8 +1,8 @@
 use crate::editor::open_task_editor;
 use crate::models::{new_id, now_ms, sort_subtasks_in_place, HotState, TaskBucket, ThemePreference};
 use crate::storage::{
-    default_data_dir, get_meta, list_trusted_peers, load_state, open_db, query_data_version,
-    revoke_trusted_peer, save_state, set_meta,
+    clear_trusted_peers, default_data_dir, get_meta, list_trusted_peers, load_state, open_db,
+    query_data_version, revoke_trusted_peer, save_state, set_meta,
 };
 use crate::style::build_css;
 use crate::timer_window::{create_timer_window, TimerWindowHandle};
@@ -987,6 +987,29 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
         }
     }
 
+    let regen_btn = Button::with_label("Regenerate Keys (Unpair All)");
+    regen_btn.add_css_class("pill-btn");
+    regen_btn.add_css_class("danger-btn");
+    {
+        let ctx_r = ctx.clone();
+        let win_r = win.clone();
+        let status_r = status_lbl.clone();
+        regen_btn.connect_clicked(move |_| {
+            if let Err(e) = crate::crypto::DeviceIdentity::regenerate(&ctx_r.data_dir) {
+                status_r.set_text(&e);
+                return;
+            }
+            clear_trusted_peers(&ctx_r.data_dir);
+            if crate::sync::is_systemd_daemon_active() {
+                let _ = std::process::Command::new("systemctl")
+                    .args(["--user", "restart", "ram-notes-sync.service"])
+                    .status();
+            }
+            win_r.close();
+            open_sync_dialog(&ctx_r);
+        });
+    }
+
     root.append(&info_lbl);
     root.append(&qr_box);
     root.append(&server_btn);
@@ -994,6 +1017,7 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
     root.append(&peer_row);
     root.append(&peers_lbl);
     root.append(&peers_box);
+    root.append(&regen_btn);
     root.append(&status_lbl);
 
     win.set_child(Some(&root));
