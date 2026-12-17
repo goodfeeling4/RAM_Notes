@@ -2,6 +2,7 @@ use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce as AesNonce};
 use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B64_URL};
 use base64::Engine;
+use hkdf::Hkdf;
 use p256::ecdh::diffie_hellman;
 use p256::ecdsa::signature::{Signer, Verifier};
 use p256::ecdsa::{DerSignature, SigningKey, VerifyingKey};
@@ -76,16 +77,35 @@ impl DeviceIdentity {
         B64_STD.encode(sig.as_bytes())
     }
 
-    pub fn derive_aes_key_b64(&self, peer_spki_b64: &str) -> Result<String, String> {
+    pub fn derive_hkdf_aes_key_b64(
+        &self,
+        peer_spki_b64: &str,
+        salt: &[u8],
+        info: &[u8],
+    ) -> Result<String, String> {
         let peer_bytes = B64_STD
             .decode(peer_spki_b64.trim())
             .map_err(|e| format!("Invalid peer ECDH key b64: {e}"))?;
         let peer_pub = PublicKey::from_public_key_der(&peer_bytes)
             .map_err(|e| format!("Invalid peer ECDH SPKI: {e}"))?;
         let secret = diffie_hellman(self.signing_key.as_nonzero_scalar(), peer_pub.as_affine());
-        let aes_key = Sha256::digest(secret.raw_secret_bytes());
-        Ok(B64_STD.encode(aes_key))
+        let hk = Hkdf::<Sha256>::new(Some(salt), secret.raw_secret_bytes());
+        let mut okm = [0u8; 32];
+        hk.expand(info, &mut okm)
+            .map_err(|_| "HKDF expand failed".to_string())?;
+        Ok(B64_STD.encode(okm))
     }
+}
+
+pub fn hkdf_derive_b64(ikm_b64: &str, salt: &[u8], info: &[u8]) -> Result<String, String> {
+    let ikm = B64_STD
+        .decode(ikm_b64.trim())
+        .map_err(|e| format!("Invalid IKM b64: {e}"))?;
+    let hk = Hkdf::<Sha256>::new(Some(salt), &ikm);
+    let mut okm = [0u8; 32];
+    hk.expand(info, &mut okm)
+        .map_err(|_| "HKDF expand failed".to_string())?;
+    Ok(B64_STD.encode(okm))
 }
 
 pub fn encrypt_aes_gcm(aes_key_b64: &str, plaintext: &[u8]) -> Result<(String, Vec<u8>), String> {
@@ -244,13 +264,21 @@ mod tests {
                 .as_nanos()
         ));
         let id2 = DeviceIdentity::load_or_create(&dir2).expect("create identity 2");
-        let k1 = id.derive_aes_key_b64(&id2.public_key_b64()).expect("k1");
-        let k2 = id2.derive_aes_key_b64(&id.public_key_b64()).expect("k2");
+        let k1 = id
+            .derive_hkdf_aes_key_b64(&id2.public_key_b64(), b"tok1", b"ramnotes-pair-v1")
+            .expect("k1");
+        let k2 = id2
+            .derive_hkdf_aes_key_b64(&id.public_key_b64(), b"tok1", b"ramnotes-pair-v1")
+            .expect("k2");
         assert_eq!(k1, k2);
 
-        let (iv, ct) = encrypt_aes_gcm(&k1, body).expect("encrypt");
+        let msg_k1 = hkdf_derive_b64(&k1, nonce.as_bytes(), b"ramnotes-sync-v1").expect("mk1");
+        let msg_k2 = hkdf_derive_b64(&k2, nonce.as_bytes(), b"ramnotes-sync-v1").expect("mk2");
+        assert_eq!(msg_k1, msg_k2);
+
+        let (iv, ct) = encrypt_aes_gcm(&msg_k1, body).expect("encrypt");
         assert_ne!(ct, body);
-        let pt = decrypt_aes_gcm(&k2, &iv, &ct).expect("decrypt");
+        let pt = decrypt_aes_gcm(&msg_k2, &iv, &ct).expect("decrypt");
         assert_eq!(pt, body);
 
         let _ = fs::remove_dir_all(&dir);

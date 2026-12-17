@@ -998,6 +998,7 @@ dependencies = [
  "base64",
  "chrono",
  "gtk4",
+ "hkdf",
  "p256",
  "qrcode",
  "rand_core",

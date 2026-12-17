@@ -99,6 +99,14 @@ class RamNotesDbHelper(context: Context) :
         )
         db.execSQL(
             """
+            CREATE TABLE IF NOT EXISTS seen_nonces (
+                nonce TEXT PRIMARY KEY,
+                expires_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
             CREATE TABLE IF NOT EXISTS app_meta (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -203,6 +211,23 @@ class RamNotesDbHelper(context: Context) :
     fun clearTrustedPeers() {
         writableDatabase.delete("trusted_peers", null, null)
         writableDatabase.delete("app_meta", "key = ?", arrayOf("last_sync_peer_id"))
+        writableDatabase.delete("app_meta", "key = ?", arrayOf("ecdh_priv_b64"))
+        writableDatabase.delete("app_meta", "key = ?", arrayOf("ecdh_pub_b64"))
+    }
+
+    @Synchronized
+    fun checkAndRecordNonce(nonce: String, nowMs: Long, ttlMs: Long): Boolean {
+        if (nonce.isBlank()) return false
+        val db = writableDatabase
+        db.delete("seen_nonces", "expires_at_ms < ?", arrayOf(nowMs.toString()))
+        db.rawQuery("SELECT COUNT(*) FROM seen_nonces WHERE nonce = ?", arrayOf(nonce)).use { c ->
+            if (c.moveToFirst() && c.getLong(0) > 0L) return false
+        }
+        val cv = ContentValues().apply {
+            put("nonce", nonce)
+            put("expires_at_ms", nowMs + ttlMs)
+        }
+        return db.insert("seen_nonces", null, cv) != -1L
     }
 
     fun readState(): HotState {
@@ -455,6 +480,6 @@ class RamNotesDbHelper(context: Context) :
 
     companion object {
         const val DB_NAME = "ram_notes.db"
-        const val DB_VERSION = 4
+        const val DB_VERSION = 5
     }
 }

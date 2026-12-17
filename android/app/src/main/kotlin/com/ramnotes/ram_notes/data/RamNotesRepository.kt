@@ -342,8 +342,10 @@ class RamNotesRepository(
     fun regenerateDeviceKeys() {
         dbHelper?.clearTrustedPeers()
         DeviceIdentity.regenerate()
-        SyncCipher.regenerateEcdh(this)
     }
+
+    fun checkAndRecordNonce(nonce: String, nowMs: Long, ttlMs: Long): Boolean =
+        dbHelper?.checkAndRecordNonce(nonce, nowMs, ttlMs) ?: true
 
     fun mergeRemoteState(remote: HotState): HotState {
         val updated = hotStore.update { state, nowMs ->

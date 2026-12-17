@@ -127,48 +127,103 @@ object DeviceIdentity {
     }
 }
 
-// --- ECDH + AES-256-GCM Extension Helpers ---
+// --- HKDF-SHA256 + Ephemeral ECDH + KeyStore Key-Wrapping + AES-256-GCM ---
 object SyncCipher {
+    private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
+    private const val WRAP_KEY_ALIAS = "ram_notes_db_wrap_key"
+    private const val WRAPPED_PREFIX = "ks1:"
     private val random = SecureRandom()
 
-    fun getOrCreateEcdhPublicKeyB64(repo: RamNotesRepository): String {
-        val existing = repo.getMeta("ecdh_pub_b64")
-        val existingPriv = repo.getMeta("ecdh_priv_b64")
-        if (!existing.isNullOrBlank() && !existingPriv.isNullOrBlank()) {
-            return existing
-        }
-        return regenerateEcdh(repo)
-    }
-
-    fun regenerateEcdh(repo: RamNotesRepository): String {
-        val kpg = KeyPairGenerator.getInstance("EC").apply {
+    fun generateEphemeralEcdhPair(): java.security.KeyPair {
+        return KeyPairGenerator.getInstance("EC").apply {
             initialize(ECGenParameterSpec("secp256r1"))
-        }
-        val kp = kpg.generateKeyPair()
-        val privB64 = Base64.encodeToString(kp.private.encoded, Base64.NO_WRAP)
-        val pubB64 = Base64.encodeToString(kp.public.encoded, Base64.NO_WRAP)
-        repo.setMeta("ecdh_priv_b64", privB64)
-        repo.setMeta("ecdh_pub_b64", pubB64)
-        return pubB64
+        }.generateKeyPair()
     }
 
-    fun deriveAesKeyB64(repo: RamNotesRepository, peerSpkiB64: String): String {
-        getOrCreateEcdhPublicKeyB64(repo)
-        val privB64 = repo.getMeta("ecdh_priv_b64")
-            ?: throw IllegalStateException("Missing ECDH private key")
+    fun ecdhSecret(privKey: PrivateKey, peerSpkiB64: String): ByteArray {
         val kf = KeyFactory.getInstance("EC")
-        val privKey = kf.generatePrivate(
-            java.security.spec.PKCS8EncodedKeySpec(Base64.decode(privB64, Base64.DEFAULT))
-        )
         val peerPub = kf.generatePublic(
             X509EncodedKeySpec(Base64.decode(peerSpkiB64.trim(), Base64.DEFAULT))
         )
         val ka = javax.crypto.KeyAgreement.getInstance("ECDH")
         ka.init(privKey)
         ka.doPhase(peerPub, true)
-        val rawSecret = ka.generateSecret()
-        val aesKey = MessageDigest.getInstance("SHA-256").digest(rawSecret)
-        return Base64.encodeToString(aesKey, Base64.NO_WRAP)
+        return ka.generateSecret()
+    }
+
+    fun hkdfSha256(ikm: ByteArray, salt: ByteArray, info: ByteArray, len: Int = 32): ByteArray {
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        val actualSalt = if (salt.isEmpty()) ByteArray(32) else salt
+        mac.init(javax.crypto.spec.SecretKeySpec(actualSalt, "HmacSHA256"))
+        val prk = mac.doFinal(ikm)
+
+        val out = ByteArray(len)
+        var t = ByteArray(0)
+        var offset = 0
+        var counter = 1
+        while (offset < len) {
+            mac.init(javax.crypto.spec.SecretKeySpec(prk, "HmacSHA256"))
+            mac.update(t)
+            mac.update(info)
+            mac.update(counter.toByte())
+            t = mac.doFinal()
+            val copyLen = minOf(t.size, len - offset)
+            System.arraycopy(t, 0, out, offset, copyLen)
+            offset += copyLen
+            counter++
+        }
+        return out
+    }
+
+    fun hkdfDeriveB64(ikmB64: String, salt: ByteArray, info: ByteArray): String {
+        val ikm = Base64.decode(ikmB64.trim(), Base64.DEFAULT)
+        return Base64.encodeToString(hkdfSha256(ikm, salt, info), Base64.NO_WRAP)
+    }
+
+    private fun getOrCreateWrapKey(): javax.crypto.SecretKey {
+        val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+        val existing = ks.getKey(WRAP_KEY_ALIAS, null) as? javax.crypto.SecretKey
+        if (existing != null) return existing
+        val kg = javax.crypto.KeyGenerator.getInstance(
+            KeyProperties.KEY_ALGORITHM_AES,
+            KEYSTORE_PROVIDER
+        )
+        val spec = KeyGenParameterSpec.Builder(
+            WRAP_KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        kg.init(spec)
+        return kg.generateKey()
+    }
+
+    fun wrapKeyForStorage(rawKeyB64: String): String {
+        if (rawKeyB64.isBlank()) return ""
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, getOrCreateWrapKey())
+        val ct = cipher.doFinal(rawKeyB64.toByteArray(Charsets.UTF_8))
+        val ivB64 = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+        val ctB64 = Base64.encodeToString(ct, Base64.NO_WRAP)
+        return "$WRAPPED_PREFIX$ivB64:$ctB64"
+    }
+
+    fun unwrapKeyFromStorage(stored: String): String {
+        if (stored.isBlank()) return ""
+        if (!stored.startsWith(WRAPPED_PREFIX)) return stored
+        val parts = stored.removePrefix(WRAPPED_PREFIX).split(":", limit = 2)
+        if (parts.size != 2) return ""
+        val iv = Base64.decode(parts[0], Base64.DEFAULT)
+        val ct = Base64.decode(parts[1], Base64.DEFAULT)
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(
+            javax.crypto.Cipher.DECRYPT_MODE,
+            getOrCreateWrapKey(),
+            javax.crypto.spec.GCMParameterSpec(128, iv)
+        )
+        return String(cipher.doFinal(ct), Charsets.UTF_8)
     }
 
     fun encryptAesGcm(aesKeyB64: String, plaintext: ByteArray): Pair<String, ByteArray> {
