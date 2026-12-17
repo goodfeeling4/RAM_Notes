@@ -1,6 +1,6 @@
 use crate::models::{
-    now_ms, DeletedTaskEntry, HotState, RunwayTimerState, SubTask, TaskBucket, TaskNote,
-    ThemePreference,
+    now_ms, DeletedBucketTombstone, DeletedTaskEntry, HotState, PurgedTaskTombstone,
+    RunwayTimerState, SubTask, TaskBucket, TaskNote, ThemePreference,
 };
 use rusqlite::{params, Connection};
 use std::collections::BTreeMap;
@@ -47,7 +47,8 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         "CREATE TABLE IF NOT EXISTS buckets (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
-            created_at_ms INTEGER NOT NULL DEFAULT 0
+            created_at_ms INTEGER NOT NULL DEFAULT 0,
+            updated_at_ms INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS tasks (
             id TEXT PRIMARY KEY,
@@ -77,11 +78,24 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             deleted_at_ms INTEGER NOT NULL,
             PRIMARY KEY (task_id, deleted_at_ms)
         );
+        CREATE TABLE IF NOT EXISTS deleted_buckets (
+            id TEXT PRIMARY KEY,
+            deleted_at_ms INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS purged_tasks (
+            task_id TEXT PRIMARY KEY,
+            purged_at_ms INTEGER NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS app_meta (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
         );",
-    )
+    )?;
+    let _ = conn.execute(
+        "ALTER TABLE buckets ADD COLUMN updated_at_ms INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
+    Ok(())
 }
 
 pub fn query_data_version(conn: &Connection) -> i64 {
@@ -230,7 +244,9 @@ fn read_state_conn(conn: &Connection) -> rusqlite::Result<HotState> {
 
     let mut buckets = Vec::new();
     {
-        let mut stmt = conn.prepare("SELECT id, name, created_at_ms FROM buckets ORDER BY rowid ASC")?;
+        let mut stmt = conn.prepare(
+            "SELECT id, name, created_at_ms, updated_at_ms FROM buckets ORDER BY rowid ASC",
+        )?;
         let rows = stmt.query_map([], |r| {
             let id: String = r.get(0)?;
             let tasks = tasks_by_bucket.remove(&id).unwrap_or_default();
@@ -239,6 +255,7 @@ fn read_state_conn(conn: &Connection) -> rusqlite::Result<HotState> {
                 name: r.get(1)?,
                 tasks,
                 created_at_ms: r.get(2)?,
+                updated_at_ms: r.get(3)?,
             })
         })?;
         for row in rows.flatten() {
@@ -267,6 +284,34 @@ fn read_state_conn(conn: &Connection) -> rusqlite::Result<HotState> {
         }
     }
 
+    let mut deleted_buckets = Vec::new();
+    {
+        let mut stmt = conn.prepare("SELECT id, deleted_at_ms FROM deleted_buckets")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(DeletedBucketTombstone {
+                id: r.get(0)?,
+                deleted_at_ms: r.get(1)?,
+            })
+        })?;
+        for row in rows.flatten() {
+            deleted_buckets.push(row);
+        }
+    }
+
+    let mut purged_tasks = Vec::new();
+    {
+        let mut stmt = conn.prepare("SELECT task_id, purged_at_ms FROM purged_tasks")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(PurgedTaskTombstone {
+                task_id: r.get(0)?,
+                purged_at_ms: r.get(1)?,
+            })
+        })?;
+        for row in rows.flatten() {
+            purged_tasks.push(row);
+        }
+    }
+
     Ok(HotState {
         version,
         theme,
@@ -274,6 +319,8 @@ fn read_state_conn(conn: &Connection) -> rusqlite::Result<HotState> {
         widget_bindings,
         timer,
         deleted_history,
+        deleted_buckets,
+        purged_tasks,
     })
 }
 
@@ -283,11 +330,13 @@ fn write_state_conn(conn: &mut Connection, state: &HotState) -> rusqlite::Result
     tx.execute("DELETE FROM tasks", [])?;
     tx.execute("DELETE FROM buckets", [])?;
     tx.execute("DELETE FROM deleted_history", [])?;
+    tx.execute("DELETE FROM deleted_buckets", [])?;
+    tx.execute("DELETE FROM purged_tasks", [])?;
 
     for b in &state.buckets {
         tx.execute(
-            "INSERT INTO buckets(id, name, created_at_ms) VALUES(?1, ?2, ?3)",
-            params![b.id, b.name, b.created_at_ms],
+            "INSERT INTO buckets(id, name, created_at_ms, updated_at_ms) VALUES(?1, ?2, ?3, ?4)",
+            params![b.id, b.name, b.created_at_ms, b.updated_at_ms],
         )?;
         for t in &b.tasks {
             tx.execute(
@@ -334,6 +383,20 @@ fn write_state_conn(conn: &mut Connection, state: &HotState) -> rusqlite::Result
                 params![d.task.id, d.bucket_id, d.bucket_name, task_json, d.deleted_at_ms],
             )?;
         }
+    }
+
+    for db in &state.deleted_buckets {
+        tx.execute(
+            "INSERT OR REPLACE INTO deleted_buckets(id, deleted_at_ms) VALUES(?1, ?2)",
+            params![db.id, db.deleted_at_ms],
+        )?;
+    }
+
+    for pt in &state.purged_tasks {
+        tx.execute(
+            "INSERT OR REPLACE INTO purged_tasks(task_id, purged_at_ms) VALUES(?1, ?2)",
+            params![pt.task_id, pt.purged_at_ms],
+        )?;
     }
 
     let theme_str = match state.theme {

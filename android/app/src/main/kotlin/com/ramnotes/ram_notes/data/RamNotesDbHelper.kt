@@ -25,7 +25,8 @@ class RamNotesDbHelper(context: Context) :
             CREATE TABLE IF NOT EXISTS buckets (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
-                created_at_ms INTEGER NOT NULL DEFAULT 0
+                created_at_ms INTEGER NOT NULL DEFAULT 0,
+                updated_at_ms INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -71,6 +72,22 @@ class RamNotesDbHelper(context: Context) :
         )
         db.execSQL(
             """
+            CREATE TABLE IF NOT EXISTS deleted_buckets (
+                id TEXT PRIMARY KEY,
+                deleted_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS purged_tasks (
+                task_id TEXT PRIMARY KEY,
+                purged_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
             CREATE TABLE IF NOT EXISTS app_meta (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -81,6 +98,10 @@ class RamNotesDbHelper(context: Context) :
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         onCreate(db)
+        try {
+            db.execSQL("ALTER TABLE buckets ADD COLUMN updated_at_ms INTEGER NOT NULL DEFAULT 0")
+        } catch (_: Exception) {
+        }
     }
 
     fun hasAnyBuckets(): Boolean {
@@ -185,7 +206,7 @@ class RamNotesDbHelper(context: Context) :
         }
 
         val buckets = mutableListOf<TaskBucket>()
-        db.rawQuery("SELECT id, name, created_at_ms FROM buckets ORDER BY rowid ASC", null).use { c ->
+        db.rawQuery("SELECT id, name, created_at_ms, updated_at_ms FROM buckets ORDER BY rowid ASC", null).use { c ->
             while (c.moveToNext()) {
                 val id = c.getString(0)
                 buckets.add(
@@ -193,7 +214,8 @@ class RamNotesDbHelper(context: Context) :
                         id = id,
                         name = c.getString(1),
                         tasks = tasksByBucket.remove(id).orEmpty(),
-                        createdAtMs = c.getLong(2)
+                        createdAtMs = c.getLong(2),
+                        updatedAtMs = c.getLong(3)
                     )
                 )
             }
@@ -224,12 +246,28 @@ class RamNotesDbHelper(context: Context) :
             }
         }
 
+        val deletedBuckets = mutableListOf<DeletedBucketTombstone>()
+        db.rawQuery("SELECT id, deleted_at_ms FROM deleted_buckets", null).use { c ->
+            while (c.moveToNext()) {
+                deletedBuckets.add(DeletedBucketTombstone(c.getString(0), c.getLong(1)))
+            }
+        }
+
+        val purgedTasks = mutableListOf<PurgedTaskTombstone>()
+        db.rawQuery("SELECT task_id, purged_at_ms FROM purged_tasks", null).use { c ->
+            while (c.moveToNext()) {
+                purgedTasks.add(PurgedTaskTombstone(c.getString(0), c.getLong(1)))
+            }
+        }
+
         return HotState(
             version = version,
             buckets = buckets,
             widgetBucketMap = bindings,
             timer = timer,
-            deletedHistory = history
+            deletedHistory = history,
+            deletedBuckets = deletedBuckets,
+            purgedTasks = purgedTasks
         )
     }
 
@@ -241,12 +279,15 @@ class RamNotesDbHelper(context: Context) :
             db.delete("tasks", null, null)
             db.delete("buckets", null, null)
             db.delete("deleted_history", null, null)
+            db.delete("deleted_buckets", null, null)
+            db.delete("purged_tasks", null, null)
 
             for (b in state.buckets) {
                 val bCv = ContentValues().apply {
                     put("id", b.id)
                     put("name", b.name)
                     put("created_at_ms", b.createdAtMs)
+                    put("updated_at_ms", b.updatedAtMs)
                 }
                 db.insert("buckets", null, bCv)
 
@@ -295,6 +336,22 @@ class RamNotesDbHelper(context: Context) :
                 db.insertWithOnConflict("deleted_history", null, dCv, SQLiteDatabase.CONFLICT_REPLACE)
             }
 
+            for (dbEntry in state.deletedBuckets) {
+                val cv = ContentValues().apply {
+                    put("id", dbEntry.id)
+                    put("deleted_at_ms", dbEntry.deletedAtMs)
+                }
+                db.insertWithOnConflict("deleted_buckets", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+
+            for (pt in state.purgedTasks) {
+                val cv = ContentValues().apply {
+                    put("task_id", pt.taskId)
+                    put("purged_at_ms", pt.purgedAtMs)
+                }
+                db.insertWithOnConflict("purged_tasks", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+
             val bindingsObj = JSONObject()
             for ((wid, bid) in state.widgetBucketMap) {
                 bindingsObj.put(wid.toString(), bid)
@@ -320,6 +377,6 @@ class RamNotesDbHelper(context: Context) :
 
     companion object {
         const val DB_NAME = "ram_notes.db"
-        const val DB_VERSION = 1
+        const val DB_VERSION = 2
     }
 }

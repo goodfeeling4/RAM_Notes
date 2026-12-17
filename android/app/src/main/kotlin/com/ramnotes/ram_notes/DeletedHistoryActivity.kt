@@ -249,7 +249,13 @@ class DeletedHistoryActivity : Activity() {
             subnotesView.visibility = View.GONE
         }
 
-        editBtn.visibility = View.GONE
+        editBtn.visibility = View.VISIBLE
+        editBtn.setImageResource(R.drawable.ic_close)
+        editBtn.setColorFilter(secondaryColor)
+        editBtn.contentDescription = "Delete permanently"
+        editBtn.setOnClickListener {
+            confirmPermanentDelete(entry)
+        }
 
         restoreBtn.setImageResource(R.drawable.ic_replay)
         restoreBtn.setColorFilter(primaryColor)
@@ -326,6 +332,18 @@ class DeletedHistoryActivity : Activity() {
         timeView.setTextColor(timeColor)
 
         return row
+    }
+
+    private fun confirmPermanentDelete(entry: DeletedTaskEntry) {
+        AlertDialog.Builder(this)
+            .setTitle("Delete permanently?")
+            .setMessage("Remove \"${entry.task.title}\" forever? It will not be recoverable.")
+            .setPositiveButton("Delete Forever") { _, _ ->
+                currentState = repo.permanentlyDeleteHistoryTask(entry.task.id)
+                renderHistory(currentState)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun restoreTask(group: DeletedBucketGroup, entry: DeletedTaskEntry) {

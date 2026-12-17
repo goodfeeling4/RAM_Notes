@@ -54,7 +54,7 @@ pub enum ThemePreference {
     Ink,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RunwayTimerState {
     pub duration_minutes: u32,
@@ -186,7 +186,7 @@ impl SubTask {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskNote {
     pub id: String,
@@ -285,7 +285,7 @@ impl TaskNote {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskBucket {
     pub id: String,
@@ -294,6 +294,8 @@ pub struct TaskBucket {
     pub tasks: Vec<TaskNote>,
     #[serde(default)]
     pub created_at_ms: i64,
+    #[serde(default)]
+    pub updated_at_ms: i64,
 }
 
 impl TaskBucket {
@@ -306,6 +308,7 @@ impl TaskBucket {
             name: Self::DEFAULT_NAME.to_string(),
             tasks: Vec::new(),
             created_at_ms: 0,
+            updated_at_ms: 0,
         }
     }
 
@@ -322,7 +325,7 @@ impl TaskBucket {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct DeletedTaskEntry {
     pub task: TaskNote,
@@ -359,7 +362,21 @@ impl DeletedTaskEntry {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DeletedBucketTombstone {
+    pub id: String,
+    pub deleted_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PurgedTaskTombstone {
+    pub task_id: String,
+    pub purged_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct HotState {
     #[serde(default = "default_version")]
@@ -374,6 +391,10 @@ pub struct HotState {
     pub timer: RunwayTimerState,
     #[serde(default)]
     pub deleted_history: Vec<DeletedTaskEntry>,
+    #[serde(default)]
+    pub deleted_buckets: Vec<DeletedBucketTombstone>,
+    #[serde(default)]
+    pub purged_tasks: Vec<PurgedTaskTombstone>,
 }
 
 fn default_version() -> u32 {
@@ -393,6 +414,8 @@ impl Default for HotState {
             widget_bindings: BTreeMap::new(),
             timer: RunwayTimerState::default(),
             deleted_history: Vec::new(),
+            deleted_buckets: Vec::new(),
+            purged_tasks: Vec::new(),
         }
     }
 }
@@ -405,9 +428,42 @@ impl HotState {
     }
 
     pub fn purge_expired_history(&mut self, current_ms: i64) -> bool {
-        let before = self.deleted_history.len();
+        let before = self.deleted_history.len() + self.deleted_buckets.len() + self.purged_tasks.len();
         self.deleted_history.retain(|e| !e.is_expired(current_ms));
-        self.deleted_history.len() != before
+        self.deleted_buckets
+            .retain(|b| current_ms - b.deleted_at_ms < HISTORY_RETENTION_MS);
+        self.purged_tasks
+            .retain(|p| current_ms - p.purged_at_ms < HISTORY_RETENTION_MS);
+        let after = self.deleted_history.len() + self.deleted_buckets.len() + self.purged_tasks.len();
+        before != after
+    }
+
+    pub fn delete_bucket(&mut self, bucket_id: &str, current_ms: i64) -> bool {
+        if self.buckets.len() <= 1 {
+            return false;
+        }
+        let Some(pos) = self.buckets.iter().position(|b| b.id == bucket_id) else {
+            return false;
+        };
+        let removed = self.buckets.remove(pos);
+        for task in removed.tasks {
+            self.deleted_history.insert(
+                0,
+                DeletedTaskEntry {
+                    task,
+                    bucket_id: removed.id.clone(),
+                    bucket_name: removed.name.clone(),
+                    deleted_at_ms: current_ms,
+                },
+            );
+        }
+        self.deleted_buckets.retain(|b| b.id != removed.id);
+        self.deleted_buckets.push(DeletedBucketTombstone {
+            id: removed.id,
+            deleted_at_ms: current_ms,
+        });
+        self.ensure_default_bucket();
+        true
     }
 
     pub fn delete_task(&mut self, bucket_id: &str, task_id: &str, current_ms: i64) -> bool {
@@ -440,6 +496,7 @@ impl HotState {
         let mut task = entry.task;
         task.updated_at_ms = current_ms;
 
+        self.deleted_buckets.retain(|b| b.id != entry.bucket_id);
         if let Some(bucket) = self.buckets.iter_mut().find(|b| b.id == entry.bucket_id) {
             bucket.tasks.push(task);
         } else {
@@ -448,16 +505,35 @@ impl HotState {
                 name: entry.bucket_name,
                 tasks: vec![task],
                 created_at_ms: current_ms,
+                updated_at_ms: current_ms,
             });
         }
         true
     }
 
-    pub fn permanently_delete_history(&mut self, task_id: &str, deleted_at_ms: i64) -> bool {
+    pub fn permanently_delete_history(&mut self, task_id: &str, deleted_at_ms: i64, current_ms: i64) -> bool {
         let before = self.deleted_history.len();
         self.deleted_history
             .retain(|d| !(d.task.id == task_id && d.deleted_at_ms == deleted_at_ms));
-        self.deleted_history.len() != before
+        if self.deleted_history.len() != before {
+            self.purged_tasks.retain(|p| p.task_id != task_id);
+            self.purged_tasks.push(PurgedTaskTombstone {
+                task_id: task_id.to_string(),
+                purged_at_ms: current_ms,
+            });
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn same_sync_content(&self, other: &HotState) -> bool {
+        self.buckets == other.buckets
+            && self.widget_bindings == other.widget_bindings
+            && self.timer == other.timer
+            && self.deleted_history == other.deleted_history
+            && self.deleted_buckets == other.deleted_buckets
+            && self.purged_tasks == other.purged_tasks
     }
 
     /// Last-write-wins merge for direct LAN / hotspot sync between Android and Linux.
@@ -468,26 +544,76 @@ impl HotState {
             Deleted(DeletedTaskEntry, i64),
         }
 
-        let mut bucket_meta: Vec<(String, String, i64)> = Vec::new();
-        let mut register_bucket = |id: &str, name: &str, created: i64| {
-            if !bucket_meta.iter().any(|(bid, _, _)| bid == id) {
-                bucket_meta.push((id.to_string(), name.to_string(), created));
+        // 1. Merge deleted bucket tombstones
+        let mut del_buckets_map: HashMap<String, i64> = HashMap::new();
+        for src in [self, remote] {
+            for db in &src.deleted_buckets {
+                if current_ms - db.deleted_at_ms >= HISTORY_RETENTION_MS {
+                    continue;
+                }
+                del_buckets_map
+                    .entry(db.id.clone())
+                    .and_modify(|prev| *prev = (*prev).max(db.deleted_at_ms))
+                    .or_insert(db.deleted_at_ms);
+            }
+        }
+
+        // 2. Merge purged task tombstones
+        let mut purged_map: HashMap<String, i64> = HashMap::new();
+        for src in [self, remote] {
+            for pt in &src.purged_tasks {
+                if current_ms - pt.purged_at_ms >= HISTORY_RETENTION_MS {
+                    continue;
+                }
+                purged_map
+                    .entry(pt.task_id.clone())
+                    .and_modify(|prev| *prev = (*prev).max(pt.purged_at_ms))
+                    .or_insert(pt.purged_at_ms);
+            }
+        }
+
+        // 3. Merge bucket metadata (latest updated_at_ms wins for name, skip deleted buckets)
+        let mut bucket_meta: Vec<(String, String, i64, i64)> = Vec::new();
+        let mut register_bucket = |id: &str, name: &str, created: i64, updated: i64| {
+            let eff_updated = updated.max(created);
+            if let Some(&del_at) = del_buckets_map.get(id) {
+                if del_at >= eff_updated {
+                    return;
+                }
+            }
+            if let Some(existing) = bucket_meta.iter_mut().find(|(bid, _, _, _)| bid == id) {
+                if eff_updated > existing.3 {
+                    existing.1 = name.to_string();
+                    existing.3 = eff_updated;
+                }
+            } else {
+                bucket_meta.push((id.to_string(), name.to_string(), created, eff_updated));
             }
         };
 
         for b in &self.buckets {
-            register_bucket(&b.id, &b.name, b.created_at_ms);
+            register_bucket(&b.id, &b.name, b.created_at_ms, b.updated_at_ms);
         }
         for b in &remote.buckets {
-            register_bucket(&b.id, &b.name, b.created_at_ms);
+            register_bucket(&b.id, &b.name, b.created_at_ms, b.updated_at_ms);
         }
 
         let mut winners: HashMap<String, Winner> = HashMap::new();
 
         for src in [self, remote] {
             for b in &src.buckets {
+                if let Some(&del_at) = del_buckets_map.get(&b.id) {
+                    if del_at >= b.updated_at_ms.max(b.created_at_ms) {
+                        continue;
+                    }
+                }
                 for t in &b.tasks {
                     let ts = t.updated_at_ms.max(t.created_at_ms);
+                    if let Some(&purged_at) = purged_map.get(&t.id) {
+                        if purged_at >= ts {
+                            continue;
+                        }
+                    }
                     let replace = match winners.get(&t.id) {
                         None => true,
                         Some(Winner::Active(_, _, _, prev_ts)) => ts > *prev_ts,
@@ -506,6 +632,11 @@ impl HotState {
                     continue;
                 }
                 let ts = d.deleted_at_ms;
+                if let Some(&purged_at) = purged_map.get(&d.task.id) {
+                    if purged_at >= ts {
+                        continue;
+                    }
+                }
                 let replace = match winners.get(&d.task.id) {
                     None => true,
                     Some(Winner::Active(_, _, _, prev_ts)) => ts > *prev_ts,
@@ -519,11 +650,12 @@ impl HotState {
 
         let mut merged_buckets: Vec<TaskBucket> = bucket_meta
             .into_iter()
-            .map(|(id, name, created_at_ms)| TaskBucket {
+            .map(|(id, name, created_at_ms, updated_at_ms)| TaskBucket {
                 id,
                 name,
                 tasks: Vec::new(),
                 created_at_ms,
+                updated_at_ms,
             })
             .collect();
         let mut merged_history: Vec<DeletedTaskEntry> = Vec::new();
@@ -539,6 +671,7 @@ impl HotState {
                             name: b_name,
                             tasks: vec![task],
                             created_at_ms: current_ms,
+                            updated_at_ms: current_ms,
                         });
                     }
                 }
@@ -549,6 +682,21 @@ impl HotState {
         }
 
         merged_history.sort_by(|a, b| b.deleted_at_ms.cmp(&a.deleted_at_ms));
+
+        let mut merged_del_buckets: Vec<DeletedBucketTombstone> = del_buckets_map
+            .into_iter()
+            .map(|(id, deleted_at_ms)| DeletedBucketTombstone { id, deleted_at_ms })
+            .collect();
+        merged_del_buckets.sort_by(|a, b| a.id.cmp(&b.id));
+
+        let mut merged_purged: Vec<PurgedTaskTombstone> = purged_map
+            .into_iter()
+            .map(|(task_id, purged_at_ms)| PurgedTaskTombstone {
+                task_id,
+                purged_at_ms,
+            })
+            .collect();
+        merged_purged.sort_by(|a, b| a.task_id.cmp(&b.task_id));
 
         let mut bindings = remote.widget_bindings.clone();
         for (k, v) in &self.widget_bindings {
@@ -570,6 +718,8 @@ impl HotState {
             widget_bindings: bindings,
             timer,
             deleted_history: merged_history,
+            deleted_buckets: merged_del_buckets,
+            purged_tasks: merged_purged,
         };
         out.ensure_default_bucket();
         out

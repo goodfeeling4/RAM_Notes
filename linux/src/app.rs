@@ -129,11 +129,13 @@ pub fn run(start_timer_only: bool) {
                 {
                     let mut st = ctx.state.borrow_mut();
                     let count = st.buckets.len() + 1;
+                    let ts = now_ms();
                     st.buckets.push(TaskBucket {
                         id: new_id("bucket"),
                         name: format!("Bucket {count}"),
                         tasks: Vec::new(),
-                        created_at_ms: now_ms(),
+                        created_at_ms: ts,
+                        updated_at_ms: ts,
                     });
                     let _ = save_state(&ctx.data_dir, &st);
                 }
@@ -299,22 +301,7 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
             del_bucket_btn.connect_clicked(move |_| {
                 {
                     let mut st = ctx_c.state.borrow_mut();
-                    let ts = now_ms();
-                    if let Some(pos) = st.buckets.iter().position(|b| b.id == b_id) {
-                        let removed = st.buckets.remove(pos);
-                        for task in removed.tasks {
-                            st.deleted_history.insert(
-                                0,
-                                crate::models::DeletedTaskEntry {
-                                    task,
-                                    bucket_id: removed.id.clone(),
-                                    bucket_name: removed.name.clone(),
-                                    deleted_at_ms: ts,
-                                },
-                            );
-                        }
-                    }
-                    st.ensure_default_bucket();
+                    st.delete_bucket(&b_id, now_ms());
                     let _ = save_state(&ctx_c.data_dir, &st);
                 }
                 render(&ctx_c);
@@ -688,7 +675,7 @@ fn render_history_view(ctx: &Rc<AppCtx>) {
                 purge_btn.connect_clicked(move |_| {
                     {
                         let mut st = ctx_c.state.borrow_mut();
-                        st.permanently_delete_history(&t_id, del_at);
+                        st.permanently_delete_history(&t_id, del_at, now_ms());
                         let _ = save_state(&ctx_c.data_dir, &st);
                     }
                     render(&ctx_c);
@@ -728,6 +715,7 @@ fn save_bucket_name(ctx: &Rc<AppCtx>, bucket_id: &str, raw_name: &str) {
     if let Some(b) = st.buckets.iter_mut().find(|b| b.id == bucket_id) {
         if b.name != trimmed {
             b.name = trimmed.to_string();
+            b.updated_at_ms = now_ms();
             let _ = save_state(&ctx.data_dir, &st);
         }
     }

@@ -131,9 +131,12 @@ fn handle_client(mut stream: TcpStream, data_dir: &PathBuf, on_merged: &(dyn Fn(
             };
             let local = load_state(data_dir);
             let merged = local.merge_with(&remote, now_ms());
-            if save_state(data_dir, &merged).is_err() {
-                write_http_json(&mut stream, "500 Internal Server Error", r#"{"error":"save failed"}"#);
-                return;
+            if !merged.same_sync_content(&local) {
+                if save_state(data_dir, &merged).is_err() {
+                    write_http_json(&mut stream, "500 Internal Server Error", r#"{"error":"save failed"}"#);
+                    return;
+                }
+                on_merged();
             }
             if let Ok(peer) = stream.peer_addr() {
                 let ip = peer.ip().to_string();
@@ -141,7 +144,6 @@ fn handle_client(mut stream: TcpStream, data_dir: &PathBuf, on_merged: &(dyn Fn(
                     set_meta(data_dir, "last_sync_peer", &format!("{ip}:{DEFAULT_SYNC_PORT}"));
                 }
             }
-            on_merged();
             if let Ok(json) = serde_json::to_string(&merged) {
                 write_http_json(&mut stream, "200 OK", &json);
             }
@@ -219,8 +221,11 @@ pub fn run_daemon(data_dir: &Path) {
         }
     };
 
+    let skip_next_push = Arc::new(AtomicBool::new(false));
+
     // Watcher thread: detects writes from other processes (GUI) via PRAGMA data_version
     let watch_dir = data_dir.to_path_buf();
+    let skip_watch = skip_next_push.clone();
     std::thread::spawn(move || {
         let Ok(conn) = open_db(&watch_dir) else {
             return;
@@ -231,11 +236,17 @@ pub fn run_daemon(data_dir: &Path) {
             let ver = query_data_version(&conn);
             if ver != last_ver {
                 last_ver = ver;
+                if skip_watch.swap(false, Ordering::SeqCst) {
+                    continue;
+                }
                 if let Some(peer) = get_meta(&watch_dir, "last_sync_peer") {
                     if !peer.trim().is_empty() {
                         let local = load_state(&watch_dir);
                         if let Ok(merged) = sync_with_peer(&peer, &local) {
-                            let _ = save_state(&watch_dir, &merged);
+                            if !merged.same_sync_content(&local) {
+                                skip_watch.store(true, Ordering::SeqCst);
+                                let _ = save_state(&watch_dir, &merged);
+                            }
                         }
                     }
                 }
@@ -246,8 +257,11 @@ pub fn run_daemon(data_dir: &Path) {
     for incoming in listener.incoming() {
         let Ok(stream) = incoming else { continue };
         let dir = data_dir.to_path_buf();
+        let skip_flag = skip_next_push.clone();
         std::thread::spawn(move || {
-            handle_client(stream, &dir, &|| {});
+            handle_client(stream, &dir, &move || {
+                skip_flag.store(true, Ordering::SeqCst);
+            });
         });
     }
 }
