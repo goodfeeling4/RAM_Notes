@@ -1,0 +1,724 @@
+use crate::models::{
+    format_minutes_label, new_id, now_ms, sort_subtasks_in_place, SubTask, TaskBucket, TaskNote,
+    DEFAULT_SUBTASK_MINUTES, DEFAULT_TASK_MINUTES, TAKE_TIME_PRESETS,
+};
+use chrono::{Datelike, Local, NaiveDate, TimeZone, Timelike};
+use gtk4::prelude::*;
+use gtk4::{
+    Align, Box as GtkBox, Button, Calendar, DropDown, Entry, Label, Orientation, PolicyType,
+    ScrolledWindow, SpinButton, StringList, TextView, Window,
+};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+pub fn open_task_editor(
+    parent: &Window,
+    buckets: &[TaskBucket],
+    initial_bucket_id: &str,
+    existing: Option<TaskNote>,
+    on_save: Rc<dyn Fn(String, TaskNote)>,
+) {
+    let is_edit = existing.is_some();
+
+    // Default deadline matches Android: tomorrow at 6:00 PM
+    let default_deadline_dt = {
+        let tomorrow = Local::now() + chrono::Duration::days(1);
+        tomorrow
+            .date_naive()
+            .and_hms_opt(18, 0, 0)
+            .and_then(|ndt| Local.from_local_datetime(&ndt).single())
+            .unwrap_or_else(Local::now)
+    };
+    let initial_deadline_ms = existing
+        .as_ref()
+        .filter(|t| t.deadline_at_ms > 0)
+        .map(|t| t.deadline_at_ms)
+        .unwrap_or_else(|| default_deadline_dt.timestamp_millis());
+
+    let deadline_ms = Rc::new(RefCell::new(initial_deadline_ms));
+    let draft_subtasks: Rc<RefCell<Vec<SubTask>>> = Rc::new(RefCell::new(
+        existing
+            .as_ref()
+            .map(|t| t.ordered_subtasks())
+            .unwrap_or_default(),
+    ));
+
+    let initial_minutes = existing
+        .as_ref()
+        .map(|t| t.take_time_minutes)
+        .unwrap_or(DEFAULT_TASK_MINUTES);
+    let initial_manual = match &existing {
+        Some(t) => {
+            if t.subtasks.is_empty() {
+                t.take_time_minutes != DEFAULT_TASK_MINUTES
+            } else {
+                t.take_time_minutes > t.total_subtasks_minutes()
+            }
+        }
+        None => false,
+    };
+
+    let main_time_options: Rc<RefCell<Vec<u32>>> = Rc::new(RefCell::new({
+        let mut opts = TAKE_TIME_PRESETS.to_vec();
+        if !opts.contains(&initial_minutes) {
+            opts.push(initial_minutes);
+            opts.sort_unstable();
+        }
+        opts
+    }));
+    let is_main_manual = Rc::new(RefCell::new(initial_manual));
+    let last_valid_main = Rc::new(RefCell::new(initial_minutes));
+    let suppress_main_signal = Rc::new(RefCell::new(false));
+
+    let win = Window::builder()
+        .transient_for(parent)
+        .modal(true)
+        .title(if is_edit { "Edit Task" } else { "Add Task" })
+        .default_width(470)
+        .default_height(600)
+        .build();
+
+    let outer = GtkBox::new(Orientation::Vertical, 0);
+    outer.add_css_class("app-root");
+
+    let scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(PolicyType::Never)
+        .vscrollbar_policy(PolicyType::Automatic)
+        .vexpand(true)
+        .build();
+
+    let root = GtkBox::new(Orientation::Vertical, 10);
+    root.set_margin_top(16);
+    root.set_margin_bottom(16);
+    root.set_margin_start(18);
+    root.set_margin_end(18);
+
+    // 1. Heading
+    let initial_bucket = buckets
+        .iter()
+        .find(|b| b.id == initial_bucket_id)
+        .or_else(|| buckets.first());
+    let heading_text = if is_edit {
+        "Edit Task".to_string()
+    } else if buckets.len() <= 1 {
+        initial_bucket
+            .map(|b| format!("Add to {}", b.name))
+            .unwrap_or_else(|| "Add Task".to_string())
+    } else {
+        "Add Task".to_string()
+    };
+    let heading_lbl = Label::new(Some(&heading_text));
+    heading_lbl.add_css_class("app-title");
+    heading_lbl.set_halign(Align::Start);
+    root.append(&heading_lbl);
+
+    // 2. Bucket selector (visible when multiple buckets exist)
+    let bucket_names: Vec<String> = buckets.iter().map(|b| b.name.clone()).collect();
+    let bucket_refs: Vec<&str> = bucket_names.iter().map(|s| s.as_str()).collect();
+    let bucket_dropdown =
+        DropDown::new(Some(StringList::new(&bucket_refs)), None::<gtk4::Expression>);
+    let init_bucket_idx = buckets
+        .iter()
+        .position(|b| b.id == initial_bucket_id)
+        .unwrap_or(0) as u32;
+    bucket_dropdown.set_selected(init_bucket_idx);
+    bucket_dropdown.set_hexpand(true);
+
+    if buckets.len() > 1 {
+        let bucket_row = GtkBox::new(Orientation::Horizontal, 10);
+        let b_lbl = Label::new(Some("Bucket"));
+        b_lbl.add_css_class("muted-label");
+        bucket_row.append(&b_lbl);
+        bucket_row.append(&bucket_dropdown);
+        root.append(&bucket_row);
+    }
+
+    // 3. Main task title box + required time dropdown beside it
+    let title_row = GtkBox::new(Orientation::Horizontal, 8);
+    let title_entry = Entry::new();
+    title_entry.set_placeholder_text(Some("Main task title"));
+    title_entry.set_hexpand(true);
+    if let Some(t) = &existing {
+        title_entry.set_text(&t.title);
+    }
+
+    let make_time_list = |opts: &[u32]| -> StringList {
+        let labels: Vec<String> = opts.iter().map(|&m| format_minutes_label(m)).collect();
+        let refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
+        StringList::new(&refs)
+    };
+
+    let take_time_dropdown = DropDown::new(
+        Some(make_time_list(&main_time_options.borrow())),
+        None::<gtk4::Expression>,
+    );
+    let init_main_idx = main_time_options
+        .borrow()
+        .iter()
+        .position(|&m| m == initial_minutes)
+        .unwrap_or(0) as u32;
+    take_time_dropdown.set_selected(init_main_idx);
+
+    title_row.append(&title_entry);
+    title_row.append(&take_time_dropdown);
+    root.append(&title_row);
+
+    // 4. Description (optional, hidden until show clicked)
+    let desc_view = TextView::new();
+    desc_view.set_wrap_mode(gtk4::WrapMode::WordChar);
+    if let Some(t) = &existing {
+        desc_view.buffer().set_text(&t.description);
+    }
+    let desc_scroll = ScrolledWindow::builder()
+        .min_content_height(64)
+        .max_content_height(96)
+        .child(&desc_view)
+        .build();
+    root.append(&desc_scroll);
+
+    // 5. Subtasks section
+    let sub_hdr = Label::new(Some("Subtasks (sorted by time · deadline follows main task)"));
+    sub_hdr.add_css_class("muted-label");
+    sub_hdr.set_halign(Align::Start);
+    root.append(&sub_hdr);
+
+    let subtasks_list = GtkBox::new(Orientation::Vertical, 4);
+    root.append(&subtasks_list);
+
+    let add_sub_row = GtkBox::new(Orientation::Horizontal, 6);
+    let sub_title_entry = Entry::new();
+    sub_title_entry.set_placeholder_text(Some("Add subtask..."));
+    sub_title_entry.set_hexpand(true);
+
+    let sub_time_options = Rc::new(RefCell::new(TAKE_TIME_PRESETS.to_vec()));
+    let sub_time_dropdown = DropDown::new(
+        Some(make_time_list(&sub_time_options.borrow())),
+        None::<gtk4::Expression>,
+    );
+    let default_sub_idx = TAKE_TIME_PRESETS
+        .iter()
+        .position(|&m| m == DEFAULT_SUBTASK_MINUTES)
+        .unwrap_or(1) as u32;
+    sub_time_dropdown.set_selected(default_sub_idx);
+
+    let add_sub_btn = Button::with_label("+ Add");
+    add_sub_btn.add_css_class("pill-btn");
+    add_sub_row.append(&sub_title_entry);
+    add_sub_row.append(&sub_time_dropdown);
+    add_sub_row.append(&add_sub_btn);
+    root.append(&add_sub_row);
+
+    // 6. Deadline section
+    let deadline_hdr = Label::new(Some("Deadline (last date & time · blue intensity)"));
+    deadline_hdr.add_css_class("muted-label");
+    deadline_hdr.set_halign(Align::Start);
+    root.append(&deadline_hdr);
+
+    let deadline_btn_row = GtkBox::new(Orientation::Horizontal, 8);
+    let date_btn = Button::new();
+    date_btn.add_css_class("pill-btn");
+    date_btn.set_hexpand(true);
+    let time_btn = Button::new();
+    time_btn.add_css_class("pill-btn");
+    time_btn.set_hexpand(true);
+    deadline_btn_row.append(&date_btn);
+    deadline_btn_row.append(&time_btn);
+    root.append(&deadline_btn_row);
+
+    // Quick deadline preset chips (+1h, +3h, +1d, +3d, +7d)
+    let quick_row = GtkBox::new(Orientation::Horizontal, 6);
+    for (label, hours) in [("+1h", 1i64), ("+3h", 3), ("+1d", 24), ("+3d", 72), ("+7d", 168)] {
+        let chip = Button::with_label(label);
+        chip.add_css_class("pill-btn");
+        quick_row.append(&chip);
+        // Wired after inline pickers are created
+        chip.set_widget_name(&hours.to_string());
+    }
+    root.append(&quick_row);
+
+    // Inline Calendar & Time picker container (hidden by default, matches Android)
+    let picker_container = GtkBox::new(Orientation::Vertical, 8);
+    picker_container.set_visible(false);
+
+    let calendar = Calendar::new();
+    calendar.set_visible(false);
+
+    let time_picker_box = GtkBox::new(Orientation::Horizontal, 8);
+    time_picker_box.set_halign(Align::Center);
+    time_picker_box.set_visible(false);
+    let hour_spin = SpinButton::with_range(0.0, 23.0, 1.0);
+    let colon_lbl = Label::new(Some(":"));
+    let min_spin = SpinButton::with_range(0.0, 59.0, 1.0);
+    time_picker_box.append(&Label::new(Some("Time (24h):")));
+    time_picker_box.append(&hour_spin);
+    time_picker_box.append(&colon_lbl);
+    time_picker_box.append(&min_spin);
+
+    picker_container.append(&calendar);
+    picker_container.append(&time_picker_box);
+    root.append(&picker_container);
+
+    let error_lbl = Label::new(None);
+    error_lbl.add_css_class("danger-btn");
+    error_lbl.set_halign(Align::Start);
+    error_lbl.set_visible(false);
+    root.append(&error_lbl);
+
+    // Sync deadline button labels & inline pickers
+    let update_deadline_ui: Rc<dyn Fn(bool)> = {
+        let deadline_ms = deadline_ms.clone();
+        let date_btn = date_btn.clone();
+        let time_btn = time_btn.clone();
+        let calendar = calendar.clone();
+        let hour_spin = hour_spin.clone();
+        let min_spin = min_spin.clone();
+
+        Rc::new(move |sync_widgets: bool| {
+            let ms = *deadline_ms.borrow();
+            let dt = Local
+                .timestamp_millis_opt(ms)
+                .single()
+                .unwrap_or_else(Local::now);
+            date_btn.set_label(&dt.format("%a, %b %-d, %Y").to_string());
+            time_btn.set_label(&dt.format("%-I:%M %p").to_string());
+            if sync_widgets {
+                calendar.set_year(dt.year());
+                calendar.set_month(dt.month0() as i32);
+                calendar.set_day(dt.day() as i32);
+                hour_spin.set_value(dt.hour() as f64);
+                min_spin.set_value(dt.minute() as f64);
+            }
+        })
+    };
+    update_deadline_ui(true);
+
+    // Wire quick deadline chips
+    let mut chip_child = quick_row.first_child();
+    while let Some(w) = chip_child {
+        let next = w.next_sibling();
+        if let Ok(btn) = w.downcast::<Button>() {
+            if let Ok(hours) = btn.widget_name().parse::<i64>() {
+                let deadline_ms = deadline_ms.clone();
+                let update_deadline_ui = update_deadline_ui.clone();
+                btn.connect_clicked(move |_| {
+                    *deadline_ms.borrow_mut() = now_ms() + hours * 3_600_000;
+                    update_deadline_ui(true);
+                });
+            }
+        }
+        chip_child = next;
+    }
+
+    // Wire inline calendar / time toggles
+    {
+        let picker_container = picker_container.clone();
+        let calendar = calendar.clone();
+        let time_picker_box = time_picker_box.clone();
+        date_btn.connect_clicked(move |_| {
+            let show = !calendar.is_visible();
+            picker_container.set_visible(show);
+            calendar.set_visible(show);
+            time_picker_box.set_visible(false);
+        });
+    }
+    {
+        let picker_container = picker_container.clone();
+        let calendar = calendar.clone();
+        let time_picker_box = time_picker_box.clone();
+        time_btn.connect_clicked(move |_| {
+            let show = !time_picker_box.is_visible();
+            picker_container.set_visible(show);
+            time_picker_box.set_visible(show);
+            calendar.set_visible(false);
+        });
+    }
+    {
+        let deadline_ms = deadline_ms.clone();
+        let update_deadline_ui = update_deadline_ui.clone();
+        calendar.connect_day_selected(move |cal| {
+            let cur = Local
+                .timestamp_millis_opt(*deadline_ms.borrow())
+                .single()
+                .unwrap_or_else(Local::now);
+            if let Some(nd) = NaiveDate::from_ymd_opt(
+                cal.year(),
+                (cal.month() + 1).max(1) as u32,
+                cal.day().max(1) as u32,
+            ) {
+                if let Some(dt) = nd
+                    .and_hms_opt(cur.hour(), cur.minute(), 0)
+                    .and_then(|ndt| Local.from_local_datetime(&ndt).single())
+                {
+                    *deadline_ms.borrow_mut() = dt.timestamp_millis();
+                    update_deadline_ui(false);
+                }
+            }
+        });
+    }
+    for spin in [&hour_spin, &min_spin] {
+        let deadline_ms = deadline_ms.clone();
+        let hour_spin = hour_spin.clone();
+        let min_spin = min_spin.clone();
+        let update_deadline_ui = update_deadline_ui.clone();
+        spin.connect_value_changed(move |_| {
+            let cur = Local
+                .timestamp_millis_opt(*deadline_ms.borrow())
+                .single()
+                .unwrap_or_else(Local::now);
+            if let Some(dt) = cur
+                .date_naive()
+                .and_hms_opt(hour_spin.value() as u32, min_spin.value() as u32, 0)
+                .and_then(|ndt| Local.from_local_datetime(&ndt).single())
+            {
+                *deadline_ms.borrow_mut() = dt.timestamp_millis();
+                update_deadline_ui(false);
+            }
+        });
+    }
+
+    // Subtasks & time constraints helpers
+    let selected_main_minutes = {
+        let take_time_dropdown = take_time_dropdown.clone();
+        let main_time_options = main_time_options.clone();
+        move || -> u32 {
+            let idx = take_time_dropdown.selected() as usize;
+            *main_time_options
+                .borrow()
+                .get(idx)
+                .unwrap_or(&DEFAULT_TASK_MINUTES)
+        }
+    };
+
+    let sync_constraints: Rc<dyn Fn()> = {
+        let is_main_manual = is_main_manual.clone();
+        let draft_subtasks = draft_subtasks.clone();
+        let main_time_options = main_time_options.clone();
+        let last_valid_main = last_valid_main.clone();
+        let suppress_main_signal = suppress_main_signal.clone();
+        let take_time_dropdown = take_time_dropdown.clone();
+        let sub_time_options = sub_time_options.clone();
+        let sub_time_dropdown = sub_time_dropdown.clone();
+
+        Rc::new(move || {
+            let subs_sum: u32 = draft_subtasks
+                .borrow()
+                .iter()
+                .map(|s| s.take_time_minutes)
+                .sum();
+
+            if !*is_main_manual.borrow() {
+                let target = if subs_sum > 0 {
+                    subs_sum.max(DEFAULT_TASK_MINUTES)
+                } else {
+                    DEFAULT_TASK_MINUTES
+                };
+                let mut opts = TAKE_TIME_PRESETS.to_vec();
+                if !opts.contains(&target) {
+                    opts.push(target);
+                    opts.sort_unstable();
+                }
+                *main_time_options.borrow_mut() = opts.clone();
+                *last_valid_main.borrow_mut() = target;
+
+                *suppress_main_signal.borrow_mut() = true;
+                take_time_dropdown.set_model(Some(&make_time_list(&opts)));
+                let idx = opts.iter().position(|&m| m == target).unwrap_or(0) as u32;
+                take_time_dropdown.set_selected(idx);
+                *suppress_main_signal.borrow_mut() = false;
+            }
+
+            let main_mins = *last_valid_main.borrow();
+            let remaining = main_mins.saturating_sub(subs_sum);
+            let allowed: Vec<u32> = if *is_main_manual.borrow() {
+                let filtered: Vec<u32> = TAKE_TIME_PRESETS
+                    .iter()
+                    .copied()
+                    .filter(|&m| m <= remaining)
+                    .collect();
+                if filtered.is_empty() {
+                    vec![0]
+                } else {
+                    filtered
+                }
+            } else {
+                TAKE_TIME_PRESETS.to_vec()
+            };
+
+            *sub_time_options.borrow_mut() = allowed.clone();
+            let labels: Vec<String> = allowed
+                .iter()
+                .map(|&m| {
+                    if m == 0 {
+                        "0m".to_string()
+                    } else {
+                        format_minutes_label(m)
+                    }
+                })
+                .collect();
+            let refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
+            sub_time_dropdown.set_model(Some(&StringList::new(&refs)));
+            let idx = allowed
+                .iter()
+                .position(|&m| m == DEFAULT_SUBTASK_MINUTES)
+                .unwrap_or(0) as u32;
+            sub_time_dropdown.set_selected(idx);
+        })
+    };
+
+    let render_subtasks: Rc<dyn Fn()> = Rc::new(|| {});
+    let _ = render_subtasks;
+    // Use Rc<RefCell<Option<Rc<dyn Fn()>>>> for self-referential delete button callbacks
+    let render_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    {
+        let draft_subtasks = draft_subtasks.clone();
+        let subtasks_list = subtasks_list.clone();
+        let sync_constraints = sync_constraints.clone();
+        let render_slot_c = render_slot.clone();
+
+        *render_slot.borrow_mut() = Some(Rc::new(move || {
+            while let Some(child) = subtasks_list.first_child() {
+                subtasks_list.remove(&child);
+            }
+            let subs = draft_subtasks.borrow().clone();
+            for sub in subs {
+                let row = GtkBox::new(Orientation::Horizontal, 6);
+                row.add_css_class("subtask-row");
+                if sub.done {
+                    row.add_css_class("subtask-done");
+                }
+                let lbl = Label::new(Some(&sub.title));
+                lbl.set_hexpand(true);
+                lbl.set_halign(Align::Start);
+                lbl.set_xalign(0.0);
+
+                let badge = Label::new(Some(&sub.formatted_take_time()));
+                badge.add_css_class("time-badge");
+
+                let del_btn = Button::with_label("✕");
+                del_btn.add_css_class("icon-btn");
+                let sub_id = sub.id.clone();
+                let draft_c = draft_subtasks.clone();
+                let sync_c = sync_constraints.clone();
+                let slot_c = render_slot_c.clone();
+                del_btn.connect_clicked(move |_| {
+                    draft_c.borrow_mut().retain(|s| s.id != sub_id);
+                    sync_c();
+                    if let Some(cb) = slot_c.borrow().as_ref() {
+                        cb();
+                    }
+                });
+
+                row.append(&lbl);
+                row.append(&badge);
+                row.append(&del_btn);
+                subtasks_list.append(&row);
+            }
+        }));
+    }
+
+    sync_constraints();
+    if let Some(cb) = render_slot.borrow().as_ref() {
+        cb();
+    }
+
+    {
+        let suppress_main_signal = suppress_main_signal.clone();
+        let is_main_manual = is_main_manual.clone();
+        let last_valid_main = last_valid_main.clone();
+        let main_time_options = main_time_options.clone();
+        let draft_subtasks = draft_subtasks.clone();
+        let error_lbl = error_lbl.clone();
+        let sync_constraints = sync_constraints.clone();
+        take_time_dropdown.connect_selected_notify(move |dd| {
+            if *suppress_main_signal.borrow() {
+                return;
+            }
+            let chosen = *main_time_options
+                .borrow()
+                .get(dd.selected() as usize)
+                .unwrap_or(&DEFAULT_TASK_MINUTES);
+            let subs_sum: u32 = draft_subtasks
+                .borrow()
+                .iter()
+                .map(|s| s.take_time_minutes)
+                .sum();
+            if subs_sum > 0 && chosen < subs_sum {
+                error_lbl.set_text(&format!(
+                    "Main task time cannot be less than subtasks total ({})",
+                    format_minutes_label(subs_sum)
+                ));
+                error_lbl.set_visible(true);
+                *suppress_main_signal.borrow_mut() = true;
+                let prev = *last_valid_main.borrow();
+                let revert_idx = main_time_options
+                    .borrow()
+                    .iter()
+                    .position(|&m| m == prev)
+                    .unwrap_or(0) as u32;
+                dd.set_selected(revert_idx);
+                *suppress_main_signal.borrow_mut() = false;
+                return;
+            }
+            error_lbl.set_visible(false);
+            *is_main_manual.borrow_mut() = true;
+            *last_valid_main.borrow_mut() = chosen;
+            sync_constraints();
+        });
+    }
+
+    let append_pending_subtask: Rc<dyn Fn() -> bool> = {
+        let sub_title_entry = sub_title_entry.clone();
+        let sub_time_dropdown = sub_time_dropdown.clone();
+        let sub_time_options = sub_time_options.clone();
+        let is_main_manual = is_main_manual.clone();
+        let draft_subtasks = draft_subtasks.clone();
+        let error_lbl = error_lbl.clone();
+        let sync_constraints = sync_constraints.clone();
+        let render_slot = render_slot.clone();
+        let selected_main_minutes = selected_main_minutes.clone();
+
+        Rc::new(move || {
+            let title = sub_title_entry.text().trim().to_string();
+            if title.is_empty() {
+                return true;
+            }
+            let chosen_mins = *sub_time_options
+                .borrow()
+                .get(sub_time_dropdown.selected() as usize)
+                .unwrap_or(&DEFAULT_SUBTASK_MINUTES);
+            let current_sum: u32 = draft_subtasks
+                .borrow()
+                .iter()
+                .map(|s| s.take_time_minutes)
+                .sum();
+            let main_mins = selected_main_minutes();
+
+            if *is_main_manual.borrow() && (chosen_mins == 0 || current_sum + chosen_mins > main_mins)
+            {
+                let remaining = main_mins.saturating_sub(current_sum);
+                error_lbl.set_text(&format!(
+                    "Only {} remaining inside main task time ({})",
+                    format_minutes_label(remaining),
+                    format_minutes_label(main_mins)
+                ));
+                error_lbl.set_visible(true);
+                return false;
+            }
+
+            error_lbl.set_visible(false);
+            {
+                let mut subs = draft_subtasks.borrow_mut();
+                subs.push(SubTask {
+                    id: new_id("sub"),
+                    title,
+                    take_time_minutes: chosen_mins.max(1),
+                    done: false,
+                    created_at_ms: now_ms(),
+                });
+                sort_subtasks_in_place(&mut subs);
+            }
+            sub_title_entry.set_text("");
+            sync_constraints();
+            if let Some(cb) = render_slot.borrow().as_ref() {
+                cb();
+            }
+            true
+        })
+    };
+
+    {
+        let append = append_pending_subtask.clone();
+        add_sub_btn.connect_clicked(move |_| {
+            append();
+        });
+    }
+    {
+        let append = append_pending_subtask.clone();
+        sub_title_entry.connect_activate(move |_| {
+            append();
+        });
+    }
+
+    scroll.set_child(Some(&root));
+    outer.append(&scroll);
+
+    // Bottom Cancel / Save bar
+    let actions = GtkBox::new(Orientation::Horizontal, 8);
+    actions.set_halign(Align::End);
+    actions.set_margin_top(8);
+    actions.set_margin_bottom(12);
+    actions.set_margin_end(18);
+    let cancel_btn = Button::with_label("Cancel");
+    cancel_btn.add_css_class("pill-btn");
+    let save_btn = Button::with_label(if is_edit { "Save" } else { "Add" });
+    save_btn.add_css_class("pill-btn-active");
+    actions.append(&cancel_btn);
+    actions.append(&save_btn);
+    outer.append(&actions);
+
+    {
+        let win = win.clone();
+        cancel_btn.connect_clicked(move |_| win.close());
+    }
+
+    {
+        let win = win.clone();
+        let title_entry = title_entry.clone();
+        let desc_view = desc_view.clone();
+        let draft_subtasks = draft_subtasks.clone();
+        let is_main_manual = is_main_manual.clone();
+        let deadline_ms = deadline_ms.clone();
+        let error_lbl = error_lbl.clone();
+        let append_pending_subtask = append_pending_subtask.clone();
+        let selected_main_minutes = selected_main_minutes.clone();
+        let buckets_owned: Vec<String> = buckets.iter().map(|b| b.id.clone()).collect();
+        let bucket_dropdown = bucket_dropdown.clone();
+        let fallback_bucket = initial_bucket_id.to_string();
+
+        save_btn.connect_clicked(move |_| {
+            let title = title_entry.text().trim().to_string();
+            if title.is_empty() {
+                error_lbl.set_text("Enter a task title");
+                error_lbl.set_visible(true);
+                return;
+            }
+            if !append_pending_subtask() {
+                return;
+            }
+            let buf = desc_view.buffer();
+            let description = buf
+                .text(&buf.start_iter(), &buf.end_iter(), false)
+                .trim()
+                .to_string();
+            let target_bucket_id = buckets_owned
+                .get(bucket_dropdown.selected() as usize)
+                .cloned()
+                .unwrap_or_else(|| fallback_bucket.clone());
+
+            let ts = now_ms();
+            let note = TaskNote {
+                id: existing
+                    .as_ref()
+                    .map(|t| t.id.clone())
+                    .unwrap_or_else(|| new_id("task")),
+                title,
+                description,
+                take_time_minutes: selected_main_minutes(),
+                manual_take_time: *is_main_manual.borrow(),
+                deadline_at_ms: *deadline_ms.borrow(),
+                created_at_ms: existing.as_ref().map(|t| t.created_at_ms).unwrap_or(ts),
+                updated_at_ms: ts,
+                is_sub_notes_visible: existing
+                    .as_ref()
+                    .map(|t| t.is_sub_notes_visible)
+                    .unwrap_or(false),
+                subtasks: draft_subtasks.borrow().clone(),
+            };
+            on_save(target_bucket_id, note);
+            win.close();
+        });
+    }
+
+    win.set_child(Some(&outer));
+    win.present();
+}

@@ -1,0 +1,236 @@
+use crate::models::{ThemePreference, BLUE_B, BLUE_G, BLUE_R};
+use std::fmt::Write;
+
+pub fn build_css(theme: ThemePreference) -> String {
+    let (bg, card_bg, surface_alt, border, text, muted, accent, teal, amber) = match theme {
+        ThemePreference::Paper => (
+            "#F6F4EF",
+            "#FFFDF9",
+            "#EDE9E0",
+            "#DCD6CA",
+            "#181A18",
+            "#646860",
+            "#D96B27",
+            "#2E7D6B",
+            "#D9822B",
+        ),
+        ThemePreference::Ink => (
+            "#151715",
+            "#1E211E",
+            "#262A26",
+            "#323732",
+            "#ECEEE9",
+            "#9BA098",
+            "#E88B52",
+            "#58B09C",
+            "#E5A44D",
+        ),
+    };
+
+    let mut css = format!(
+        r#"
+window, .app-root {{
+    background-color: {bg};
+    color: {text};
+}}
+
+.header-bar {{
+    background-color: {card_bg};
+    border-bottom: 1px solid {border};
+    padding: 8px 14px;
+}}
+
+.app-title {{
+    font-size: 16px;
+    font-weight: 800;
+    color: {text};
+}}
+
+.muted-label {{
+    color: {muted};
+    font-size: 12px;
+}}
+
+.pill-btn {{
+    background-color: {surface_alt};
+    color: {text};
+    border: 1px solid {border};
+    border-radius: 999px;
+    padding: 4px 12px;
+    font-size: 12px;
+    font-weight: 600;
+}}
+
+.pill-btn:hover {{
+    border-color: {accent};
+}}
+
+.pill-btn-active {{
+    background-color: {accent};
+    color: #FFFFFF;
+    border: 1px solid {accent};
+    border-radius: 999px;
+    padding: 4px 12px;
+    font-size: 12px;
+    font-weight: 700;
+}}
+
+.icon-btn {{
+    background-color: transparent;
+    color: {text};
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 4px 8px;
+    min-width: 24px;
+    min-height: 24px;
+}}
+
+.icon-btn:hover {{
+    background-color: {surface_alt};
+    border-color: {border};
+}}
+
+.bucket-card {{
+    background-color: {card_bg};
+    border: 1px solid {border};
+    border-radius: 14px;
+    padding: 12px;
+}}
+
+.bucket-title-entry {{
+    background-color: transparent;
+    color: {text};
+    border: 1px solid transparent;
+    border-radius: 8px;
+    font-size: 15px;
+    font-weight: 700;
+    padding: 4px 8px;
+}}
+
+.bucket-title-entry:focus {{
+    background-color: {surface_alt};
+    border-color: {accent};
+}}
+
+.task-card {{
+    border-radius: 11px;
+    padding: 10px 12px;
+    transition: background-color 150ms ease;
+}}
+
+.task-title {{
+    font-size: 14px;
+    font-weight: 700;
+}}
+
+.task-meta {{
+    font-size: 11px;
+    font-weight: 600;
+}}
+
+.task-desc {{
+    font-size: 12px;
+    margin-top: 4px;
+}}
+
+.time-badge {{
+    background-color: rgba(128, 128, 128, 0.16);
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 700;
+}}
+
+.subtask-row {{
+    padding: 2px 0;
+}}
+
+.subtask-done {{
+    opacity: 0.45;
+}}
+
+.timer-window {{
+    background-color: {card_bg};
+    color: {text};
+    padding: 14px;
+}}
+
+.timer-digits {{
+    font-size: 32px;
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
+    color: {teal};
+}}
+
+.timer-digits-amber {{
+    font-size: 32px;
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
+    color: {amber};
+}}
+
+.timer-preset {{
+    background-color: {surface_alt};
+    color: {text};
+    border: 1px solid {border};
+    border-radius: 8px;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 600;
+}}
+
+.timer-preset-active {{
+    background-color: {teal};
+    color: #FFFFFF;
+    border: 1px solid {teal};
+    border-radius: 8px;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 700;
+}}
+
+.history-banner {{
+    background-color: {surface_alt};
+    border: 1px solid {border};
+    border-radius: 10px;
+    padding: 8px 12px;
+}}
+
+.danger-btn {{
+    color: #DC2626;
+}}
+"#
+    );
+
+    for level in 0..=10u8 {
+        let fill_alpha = (level as f32) / 10.0;
+        let stroke_alpha = 0.30 + fill_alpha * 0.70;
+        let _ = writeln!(
+            css,
+            ".deadline-level-{level} {{\n  background-color: rgba({BLUE_R}, {BLUE_G}, {BLUE_B}, {fill_alpha:.2});\n  border: 1px solid rgba({BLUE_R}, {BLUE_G}, {BLUE_B}, {stroke_alpha:.2});\n}}"
+        );
+    }
+
+    css.push_str(
+        r#"
+.deadline-light-text,
+.deadline-light-text label,
+.deadline-light-text button,
+.deadline-light-text checkbutton {
+    color: #FFFFFF;
+}
+
+.deadline-light-text .task-meta,
+.deadline-light-text .task-desc {
+    color: rgba(255, 255, 255, 0.88);
+}
+
+.deadline-light-text .time-badge {
+    background-color: rgba(255, 255, 255, 0.22);
+    color: #FFFFFF;
+}
+"#,
+    );
+
+    css
+}

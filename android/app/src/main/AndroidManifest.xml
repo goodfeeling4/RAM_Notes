@@ -1,4 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
     <application
         android:label="RAM-Notes"
         android:icon="@mipmap/ic_launcher"
@@ -17,6 +18,14 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- 30-day deleted task history grouped by bucket -->
+        <activity
+            android:name=".DeletedHistoryActivity"
+            android:exported="false"
+            android:taskAffinity=""
+            android:theme="@style/Theme.RamNotes"
+            android:windowSoftInputMode="adjustResize" />
 
         <!-- Translucent floating add-task overlay -->
         <activity

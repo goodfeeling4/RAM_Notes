@@ -27,6 +27,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.ramnotes.ram_notes.data.HotState
+import com.ramnotes.ram_notes.data.LanSyncManager
 import com.ramnotes.ram_notes.data.RamNotesRepository
 import com.ramnotes.ram_notes.data.SubTask
 import com.ramnotes.ram_notes.data.TaskBucket
@@ -44,6 +45,7 @@ class MainActivity : Activity() {
 
     private lateinit var bucketsScrollView: ScrollView
     private lateinit var bucketsContainer: LinearLayout
+    private lateinit var historyButton: TextView
     private val bucketCardViews = mutableMapOf<String, View>()
 
     private var editingBucketId: String? = null
@@ -87,6 +89,17 @@ class MainActivity : Activity() {
 
         bucketsScrollView = findViewById(R.id.buckets_scroll_view)
         bucketsContainer = findViewById(R.id.buckets_container)
+        historyButton = findViewById(R.id.btn_history)
+
+        findViewById<View>(R.id.btn_sync).setOnClickListener {
+            activeRenameCommit?.invoke()
+            showSyncDialog()
+        }
+
+        historyButton.setOnClickListener {
+            activeRenameCommit?.invoke()
+            startActivity(Intent(this, DeletedHistoryActivity::class.java))
+        }
 
         findViewById<View>(R.id.btn_add_bucket).setOnClickListener {
             activeRenameCommit?.invoke()
@@ -152,6 +165,8 @@ class MainActivity : Activity() {
 
         val inflater = LayoutInflater.from(this)
         val nowMs = System.currentTimeMillis()
+        val deletedCount = state.activeDeletedHistory(nowMs).size
+        historyButton.text = if (deletedCount > 0) "History ($deletedCount)" else "History"
         val dp = resources.displayMetrics.density
         val canDeleteAnyBucket = state.buckets.size > 1
 
@@ -586,6 +601,138 @@ class MainActivity : Activity() {
                 }
                 renderBuckets(currentState)
                 dialog.dismiss()
+            }
+        }
+        dialog.show()
+    }
+
+    private fun showSyncDialog() {
+        val dp = resources.displayMetrics.density
+        val pad = (16 * dp).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, (10 * dp).toInt(), pad, 0)
+        }
+
+        val localIp = LanSyncManager.detectLocalIpAddress()
+        val port = LanSyncManager.DEFAULT_SYNC_PORT
+        val infoTv = TextView(this).apply {
+            text = "Direct Hotspot / LAN Sync (no router/internet)\nPhone address: $localIp:$port"
+            setTextColor(getColor(R.color.text_secondary))
+            textSize = 13f
+        }
+
+        val statusTv = TextView(this).apply {
+            text = if (LanSyncManager.isServerRunning()) {
+                "Server listening on $localIp:$port"
+            } else {
+                "Server stopped"
+            }
+            setTextColor(getColor(R.color.text_primary))
+            textSize = 13f
+            setPadding(0, (8 * dp).toInt(), 0, (10 * dp).toInt())
+        }
+
+        val serverBtn = TextView(this).apply {
+            fun refreshLabel() {
+                text = if (LanSyncManager.isServerRunning()) {
+                    "Stop Phone Sync Server"
+                } else {
+                    "Start Phone Sync Server"
+                }
+            }
+            refreshLabel()
+            setBackgroundResource(R.drawable.bg_pill_accent)
+            setTextColor(getColor(R.color.accent))
+            textSize = 13f
+            setPadding((14 * dp).toInt(), (9 * dp).toInt(), (14 * dp).toInt(), (9 * dp).toInt())
+            gravity = android.view.Gravity.CENTER
+            setOnClickListener {
+                if (LanSyncManager.isServerRunning()) {
+                    LanSyncManager.stopServer()
+                    refreshLabel()
+                    statusTv.text = "Server stopped"
+                } else {
+                    LanSyncManager.startServer(
+                        repo = repo,
+                        port = port,
+                        onMerged = {
+                            mainHandler.post {
+                                if (!isDestroyed) {
+                                    currentState = repo.loadState()
+                                    renderBuckets(currentState)
+                                    statusTv.text = "Synced from laptop!"
+                                }
+                            }
+                        },
+                        onError = { msg ->
+                            mainHandler.post {
+                                if (!isDestroyed) {
+                                    statusTv.text = msg
+                                }
+                            }
+                        }
+                    )
+                    refreshLabel()
+                    statusTv.text = "Server listening on $localIp:$port"
+                }
+            }
+        }
+
+        val peerLabel = TextView(this).apply {
+            text = "Or sync with Laptop (IP:port):"
+            setTextColor(getColor(R.color.text_secondary))
+            textSize = 12f
+            setPadding(0, (14 * dp).toInt(), 0, (6 * dp).toInt())
+        }
+
+        val prefs = getSharedPreferences("ram_notes_sync", Context.MODE_PRIVATE)
+        val peerInput = EditText(this).apply {
+            setBackgroundResource(R.drawable.bg_input)
+            setPadding((12 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
+            setTextColor(getColor(R.color.text_primary))
+            setHintTextColor(getColor(R.color.text_dimmed))
+            hint = "e.g. 192.168.43.100:$port"
+            setText(prefs.getString("last_peer", "192.168.43.100:$port"))
+            isSingleLine = true
+        }
+
+        container.addView(infoTv)
+        container.addView(statusTv)
+        container.addView(serverBtn)
+        container.addView(peerLabel)
+        container.addView(peerInput)
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Hotspot / LAN Sync")
+            .setView(container)
+            .setNegativeButton("Close", null)
+            .setPositiveButton("Sync Now", null)
+            .create()
+
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val peer = peerInput.text?.toString()?.trim().orEmpty()
+                if (peer.isEmpty()) {
+                    peerInput.error = "Enter laptop IP:port"
+                    return@setOnClickListener
+                }
+                prefs.edit().putString("last_peer", peer).apply()
+                statusTv.text = "Syncing with $peer..."
+                Thread {
+                    val res = LanSyncManager.syncWithPeer(peer, repo)
+                    mainHandler.post {
+                        if (isDestroyed) return@post
+                        res.onSuccess { merged ->
+                            currentState = merged
+                            renderBuckets(merged)
+                            statusTv.text = "Synced and merged successfully!"
+                            Toast.makeText(this, "Synced with $peer", Toast.LENGTH_SHORT).show()
+                        }.onFailure { err ->
+                            statusTv.text = err.message ?: "Sync failed"
+                        }
+                    }
+                }.start()
             }
         }
         dialog.show()

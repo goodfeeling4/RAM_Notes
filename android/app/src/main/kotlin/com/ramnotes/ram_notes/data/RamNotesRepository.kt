@@ -77,12 +77,25 @@ class RamNotesRepository(
         }
     }
 
-    fun deleteBucket(bucketId: String): HotState = mutate { state, _ ->
+    fun deleteBucket(bucketId: String): HotState = mutate { state, nowMs ->
         if (state.buckets.size <= 1) return@mutate state
+        val targetBucket = state.bucketById(bucketId) ?: return@mutate state
         val nextBuckets = state.buckets.filterNot { it.id == bucketId }
-        if (nextBuckets.size == state.buckets.size) return@mutate state
         val nextBindings = state.widgetBucketMap.filterValues { it != bucketId }
-        state.copy(buckets = nextBuckets, widgetBucketMap = nextBindings)
+        val archivedEntries = targetBucket.tasks.map { task ->
+            DeletedTaskEntry(
+                task = task.copy(isSubNotesVisible = false),
+                bucketId = targetBucket.id,
+                bucketName = targetBucket.name,
+                deletedAtMs = nowMs
+            )
+        }
+        val nextHistory = state.activeDeletedHistory(nowMs) + archivedEntries
+        state.copy(
+            buckets = nextBuckets,
+            widgetBucketMap = nextBindings,
+            deletedHistory = nextHistory
+        )
     }
 
     fun bindWidgetToBucket(appWidgetId: Int, bucketId: String): HotState {
@@ -186,15 +199,111 @@ class RamNotesRepository(
         }
     }
 
-    fun deleteTask(taskId: String, bucketId: String? = null): HotState = mutate { state, _ ->
+    fun deleteTask(taskId: String, bucketId: String? = null): HotState = mutate { state, nowMs ->
+        val newlyDeleted = mutableListOf<DeletedTaskEntry>()
         val nextBuckets = state.buckets.map { bucket ->
             if (bucketId == null || bucket.id == bucketId) {
-                bucket.copy(tasks = bucket.tasks.filterNot { it.id == taskId })
+                val remaining = mutableListOf<TaskNote>()
+                for (task in bucket.tasks) {
+                    if (task.id == taskId) {
+                        newlyDeleted.add(
+                            DeletedTaskEntry(
+                                task = task.copy(isSubNotesVisible = false),
+                                bucketId = bucket.id,
+                                bucketName = bucket.name,
+                                deletedAtMs = nowMs
+                            )
+                        )
+                    } else {
+                        remaining.add(task)
+                    }
+                }
+                bucket.copy(tasks = remaining)
             } else {
                 bucket
             }
         }
-        state.copy(buckets = nextBuckets)
+        val activeHistory = state.activeDeletedHistory(nowMs)
+        val nextHistory = if (newlyDeleted.isEmpty()) {
+            activeHistory
+        } else {
+            val newIds = newlyDeleted.map { it.task.id }.toSet()
+            activeHistory.filterNot { it.task.id in newIds } + newlyDeleted
+        }
+        state.copy(buckets = nextBuckets, deletedHistory = nextHistory)
+    }
+
+    fun restoreDeletedTask(taskId: String): HotState = mutate { state, nowMs ->
+        val activeHistory = state.activeDeletedHistory(nowMs)
+        val entry = activeHistory.firstOrNull { it.task.id == taskId } ?: return@mutate state
+        val restoredTask = entry.task.copy(updatedAtMs = nowMs, isSubNotesVisible = false)
+        val existingBucket = state.bucketById(entry.bucketId)
+        val nextBuckets = if (existingBucket != null) {
+            state.buckets.map { bucket ->
+                if (bucket.id == existingBucket.id) {
+                    val deduped = bucket.tasks.filterNot { it.id == restoredTask.id }
+                    bucket.copy(tasks = deduped + restoredTask)
+                } else {
+                    bucket
+                }
+            }
+        } else {
+            state.buckets + TaskBucket(
+                id = entry.bucketId.ifBlank { nextId("bucket", nowMs) },
+                name = entry.bucketName.ifBlank { TaskBucket.DEFAULT_BUCKET_NAME },
+                tasks = listOf(restoredTask),
+                createdAtMs = nowMs
+            )
+        }
+        state.copy(
+            buckets = nextBuckets,
+            deletedHistory = activeHistory.filterNot { it.task.id == taskId }
+        )
+    }
+
+    fun permanentlyDeleteHistoryTask(taskId: String): HotState = mutate { state, nowMs ->
+        val activeHistory = state.activeDeletedHistory(nowMs)
+        val nextHistory = activeHistory.filterNot { it.task.id == taskId }
+        if (nextHistory.size == state.deletedHistory.size) {
+            state
+        } else {
+            state.copy(deletedHistory = nextHistory)
+        }
+    }
+
+    fun clearDeletedHistory(bucketId: String? = null): HotState = mutate { state, nowMs ->
+        val activeHistory = state.activeDeletedHistory(nowMs)
+        val nextHistory = if (bucketId == null) {
+            emptyList()
+        } else {
+            activeHistory.filterNot { it.bucketId == bucketId }
+        }
+        state.copy(deletedHistory = nextHistory)
+    }
+
+    fun toggleDeletedTaskSubNotes(taskId: String): HotState = mutate { state, nowMs ->
+        val activeHistory = state.activeDeletedHistory(nowMs)
+        val nextHistory = activeHistory.map { entry ->
+            if (entry.task.id == taskId && entry.task.hasSubNotes) {
+                entry.copy(task = entry.task.copy(isSubNotesVisible = !entry.task.isSubNotesVisible))
+            } else {
+                entry
+            }
+        }
+        state.copy(deletedHistory = nextHistory)
+    }
+
+    fun pruneExpiredDeletedHistory(): HotState = mutate { state, nowMs ->
+        val activeHistory = state.activeDeletedHistory(nowMs)
+        if (activeHistory.size == state.deletedHistory.size) {
+            state
+        } else {
+            state.copy(deletedHistory = activeHistory)
+        }
+    }
+
+    fun mergeRemoteState(remote: HotState): HotState = mutate { state, nowMs ->
+        state.mergeWith(remote, nowMs)
     }
 
     fun toggleTaskSubNotes(taskId: String, bucketId: String? = null): HotState = mutate { state, _ ->

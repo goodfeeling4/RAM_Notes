@@ -355,11 +355,67 @@ data class TaskBucket(
     }
 }
 
+data class DeletedTaskEntry(
+    val task: TaskNote,
+    val bucketId: String,
+    val bucketName: String,
+    val deletedAtMs: Long
+) {
+    fun isExpired(nowMs: Long): Boolean = (nowMs - deletedAtMs) >= RETENTION_MS
+
+    fun daysRemaining(nowMs: Long): Int {
+        val remainingMs = (deletedAtMs + RETENTION_MS) - nowMs
+        if (remainingMs <= 0L) return 0
+        return ((remainingMs + DAY_MS - 1L) / DAY_MS).toInt().coerceIn(1, RETENTION_DAYS)
+    }
+
+    fun formattedDeletedMeta(nowMs: Long): String {
+        val formatted = SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(deletedAtMs))
+        val daysLeft = daysRemaining(nowMs)
+        return "Deleted $formatted · ${daysLeft}d left"
+    }
+
+    fun toJson(): JSONObject = JSONObject()
+        .put("task", task.toJson())
+        .put("bucketId", bucketId)
+        .put("bucketName", bucketName)
+        .put("deletedAtMs", deletedAtMs)
+
+    companion object {
+        const val RETENTION_DAYS = 30
+        const val DAY_MS = 24L * 60L * 60L * 1000L
+        const val RETENTION_MS = RETENTION_DAYS * DAY_MS
+
+        fun fromJson(json: JSONObject): DeletedTaskEntry? {
+            val taskObj = json.optJSONObject("task") ?: return null
+            val task = TaskNote.fromJson(taskObj)
+            if (task.id.isBlank() || task.title.isBlank()) return null
+            val bucketId = json.optString("bucketId", "").ifBlank { TaskBucket.DEFAULT_BUCKET_ID }
+            val bucketName = json.optString("bucketName", "").trim().ifBlank { TaskBucket.DEFAULT_BUCKET_NAME }
+            val deletedAtMs = json.optLong("deletedAtMs", 0L)
+            if (deletedAtMs <= 0L) return null
+            return DeletedTaskEntry(
+                task = task,
+                bucketId = bucketId,
+                bucketName = bucketName,
+                deletedAtMs = deletedAtMs
+            )
+        }
+    }
+}
+
+data class DeletedBucketGroup(
+    val bucketId: String,
+    val bucketName: String,
+    val entries: List<DeletedTaskEntry>
+)
+
 data class HotState(
     val version: Int = CURRENT_VERSION,
     val buckets: List<TaskBucket> = listOf(TaskBucket.default()),
     val widgetBucketMap: Map<Int, String> = emptyMap(),
-    val timer: RunwayTimerState = RunwayTimerState.initial()
+    val timer: RunwayTimerState = RunwayTimerState.initial(),
+    val deletedHistory: List<DeletedTaskEntry> = emptyList()
 ) {
     /**
      * Convenience accessor for the default/first bucket's tasks.
@@ -391,6 +447,134 @@ data class HotState(
         return buckets.firstOrNull { bucket -> bucket.tasks.any { it.id == taskId } }
     }
 
+    /**
+     * Last-write-wins merge for direct hotspot / LAN sync between Android and Linux.
+     */
+    fun mergeWith(remote: HotState, nowMs: Long): HotState {
+        val bucketMeta = linkedMapOf<String, Pair<String, Long>>()
+        for (b in buckets) {
+            if (!bucketMeta.containsKey(b.id)) {
+                bucketMeta[b.id] = b.name to b.createdAtMs
+            }
+        }
+        for (b in remote.buckets) {
+            if (!bucketMeta.containsKey(b.id)) {
+                bucketMeta[b.id] = b.name to b.createdAtMs
+            }
+        }
+
+        data class ActiveWinner(val bucketId: String, val bucketName: String, val task: TaskNote, val ts: Long)
+        data class DeletedWinner(val entry: DeletedTaskEntry, val ts: Long)
+
+        val activeWinners = mutableMapOf<String, ActiveWinner>()
+        val deletedWinners = mutableMapOf<String, DeletedWinner>()
+
+        fun considerSource(src: HotState) {
+            for (b in src.buckets) {
+                for (t in b.tasks) {
+                    val ts = maxOf(t.updatedAtMs, t.createdAtMs)
+                    val prevActive = activeWinners[t.id]
+                    val prevDeleted = deletedWinners[t.id]
+                    val winsOverActive = prevActive == null || ts > prevActive.ts
+                    val winsOverDeleted = prevDeleted == null || ts >= prevDeleted.ts
+                    if (winsOverActive && winsOverDeleted) {
+                        activeWinners[t.id] = ActiveWinner(b.id, b.name, t, ts)
+                        deletedWinners.remove(t.id)
+                    }
+                }
+            }
+            for (d in src.deletedHistory) {
+                if (d.isExpired(nowMs)) continue
+                val ts = d.deletedAtMs
+                val prevActive = activeWinners[d.task.id]
+                val prevDeleted = deletedWinners[d.task.id]
+                val winsOverActive = prevActive == null || ts > prevActive.ts
+                val winsOverDeleted = prevDeleted == null || ts > prevDeleted.ts
+                if (winsOverActive && winsOverDeleted) {
+                    deletedWinners[d.task.id] = DeletedWinner(d, ts)
+                    activeWinners.remove(d.task.id)
+                }
+            }
+        }
+
+        considerSource(this)
+        considerSource(remote)
+
+        val mergedBuckets = bucketMeta.entries.map { (id, meta) ->
+            TaskBucket(id = id, name = meta.first, tasks = emptyList(), createdAtMs = meta.second)
+        }.toMutableList()
+
+        for (winner in activeWinners.values) {
+            val idx = mergedBuckets.indexOfFirst { it.id == winner.bucketId }
+            if (idx >= 0) {
+                val b = mergedBuckets[idx]
+                mergedBuckets[idx] = b.copy(tasks = b.tasks + winner.task)
+            } else {
+                mergedBuckets.add(
+                    TaskBucket(
+                        id = winner.bucketId,
+                        name = winner.bucketName,
+                        tasks = listOf(winner.task),
+                        createdAtMs = nowMs
+                    )
+                )
+            }
+        }
+
+        val mergedHistory = deletedWinners.values
+            .map { it.entry }
+            .sortedByDescending { it.deletedAtMs }
+
+        val mergedTimer = when {
+            timer.isRunning && !remote.timer.isRunning -> timer
+            remote.timer.isRunning && !timer.isRunning -> remote.timer
+            else -> timer
+        }
+
+        return HotState(
+            version = maxOf(version, remote.version, CURRENT_VERSION),
+            buckets = if (mergedBuckets.isEmpty()) listOf(TaskBucket.default()) else mergedBuckets,
+            widgetBucketMap = widgetBucketMap,
+            timer = mergedTimer,
+            deletedHistory = mergedHistory
+        )
+    }
+
+    fun activeDeletedHistory(nowMs: Long): List<DeletedTaskEntry> {
+        return deletedHistory.filterNot { it.isExpired(nowMs) }
+    }
+
+    fun deletedBucketGroups(nowMs: Long): List<DeletedBucketGroup> {
+        val active = activeDeletedHistory(nowMs)
+        if (active.isEmpty()) return emptyList()
+
+        val grouped = linkedMapOf<String, MutableList<DeletedTaskEntry>>()
+        for (entry in active) {
+            grouped.getOrPut(entry.bucketId) { mutableListOf() }.add(entry)
+        }
+
+        val orderedBucketIds = mutableListOf<String>()
+        for (bucket in buckets) {
+            if (grouped.containsKey(bucket.id)) {
+                orderedBucketIds.add(bucket.id)
+            }
+        }
+        val remainingIds = grouped.keys
+            .filterNot { it in orderedBucketIds }
+            .sortedByDescending { id -> grouped[id]?.maxOfOrNull { it.deletedAtMs } ?: 0L }
+        orderedBucketIds.addAll(remainingIds)
+
+        return orderedBucketIds.map { id ->
+            val entries = grouped[id].orEmpty().sortedByDescending { it.deletedAtMs }
+            val resolvedName = bucketById(id)?.name ?: entries.first().bucketName
+            DeletedBucketGroup(
+                bucketId = id,
+                bucketName = resolvedName,
+                entries = entries
+            )
+        }
+    }
+
     fun toJson(): JSONObject {
         val bucketsArr = JSONArray()
         buckets.forEach { bucketsArr.put(it.toJson()) }
@@ -398,11 +582,14 @@ data class HotState(
         for ((widgetId, bucketId) in widgetBucketMap) {
             bindingsObj.put(widgetId.toString(), bucketId)
         }
+        val historyArr = JSONArray()
+        deletedHistory.forEach { historyArr.put(it.toJson()) }
         return JSONObject()
             .put("version", version)
             .put("buckets", bucketsArr)
             .put("widgetBindings", bindingsObj)
             .put("timer", timer.toJson())
+            .put("deletedHistory", historyArr)
     }
 
     companion object {
@@ -457,13 +644,26 @@ data class HotState(
                 }
             }
 
+            val parsedHistory = mutableListOf<DeletedTaskEntry>()
+            val rawHistory = json.optJSONArray("deletedHistory")
+            if (rawHistory != null) {
+                for (i in 0 until rawHistory.length()) {
+                    val obj = rawHistory.optJSONObject(i) ?: continue
+                    val entry = DeletedTaskEntry.fromJson(obj)
+                    if (entry != null) {
+                        parsedHistory.add(entry)
+                    }
+                }
+            }
+
             val timerObj = json.optJSONObject("timer")
                 ?: json.optJSONObject("nowCard")?.optJSONObject("timer")
             return HotState(
                 version = CURRENT_VERSION,
                 buckets = parsedBuckets,
                 widgetBucketMap = parsedBindings,
-                timer = if (timerObj != null) RunwayTimerState.fromJson(timerObj) else RunwayTimerState.initial()
+                timer = if (timerObj != null) RunwayTimerState.fromJson(timerObj) else RunwayTimerState.initial(),
+                deletedHistory = parsedHistory
             )
         }
     }

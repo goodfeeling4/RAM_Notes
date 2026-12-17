@@ -1,0 +1,888 @@
+use crate::editor::open_task_editor;
+use crate::models::{new_id, now_ms, sort_subtasks_in_place, HotState, TaskBucket, ThemePreference};
+use crate::storage::{default_data_dir, load_state, save_state};
+use crate::style::build_css;
+use crate::timer_window::{create_timer_window, TimerWindowHandle};
+use gtk4::prelude::*;
+use gtk4::{
+    Align, Application, ApplicationWindow, Box as GtkBox, Button, CheckButton, CssProvider, Entry,
+    Label, Orientation, PolicyType, ScrolledWindow, Window,
+};
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+struct AppCtx {
+    state: Rc<RefCell<HotState>>,
+    data_dir: PathBuf,
+    show_history: Rc<RefCell<bool>>,
+    css_provider: CssProvider,
+    main_window: ApplicationWindow,
+    content_box: GtkBox,
+    history_btn: Button,
+    theme_btn: Button,
+    timer_handle: TimerWindowHandle,
+}
+
+pub fn run(start_timer_only: bool) {
+    let app = Application::builder()
+        .application_id("com.ramnotes.linux")
+        .build();
+
+    app.connect_activate(move |app| {
+        let data_dir = default_data_dir();
+        let initial_state = load_state(&data_dir);
+        let state = Rc::new(RefCell::new(initial_state));
+
+        let css_provider = CssProvider::new();
+        css_provider.load_from_string(&build_css(state.borrow().theme));
+        if let Some(display) = gtk4::gdk::Display::default() {
+            gtk4::style_context_add_provider_for_display(
+                &display,
+                &css_provider,
+                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+        }
+
+        let timer_handle = create_timer_window(app, state.clone(), data_dir.clone());
+        if start_timer_only {
+            timer_handle.present();
+            return;
+        }
+
+        let main_window = ApplicationWindow::builder()
+            .application(app)
+            .title("RAM-Notes")
+            .default_width(1080)
+            .default_height(660)
+            .build();
+
+        let root = GtkBox::new(Orientation::Vertical, 0);
+        root.add_css_class("app-root");
+
+        // Header bar
+        let header = GtkBox::new(Orientation::Horizontal, 8);
+        header.add_css_class("header-bar");
+
+        let title = Label::new(Some("RAM-Notes"));
+        title.add_css_class("app-title");
+
+        let spacer = GtkBox::new(Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+
+        let add_bucket_btn = Button::with_label("+ Bucket");
+        add_bucket_btn.add_css_class("pill-btn");
+
+        let sync_btn = Button::with_label("Sync");
+        sync_btn.add_css_class("pill-btn");
+
+        let timer_btn = Button::with_label("Timer");
+        timer_btn.add_css_class("pill-btn");
+
+        let history_btn = Button::with_label("History");
+        history_btn.add_css_class("pill-btn");
+
+        let theme_btn = Button::with_label(match state.borrow().theme {
+            ThemePreference::Paper => "Ink",
+            ThemePreference::Ink => "Paper",
+        });
+        theme_btn.add_css_class("pill-btn");
+
+        header.append(&title);
+        header.append(&spacer);
+        header.append(&add_bucket_btn);
+        header.append(&sync_btn);
+        header.append(&timer_btn);
+        header.append(&history_btn);
+        header.append(&theme_btn);
+
+        let content_box = GtkBox::new(Orientation::Vertical, 10);
+        content_box.set_vexpand(true);
+        content_box.set_margin_top(12);
+        content_box.set_margin_bottom(12);
+        content_box.set_margin_start(12);
+        content_box.set_margin_end(12);
+
+        root.append(&header);
+        root.append(&content_box);
+        main_window.set_child(Some(&root));
+
+        let ctx = Rc::new(AppCtx {
+            state,
+            data_dir,
+            show_history: Rc::new(RefCell::new(false)),
+            css_provider,
+            main_window: main_window.clone(),
+            content_box,
+            history_btn: history_btn.clone(),
+            theme_btn: theme_btn.clone(),
+            timer_handle,
+        });
+
+        render(&ctx);
+
+        {
+            let ctx = ctx.clone();
+            add_bucket_btn.connect_clicked(move |_| {
+                {
+                    let mut st = ctx.state.borrow_mut();
+                    let count = st.buckets.len() + 1;
+                    st.buckets.push(TaskBucket {
+                        id: new_id("bucket"),
+                        name: format!("Bucket {count}"),
+                        tasks: Vec::new(),
+                        created_at_ms: now_ms(),
+                    });
+                    let _ = save_state(&ctx.data_dir, &st);
+                }
+                *ctx.show_history.borrow_mut() = false;
+                render(&ctx);
+            });
+        }
+
+        {
+            let ctx = ctx.clone();
+            sync_btn.connect_clicked(move |_| {
+                open_sync_dialog(&ctx);
+            });
+        }
+
+        {
+            let ctx = ctx.clone();
+            timer_btn.connect_clicked(move |_| {
+                ctx.timer_handle.present();
+            });
+        }
+
+        {
+            let ctx = ctx.clone();
+            history_btn.connect_clicked(move |_| {
+                let mut flag = ctx.show_history.borrow_mut();
+                *flag = !*flag;
+                drop(flag);
+                render(&ctx);
+            });
+        }
+
+        {
+            let ctx = ctx.clone();
+            theme_btn.connect_clicked(move |_| {
+                let new_theme = {
+                    let mut st = ctx.state.borrow_mut();
+                    st.theme = match st.theme {
+                        ThemePreference::Paper => ThemePreference::Ink,
+                        ThemePreference::Ink => ThemePreference::Paper,
+                    };
+                    let _ = save_state(&ctx.data_dir, &st);
+                    st.theme
+                };
+                ctx.css_provider.load_from_string(&build_css(new_theme));
+                ctx.theme_btn.set_label(match new_theme {
+                    ThemePreference::Paper => "Ink",
+                    ThemePreference::Ink => "Paper",
+                });
+                ctx.timer_handle.refresh();
+            });
+        }
+
+        // Refresh deadline urgency colors every 60 seconds
+        {
+            let ctx = ctx.clone();
+            let win_weak = main_window.downgrade();
+            gtk4::glib::timeout_add_local(std::time::Duration::from_secs(60), move || {
+                if win_weak.upgrade().is_none() {
+                    return gtk4::glib::ControlFlow::Break;
+                }
+                let purged = ctx.state.borrow_mut().purge_expired_history(now_ms());
+                if purged {
+                    let _ = save_state(&ctx.data_dir, &ctx.state.borrow());
+                }
+                render(&ctx);
+                gtk4::glib::ControlFlow::Continue
+            });
+        }
+
+        main_window.present();
+    });
+
+    app.run_with_args(&Vec::<String>::new());
+}
+
+fn render(ctx: &Rc<AppCtx>) {
+    while let Some(child) = ctx.content_box.first_child() {
+        ctx.content_box.remove(&child);
+    }
+
+    let show_history = *ctx.show_history.borrow();
+    let history_count = ctx.state.borrow().deleted_history.len();
+
+    ctx.history_btn.remove_css_class("pill-btn");
+    ctx.history_btn.remove_css_class("pill-btn-active");
+    if show_history {
+        ctx.history_btn.add_css_class("pill-btn-active");
+        ctx.history_btn.set_label("Close History");
+    } else {
+        ctx.history_btn.add_css_class("pill-btn");
+        if history_count > 0 {
+            ctx.history_btn
+                .set_label(&format!("History ({history_count})"));
+        } else {
+            ctx.history_btn.set_label("History");
+        }
+    }
+
+    if show_history {
+        render_history_view(ctx);
+    } else {
+        render_buckets_view(ctx);
+    }
+}
+
+fn render_buckets_view(ctx: &Rc<AppCtx>) {
+    let current_ms = now_ms();
+    let st = ctx.state.borrow();
+    let bucket_count = st.buckets.len();
+
+    let h_scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(PolicyType::Automatic)
+        .vscrollbar_policy(PolicyType::Never)
+        .vexpand(true)
+        .hexpand(true)
+        .build();
+
+    let buckets_row = GtkBox::new(Orientation::Horizontal, 12);
+    buckets_row.set_vexpand(true);
+
+    for bucket in &st.buckets {
+        let card = GtkBox::new(Orientation::Vertical, 10);
+        card.add_css_class("bucket-card");
+        card.set_size_request(340, -1);
+        card.set_vexpand(true);
+
+        // Top row: optional delete bucket, centered editable name, + Add task
+        let top_row = GtkBox::new(Orientation::Horizontal, 6);
+
+        if bucket_count > 1 {
+            let del_bucket_btn = Button::with_label("✕");
+            del_bucket_btn.add_css_class("icon-btn");
+            del_bucket_btn.set_tooltip_text(Some("Delete bucket"));
+            let b_id = bucket.id.clone();
+            let ctx_c = ctx.clone();
+            del_bucket_btn.connect_clicked(move |_| {
+                {
+                    let mut st = ctx_c.state.borrow_mut();
+                    let ts = now_ms();
+                    if let Some(pos) = st.buckets.iter().position(|b| b.id == b_id) {
+                        let removed = st.buckets.remove(pos);
+                        for task in removed.tasks {
+                            st.deleted_history.insert(
+                                0,
+                                crate::models::DeletedTaskEntry {
+                                    task,
+                                    bucket_id: removed.id.clone(),
+                                    bucket_name: removed.name.clone(),
+                                    deleted_at_ms: ts,
+                                },
+                            );
+                        }
+                    }
+                    st.ensure_default_bucket();
+                    let _ = save_state(&ctx_c.data_dir, &st);
+                }
+                render(&ctx_c);
+            });
+            top_row.append(&del_bucket_btn);
+        }
+
+        let name_entry = Entry::new();
+        name_entry.set_text(&bucket.name);
+        gtk4::prelude::EditableExt::set_alignment(&name_entry, 0.5);
+        name_entry.set_has_frame(false);
+        name_entry.set_hexpand(true);
+        name_entry.add_css_class("bucket-title-entry");
+
+        {
+            let b_id = bucket.id.clone();
+            let ctx_c = ctx.clone();
+            name_entry.connect_activate(move |entry| {
+                save_bucket_name(&ctx_c, &b_id, &entry.text());
+            });
+        }
+        {
+            let b_id = bucket.id.clone();
+            let ctx_c = ctx.clone();
+            let entry_c = name_entry.clone();
+            let focus_ctrl = gtk4::EventControllerFocus::new();
+            focus_ctrl.connect_leave(move |_| {
+                save_bucket_name(&ctx_c, &b_id, &entry_c.text());
+            });
+            name_entry.add_controller(focus_ctrl);
+        }
+
+        let add_task_btn = Button::with_label("+");
+        add_task_btn.add_css_class("pill-btn");
+        add_task_btn.set_tooltip_text(Some("Add task to this bucket"));
+        {
+            let b_id = bucket.id.clone();
+            let ctx_c = ctx.clone();
+            add_task_btn.connect_clicked(move |_| {
+                let parent_win: Window = ctx_c.main_window.clone().upcast();
+                let buckets_snap = ctx_c.state.borrow().buckets.clone();
+                let ctx_save = ctx_c.clone();
+                open_task_editor(
+                    &parent_win,
+                    &buckets_snap,
+                    &b_id,
+                    None,
+                    Rc::new(move |target_bucket_id, note| {
+                        {
+                            let mut st = ctx_save.state.borrow_mut();
+                            if let Some(b) = st.buckets.iter_mut().find(|b| b.id == target_bucket_id) {
+                                b.tasks.push(note);
+                            }
+                            let _ = save_state(&ctx_save.data_dir, &st);
+                        }
+                        render(&ctx_save);
+                    }),
+                );
+            });
+        }
+
+        top_row.append(&name_entry);
+        top_row.append(&add_task_btn);
+        card.append(&top_row);
+
+        // Tasks list
+        let list_scroll = ScrolledWindow::builder()
+            .hscrollbar_policy(PolicyType::Never)
+            .vscrollbar_policy(PolicyType::Automatic)
+            .vexpand(true)
+            .build();
+        let list_box = GtkBox::new(Orientation::Vertical, 8);
+
+        let ordered = bucket.ordered_tasks();
+        if ordered.is_empty() {
+            let empty = Label::new(Some("No tasks yet · Click + to add"));
+            empty.add_css_class("muted-label");
+            empty.set_margin_top(24);
+            list_box.append(&empty);
+        } else {
+            for task in ordered {
+                let task_card = build_task_card(ctx, &bucket.id, &task, current_ms);
+                list_box.append(&task_card);
+            }
+        }
+
+        list_scroll.set_child(Some(&list_box));
+        card.append(&list_scroll);
+        buckets_row.append(&card);
+    }
+
+    h_scroll.set_child(Some(&buckets_row));
+    ctx.content_box.append(&h_scroll);
+}
+
+fn build_task_card(
+    ctx: &Rc<AppCtx>,
+    bucket_id: &str,
+    task: &crate::models::TaskNote,
+    current_ms: i64,
+) -> GtkBox {
+    let level = task.deadline_color_level(current_ms);
+    let card = GtkBox::new(Orientation::Vertical, 4);
+    card.add_css_class("task-card");
+    card.add_css_class(&format!("deadline-level-{level}"));
+    if task.uses_light_text(current_ms) {
+        card.add_css_class("deadline-light-text");
+    }
+
+    // Header row
+    let header_row = GtkBox::new(Orientation::Horizontal, 6);
+
+    let title_lbl = Label::new(Some(&task.title));
+    title_lbl.add_css_class("task-title");
+    title_lbl.set_hexpand(true);
+    title_lbl.set_halign(Align::Start);
+    title_lbl.set_xalign(0.0);
+    title_lbl.set_wrap(true);
+
+    let time_badge = Label::new(Some(&task.formatted_take_time()));
+    time_badge.add_css_class("time-badge");
+
+    header_row.append(&title_lbl);
+    header_row.append(&time_badge);
+
+    if task.has_sub_notes() {
+        let toggle_lbl = if task.is_sub_notes_visible { "▾" } else { "▸" };
+        let toggle_btn = Button::with_label(toggle_lbl);
+        toggle_btn.add_css_class("icon-btn");
+        toggle_btn.set_tooltip_text(Some("Show/hide sub-notes"));
+        let b_id = bucket_id.to_string();
+        let t_id = task.id.clone();
+        let ctx_c = ctx.clone();
+        toggle_btn.connect_clicked(move |_| {
+            {
+                let mut st = ctx_c.state.borrow_mut();
+                if let Some(b) = st.buckets.iter_mut().find(|b| b.id == b_id) {
+                    if let Some(t) = b.tasks.iter_mut().find(|t| t.id == t_id) {
+                        t.is_sub_notes_visible = !t.is_sub_notes_visible;
+                    }
+                }
+                let _ = save_state(&ctx_c.data_dir, &st);
+            }
+            render(&ctx_c);
+        });
+        header_row.append(&toggle_btn);
+    }
+
+    let edit_btn = Button::with_label("✎");
+    edit_btn.add_css_class("icon-btn");
+    edit_btn.set_tooltip_text(Some("Edit task"));
+    {
+        let b_id = bucket_id.to_string();
+        let task_clone = task.clone();
+        let ctx_c = ctx.clone();
+        edit_btn.connect_clicked(move |_| {
+            let parent_win: Window = ctx_c.main_window.clone().upcast();
+            let buckets_snap = ctx_c.state.borrow().buckets.clone();
+            let ctx_save = ctx_c.clone();
+            let b_id_save = b_id.clone();
+            let t_id_save = task_clone.id.clone();
+            open_task_editor(
+                &parent_win,
+                &buckets_snap,
+                &b_id,
+                Some(task_clone.clone()),
+                Rc::new(move |target_bucket_id, updated| {
+                    {
+                        let mut st = ctx_save.state.borrow_mut();
+                        if target_bucket_id == b_id_save {
+                            if let Some(b) = st.buckets.iter_mut().find(|b| b.id == b_id_save) {
+                                if let Some(t) = b.tasks.iter_mut().find(|t| t.id == t_id_save) {
+                                    *t = updated;
+                                }
+                            }
+                        } else {
+                            if let Some(old_b) = st.buckets.iter_mut().find(|b| b.id == b_id_save) {
+                                old_b.tasks.retain(|t| t.id != t_id_save);
+                            }
+                            if let Some(new_b) =
+                                st.buckets.iter_mut().find(|b| b.id == target_bucket_id)
+                            {
+                                new_b.tasks.push(updated);
+                            }
+                        }
+                        let _ = save_state(&ctx_save.data_dir, &st);
+                    }
+                    render(&ctx_save);
+                }),
+            );
+        });
+    }
+
+    let del_btn = Button::with_label("✕");
+    del_btn.add_css_class("icon-btn");
+    del_btn.set_tooltip_text(Some("Delete (moves to 30-day history)"));
+    {
+        let b_id = bucket_id.to_string();
+        let t_id = task.id.clone();
+        let ctx_c = ctx.clone();
+        del_btn.connect_clicked(move |_| {
+            {
+                let mut st = ctx_c.state.borrow_mut();
+                st.delete_task(&b_id, &t_id, now_ms());
+                let _ = save_state(&ctx_c.data_dir, &st);
+            }
+            render(&ctx_c);
+        });
+    }
+
+    header_row.append(&edit_btn);
+    header_row.append(&del_btn);
+    card.append(&header_row);
+
+    // Deadline line
+    let deadline_lbl = Label::new(Some(&task.formatted_deadline(current_ms)));
+    deadline_lbl.add_css_class("task-meta");
+    deadline_lbl.set_halign(Align::Start);
+    card.append(&deadline_lbl);
+
+    // Collapsible sub-notes & subtasks
+    if task.has_sub_notes() && task.is_sub_notes_visible {
+        let sub_box = GtkBox::new(Orientation::Vertical, 4);
+        sub_box.set_margin_top(6);
+
+        if !task.description.trim().is_empty() {
+            let desc_lbl = Label::new(Some(&task.description));
+            desc_lbl.add_css_class("task-desc");
+            desc_lbl.set_halign(Align::Start);
+            desc_lbl.set_xalign(0.0);
+            desc_lbl.set_wrap(true);
+            sub_box.append(&desc_lbl);
+        }
+
+        for sub in task.ordered_subtasks() {
+            let row = GtkBox::new(Orientation::Horizontal, 6);
+            row.add_css_class("subtask-row");
+            if sub.done {
+                row.add_css_class("subtask-done");
+            }
+
+            let chk = CheckButton::with_label(&format!(
+                "{} ({})",
+                sub.title,
+                sub.formatted_take_time()
+            ));
+            chk.set_active(sub.done);
+            chk.set_hexpand(true);
+
+            let b_id = bucket_id.to_string();
+            let t_id = task.id.clone();
+            let s_id = sub.id.clone();
+            let ctx_c = ctx.clone();
+            chk.connect_toggled(move |c| {
+                let checked = c.is_active();
+                {
+                    let mut st = ctx_c.state.borrow_mut();
+                    if let Some(b) = st.buckets.iter_mut().find(|b| b.id == b_id) {
+                        if let Some(t) = b.tasks.iter_mut().find(|t| t.id == t_id) {
+                            if let Some(s) = t.subtasks.iter_mut().find(|s| s.id == s_id) {
+                                s.done = checked;
+                            }
+                            sort_subtasks_in_place(&mut t.subtasks);
+                        }
+                    }
+                    let _ = save_state(&ctx_c.data_dir, &st);
+                }
+                render(&ctx_c);
+            });
+
+            row.append(&chk);
+            sub_box.append(&row);
+        }
+
+        card.append(&sub_box);
+    }
+
+    card
+}
+
+fn render_history_view(ctx: &Rc<AppCtx>) {
+    let current_ms = now_ms();
+    let banner = GtkBox::new(Orientation::Horizontal, 8);
+    banner.add_css_class("history-banner");
+    let banner_lbl = Label::new(Some(
+        "30-Day Deleted History · Separated by bucket, ordered by deleted date. Auto-purged after 30 days.",
+    ));
+    banner_lbl.add_css_class("muted-label");
+    banner_lbl.set_hexpand(true);
+    banner_lbl.set_halign(Align::Start);
+    banner.append(&banner_lbl);
+    ctx.content_box.append(&banner);
+
+    let st = ctx.state.borrow();
+    let groups = st.deleted_grouped_by_bucket();
+
+    if groups.is_empty() {
+        let empty = Label::new(Some("No deleted tasks in the last 30 days."));
+        empty.add_css_class("muted-label");
+        empty.set_vexpand(true);
+        ctx.content_box.append(&empty);
+        return;
+    }
+
+    let h_scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(PolicyType::Automatic)
+        .vscrollbar_policy(PolicyType::Never)
+        .vexpand(true)
+        .hexpand(true)
+        .build();
+    let row = GtkBox::new(Orientation::Horizontal, 12);
+    row.set_vexpand(true);
+
+    for (_b_id, b_name, entries) in groups {
+        let card = GtkBox::new(Orientation::Vertical, 10);
+        card.add_css_class("bucket-card");
+        card.set_size_request(340, -1);
+        card.set_vexpand(true);
+
+        let header = Label::new(Some(&b_name));
+        header.add_css_class("bucket-title-entry");
+        header.set_halign(Align::Center);
+        card.append(&header);
+
+        let list_scroll = ScrolledWindow::builder()
+            .hscrollbar_policy(PolicyType::Never)
+            .vscrollbar_policy(PolicyType::Automatic)
+            .vexpand(true)
+            .build();
+        let list_box = GtkBox::new(Orientation::Vertical, 8);
+
+        for entry in entries {
+            let item = GtkBox::new(Orientation::Vertical, 4);
+            item.add_css_class("task-card");
+            item.add_css_class("deadline-level-0");
+
+            let top = GtkBox::new(Orientation::Horizontal, 6);
+            let title_lbl = Label::new(Some(&entry.task.title));
+            title_lbl.add_css_class("task-title");
+            title_lbl.set_hexpand(true);
+            title_lbl.set_halign(Align::Start);
+            title_lbl.set_wrap(true);
+
+            let badge = Label::new(Some(&entry.task.formatted_take_time()));
+            badge.add_css_class("time-badge");
+
+            let restore_btn = Button::with_label("Restore");
+            restore_btn.add_css_class("pill-btn");
+            {
+                let t_id = entry.task.id.clone();
+                let del_at = entry.deleted_at_ms;
+                let ctx_c = ctx.clone();
+                restore_btn.connect_clicked(move |_| {
+                    {
+                        let mut st = ctx_c.state.borrow_mut();
+                        st.restore_deleted_task(&t_id, del_at, now_ms());
+                        let _ = save_state(&ctx_c.data_dir, &st);
+                    }
+                    render(&ctx_c);
+                });
+            }
+
+            let purge_btn = Button::with_label("✕");
+            purge_btn.add_css_class("icon-btn");
+            purge_btn.add_css_class("danger-btn");
+            purge_btn.set_tooltip_text(Some("Delete permanently"));
+            {
+                let t_id = entry.task.id.clone();
+                let del_at = entry.deleted_at_ms;
+                let ctx_c = ctx.clone();
+                purge_btn.connect_clicked(move |_| {
+                    {
+                        let mut st = ctx_c.state.borrow_mut();
+                        st.permanently_delete_history(&t_id, del_at);
+                        let _ = save_state(&ctx_c.data_dir, &st);
+                    }
+                    render(&ctx_c);
+                });
+            }
+
+            top.append(&title_lbl);
+            top.append(&badge);
+            top.append(&restore_btn);
+            top.append(&purge_btn);
+
+            let meta = Label::new(Some(&entry.formatted_deleted_meta(current_ms)));
+            meta.add_css_class("task-meta");
+            meta.add_css_class("muted-label");
+            meta.set_halign(Align::Start);
+
+            item.append(&top);
+            item.append(&meta);
+            list_box.append(&item);
+        }
+
+        list_scroll.set_child(Some(&list_box));
+        card.append(&list_scroll);
+        row.append(&card);
+    }
+
+    h_scroll.set_child(Some(&row));
+    ctx.content_box.append(&h_scroll);
+}
+
+fn save_bucket_name(ctx: &Rc<AppCtx>, bucket_id: &str, raw_name: &str) {
+    let trimmed = raw_name.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let mut st = ctx.state.borrow_mut();
+    if let Some(b) = st.buckets.iter_mut().find(|b| b.id == bucket_id) {
+        if b.name != trimmed {
+            b.name = trimmed.to_string();
+            let _ = save_state(&ctx.data_dir, &st);
+        }
+    }
+}
+
+fn open_sync_dialog(ctx: &Rc<AppCtx>) {
+    let win = Window::builder()
+        .transient_for(&ctx.main_window)
+        .modal(true)
+        .title("Direct Hotspot / LAN Sync")
+        .default_width(400)
+        .default_height(250)
+        .build();
+
+    let root = GtkBox::new(Orientation::Vertical, 10);
+    root.add_css_class("app-root");
+    root.set_margin_top(14);
+    root.set_margin_bottom(14);
+    root.set_margin_start(16);
+    root.set_margin_end(16);
+
+    let local_ip = crate::sync::detect_local_ip();
+    let port = crate::sync::DEFAULT_SYNC_PORT;
+
+    let info_lbl = Label::new(Some(&format!(
+        "Direct Wi-Fi / Hotspot Sync (No router or internet needed)\nThis laptop: http://{local_ip}:{port}"
+    )));
+    info_lbl.set_halign(Align::Start);
+    info_lbl.set_wrap(true);
+    info_lbl.add_css_class("muted-label");
+
+    let server_handle: Rc<RefCell<Option<crate::sync::SyncServerHandle>>> =
+        Rc::new(RefCell::new(None));
+    let server_btn = Button::with_label("Start Laptop Sync Server");
+    server_btn.add_css_class("pill-btn");
+
+    let status_lbl = Label::new(Some("Idle"));
+    status_lbl.set_halign(Align::Start);
+    status_lbl.set_wrap(true);
+    status_lbl.add_css_class("muted-label");
+
+    {
+        let server_handle = server_handle.clone();
+        let data_dir = ctx.data_dir.clone();
+        let status_lbl = status_lbl.clone();
+        let ctx_c = ctx.clone();
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+
+        let ctx_poll = ctx_c.clone();
+        let win_weak = win.downgrade();
+        gtk4::glib::timeout_add_local(std::time::Duration::from_millis(250), move || {
+            if win_weak.upgrade().is_none() {
+                return gtk4::glib::ControlFlow::Break;
+            }
+            if rx.try_recv().is_ok() {
+                let reloaded = load_state(&ctx_poll.data_dir);
+                *ctx_poll.state.borrow_mut() = reloaded;
+                render(&ctx_poll);
+            }
+            gtk4::glib::ControlFlow::Continue
+        });
+
+        let tx_arc = std::sync::Arc::new(tx);
+        server_btn.connect_clicked(move |btn| {
+            let mut guard = server_handle.borrow_mut();
+            if let Some(handle) = guard.take() {
+                handle.stop();
+                btn.set_label("Start Laptop Sync Server");
+                btn.remove_css_class("pill-btn-active");
+                btn.add_css_class("pill-btn");
+                status_lbl.set_text("Server stopped.");
+            } else {
+                let tx_cb = tx_arc.clone();
+                match crate::sync::start_sync_server(
+                    port,
+                    data_dir.clone(),
+                    std::sync::Arc::new(move || {
+                        let _ = tx_cb.send(());
+                    }),
+                ) {
+                    Ok(h) => {
+                        *guard = Some(h);
+                        btn.set_label("Stop Laptop Sync Server");
+                        btn.remove_css_class("pill-btn");
+                        btn.add_css_class("pill-btn-active");
+                        status_lbl.set_text(&format!(
+                            "Listening on http://{local_ip}:{port} (POST /sync or GET /state)"
+                        ));
+                    }
+                    Err(e) => {
+                        status_lbl.set_text(&e);
+                    }
+                }
+            }
+        });
+    }
+
+    let peer_lbl = Label::new(Some("Or push & merge with phone (IP:port):"));
+    peer_lbl.set_halign(Align::Start);
+    peer_lbl.add_css_class("muted-label");
+
+    let peer_row = GtkBox::new(Orientation::Horizontal, 8);
+    let peer_entry = Entry::new();
+    peer_entry.set_text(&format!("192.168.43.1:{port}"));
+    peer_entry.set_hexpand(true);
+
+    let sync_now_btn = Button::with_label("Sync Now");
+    sync_now_btn.add_css_class("pill-btn-active");
+    peer_row.append(&peer_entry);
+    peer_row.append(&sync_now_btn);
+
+    {
+        let ctx_c = ctx.clone();
+        let peer_entry = peer_entry.clone();
+        let status_lbl = status_lbl.clone();
+        let win_weak = win.downgrade();
+        sync_now_btn.connect_clicked(move |btn| {
+            let addr = peer_entry.text().trim().to_string();
+            if addr.is_empty() {
+                status_lbl.set_text("Enter phone IP:port first.");
+                return;
+            }
+            let local_snapshot = ctx_c.state.borrow().clone();
+            btn.set_sensitive(false);
+            status_lbl.set_text(&format!("Syncing with {addr}..."));
+
+            let (tx, rx) = std::sync::mpsc::channel::<Result<HotState, String>>();
+            std::thread::spawn(move || {
+                let res = crate::sync::sync_with_peer(&addr, &local_snapshot);
+                let _ = tx.send(res);
+            });
+
+            let btn_c = btn.clone();
+            let status_c = status_lbl.clone();
+            let ctx_done = ctx_c.clone();
+            let win_w = win_weak.clone();
+            gtk4::glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
+                if win_w.upgrade().is_none() {
+                    return gtk4::glib::ControlFlow::Break;
+                }
+                match rx.try_recv() {
+                    Ok(Ok(merged)) => {
+                        let _ = save_state(&ctx_done.data_dir, &merged);
+                        *ctx_done.state.borrow_mut() = merged;
+                        render(&ctx_done);
+                        status_c.set_text("Synced and merged successfully!");
+                        btn_c.set_sensitive(true);
+                        gtk4::glib::ControlFlow::Break
+                    }
+                    Ok(Err(e)) => {
+                        status_c.set_text(&e);
+                        btn_c.set_sensitive(true);
+                        gtk4::glib::ControlFlow::Break
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        gtk4::glib::ControlFlow::Continue
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        status_c.set_text("Sync thread ended unexpectedly.");
+                        btn_c.set_sensitive(true);
+                        gtk4::glib::ControlFlow::Break
+                    }
+                }
+            });
+        });
+    }
+
+    {
+        let server_handle = server_handle.clone();
+        win.connect_close_request(move |_| {
+            if let Some(h) = server_handle.borrow_mut().take() {
+                h.stop();
+            }
+            gtk4::glib::Propagation::Proceed
+        });
+    }
+
+    root.append(&info_lbl);
+    root.append(&server_btn);
+    root.append(&peer_lbl);
+    root.append(&peer_row);
+    root.append(&status_lbl);
+
+    win.set_child(Some(&root));
+    win.present();
+}

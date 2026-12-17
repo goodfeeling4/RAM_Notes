@@ -59,6 +59,11 @@ class TaskFormBinder(
     private val pickerContainer: View = rootView.findViewById(R.id.deadline_picker_container)
     private val datePicker: DatePicker = rootView.findViewById(R.id.deadline_date_picker)
     private val timePicker: TimePicker = rootView.findViewById(R.id.deadline_time_picker)
+    private val quick1hBtn: View? = rootView.findViewById(R.id.btn_quick_deadline_1h)
+    private val quick3hBtn: View? = rootView.findViewById(R.id.btn_quick_deadline_3h)
+    private val quick1dBtn: View? = rootView.findViewById(R.id.btn_quick_deadline_1d)
+    private val quick3dBtn: View? = rootView.findViewById(R.id.btn_quick_deadline_3d)
+    private val quick7dBtn: View? = rootView.findViewById(R.id.btn_quick_deadline_7d)
 
     private val subtasksDraft = mutableListOf<SubTask>()
     private var mainTimeOptions: List<Int>
@@ -205,6 +210,29 @@ class TaskFormBinder(
 
         dateBtn.setOnClickListener { toggleInlinePicker(showDate = true) }
         timeBtn.setOnClickListener { toggleInlinePicker(showDate = false) }
+
+        val quickPresets = listOf(
+            quick1hBtn to 1L,
+            quick3hBtn to 3L,
+            quick1dBtn to 24L,
+            quick3dBtn to 72L,
+            quick7dBtn to 168L
+        )
+        for ((btn, hours) in quickPresets) {
+            btn?.setOnClickListener {
+                deadlineCal.timeInMillis = System.currentTimeMillis() + hours * 3_600_000L
+                deadlineCal.set(Calendar.SECOND, 0)
+                deadlineCal.set(Calendar.MILLISECOND, 0)
+                datePicker.updateDate(
+                    deadlineCal.get(Calendar.YEAR),
+                    deadlineCal.get(Calendar.MONTH),
+                    deadlineCal.get(Calendar.DAY_OF_MONTH)
+                )
+                timePicker.hour = deadlineCal.get(Calendar.HOUR_OF_DAY)
+                timePicker.minute = deadlineCal.get(Calendar.MINUTE)
+                updateDeadlineLabels()
+            }
+        }
     }
 
     private fun toggleInlinePicker(showDate: Boolean) {
