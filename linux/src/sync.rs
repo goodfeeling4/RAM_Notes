@@ -507,3 +507,45 @@ pub fn run_daemon(data_dir: &Path) {
         });
     }
 }
+
+pub fn is_systemd_daemon_active() -> bool {
+    std::process::Command::new("systemctl")
+        .args(["--user", "is-active", "--quiet", "ram-notes-sync.service"])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+pub fn systemd_daemon_unit_exists() -> bool {
+    std::process::Command::new("systemctl")
+        .args(["--user", "cat", "ram-notes-sync.service"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+pub fn start_systemd_daemon() -> Result<(), String> {
+    let out = std::process::Command::new("systemctl")
+        .args(["--user", "start", "ram-notes-sync.service"])
+        .output()
+        .map_err(|e| format!("Failed to run systemctl: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+pub fn stop_systemd_daemon() -> Result<(), String> {
+    let out = std::process::Command::new("systemctl")
+        .args(["--user", "stop", "ram-notes-sync.service"])
+        .output()
+        .map_err(|e| format!("Failed to run systemctl: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}

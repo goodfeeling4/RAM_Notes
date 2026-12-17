@@ -752,17 +752,23 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
         .unwrap_or_else(|_| format!("{local_ip}:{port}"));
     let qr_box = build_qr_widget(&qr_payload, &format!("{local_ip}:{port} (2m one-time pair QR)"));
 
-    let daemon_active = crate::sync::is_local_daemon_running(port);
+    let use_systemd = crate::sync::systemd_daemon_unit_exists();
+    let daemon_active = if use_systemd {
+        crate::sync::is_systemd_daemon_active()
+    } else {
+        crate::sync::is_local_daemon_running(port)
+    };
     let server_handle: Rc<RefCell<Option<crate::sync::SyncServerHandle>>> =
         Rc::new(RefCell::new(None));
     let server_btn = Button::with_label(if daemon_active {
-        "Background Daemon Active (47474)"
+        "Stop Background Daemon (47474)"
+    } else if use_systemd {
+        "Start Background Daemon (47474)"
     } else {
         "Start Laptop Sync Server"
     });
     if daemon_active {
         server_btn.add_css_class("pill-btn-active");
-        server_btn.set_sensitive(false);
     } else {
         server_btn.add_css_class("pill-btn");
     }
@@ -770,7 +776,7 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
     let status_lbl = Label::new(Some(if daemon_active {
         "ram-notes --daemon is listening on port 47474"
     } else {
-        "Idle"
+        "Background daemon stopped"
     }));
     status_lbl.set_halign(Align::Start);
     status_lbl.set_wrap(true);
@@ -798,7 +804,35 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
         });
 
         let tx_arc = std::sync::Arc::new(tx);
+        let local_ip_c = local_ip.clone();
         server_btn.connect_clicked(move |btn| {
+            if use_systemd {
+                if crate::sync::is_systemd_daemon_active() {
+                    match crate::sync::stop_systemd_daemon() {
+                        Ok(()) => {
+                            btn.set_label("Start Background Daemon (47474)");
+                            btn.remove_css_class("pill-btn-active");
+                            btn.add_css_class("pill-btn");
+                            status_lbl.set_text("Background daemon stopped.");
+                        }
+                        Err(e) => status_lbl.set_text(&e),
+                    }
+                } else {
+                    match crate::sync::start_systemd_daemon() {
+                        Ok(()) => {
+                            btn.set_label("Stop Background Daemon (47474)");
+                            btn.remove_css_class("pill-btn");
+                            btn.add_css_class("pill-btn-active");
+                            status_lbl.set_text(&format!(
+                                "ram-notes --daemon listening on {local_ip_c}:{port}"
+                            ));
+                        }
+                        Err(e) => status_lbl.set_text(&e),
+                    }
+                }
+                return;
+            }
+
             let mut guard = server_handle.borrow_mut();
             if let Some(handle) = guard.take() {
                 handle.stop();
@@ -821,7 +855,7 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
                         btn.remove_css_class("pill-btn");
                         btn.add_css_class("pill-btn-active");
                         status_lbl.set_text(&format!(
-                            "Listening on http://{local_ip}:{port} (POST /sync or GET /state)"
+                            "Listening on {local_ip_c}:{port} (POST /pair or POST /sync)"
                         ));
                     }
                     Err(e) => {
