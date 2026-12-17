@@ -8,17 +8,21 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.ImageFormat
+import android.graphics.drawable.GradientDrawable
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.params.StreamConfigurationMap
 import android.media.ImageReader
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
+import android.util.Size
 import android.view.Gravity
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
 import android.widget.FrameLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -30,6 +34,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 class QrScanActivity : Activity() {
 
+    private lateinit var rootFrame: FrameLayout
     private lateinit var surfaceView: SurfaceView
     private var cameraThread: HandlerThread? = null
     private var cameraHandler: Handler? = null
@@ -45,10 +50,18 @@ class QrScanActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val root = FrameLayout(this).apply {
+        rootFrame = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
         }
         surfaceView = SurfaceView(this)
+        val reticleSize = (240 * resources.displayMetrics.density).toInt()
+        val reticle = View(this).apply {
+            background = GradientDrawable().apply {
+                setColor(Color.TRANSPARENT)
+                setStroke((2 * resources.displayMetrics.density).toInt(), 0xCCFFFFFF.toInt())
+                cornerRadius = 16 * resources.displayMetrics.density
+            }
+        }
         val hintTv = TextView(this).apply {
             text = "Point camera at Laptop Sync QR code"
             setTextColor(Color.WHITE)
@@ -59,14 +72,19 @@ class QrScanActivity : Activity() {
             setPadding(pad, pad, pad, pad)
         }
 
-        root.addView(
+        rootFrame.addView(
             surfaceView,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER
             )
         )
-        root.addView(
+        rootFrame.addView(
+            reticle,
+            FrameLayout.LayoutParams(reticleSize, reticleSize, Gravity.CENTER)
+        )
+        rootFrame.addView(
             hintTv,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -74,7 +92,7 @@ class QrScanActivity : Activity() {
                 Gravity.BOTTOM
             )
         )
-        setContentView(root)
+        setContentView(rootFrame)
 
         surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) {
@@ -158,7 +176,17 @@ class QrScanActivity : Activity() {
                 .get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
         } ?: manager.cameraIdList.firstOrNull() ?: return
 
-        val reader = ImageReader.newInstance(640, 480, ImageFormat.YUV_420_888, 2)
+        val characteristics = manager.getCameraCharacteristics(backId)
+        val sensorOrientation = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+        val streamMap = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val previewSize = choosePreviewSize(streamMap, sensorOrientation)
+        runOnUiThread {
+            applyPreviewAspectRatio(previewSize.width, previewSize.height, sensorOrientation)
+        }
+
+        val readerW = minOf(previewSize.width, 1280)
+        val readerH = (readerW * previewSize.height) / previewSize.width.coerceAtLeast(1)
+        val reader = ImageReader.newInstance(readerW, readerH, ImageFormat.YUV_420_888, 2)
         reader.setOnImageAvailableListener({ r ->
             val image = r.acquireLatestImage() ?: return@setOnImageAvailableListener
             try {
@@ -257,6 +285,42 @@ class QrScanActivity : Activity() {
             )
         } catch (_: Exception) {
         }
+    }
+
+    private fun choosePreviewSize(map: StreamConfigurationMap?, sensorOrientation: Int): Size {
+        val sizes = map?.getOutputSizes(SurfaceHolder::class.java)?.toList().orEmpty()
+        if (sizes.isEmpty()) return Size(1280, 720)
+        val viewW = rootFrame.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val viewH = rootFrame.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        val targetRatio = viewW.toDouble() / viewH.toDouble()
+        val swapped = sensorOrientation == 90 || sensorOrientation == 270
+        return sizes
+            .filter { it.width <= 1920 && it.height <= 1920 }
+            .minByOrNull { s ->
+                val effW = if (swapped) s.height else s.width
+                val effH = if (swapped) s.width else s.height
+                val ratioDiff = kotlin.math.abs((effW.toDouble() / effH.toDouble()) - targetRatio)
+                ratioDiff - (effW * effH) * 1e-9
+            } ?: Size(1280, 720)
+    }
+
+    private fun applyPreviewAspectRatio(camW: Int, camH: Int, sensorOrientation: Int) {
+        val viewW = rootFrame.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val viewH = rootFrame.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        val swapped = sensorOrientation == 90 || sensorOrientation == 270
+        val effW = (if (swapped) camH else camW).toDouble()
+        val effH = (if (swapped) camW else camH).toDouble()
+        if (effW <= 0.0 || effH <= 0.0) return
+
+        // Center-crop: scale up so preview fills screen without any stretching
+        val scale = maxOf(viewW / effW, viewH / effH)
+        val lp = FrameLayout.LayoutParams(
+            (effW * scale).toInt(),
+            (effH * scale).toInt(),
+            Gravity.CENTER
+        )
+        surfaceView.layoutParams = lp
+        surfaceView.holder.setFixedSize(camW, camH)
     }
 
     private fun closeCamera() {
