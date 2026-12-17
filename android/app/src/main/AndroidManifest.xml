@@ -18,6 +18,14 @@
             </intent-filter>
         </activity>
 
+        <!-- 30-day deleted task history grouped by bucket -->
+        <activity
+            android:name=".DeletedHistoryActivity"
+            android:exported="false"
+            android:taskAffinity=""
+            android:theme="@style/Theme.RamNotes"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- Translucent floating add-task overlay -->
         <activity
             android:name=".QuickCaptureActivity"

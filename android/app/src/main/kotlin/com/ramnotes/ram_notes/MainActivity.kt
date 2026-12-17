@@ -44,6 +44,7 @@ class MainActivity : Activity() {
 
     private lateinit var bucketsScrollView: ScrollView
     private lateinit var bucketsContainer: LinearLayout
+    private lateinit var historyButton: TextView
     private val bucketCardViews = mutableMapOf<String, View>()
 
     private var editingBucketId: String? = null
@@ -87,6 +88,12 @@ class MainActivity : Activity() {
 
         bucketsScrollView = findViewById(R.id.buckets_scroll_view)
         bucketsContainer = findViewById(R.id.buckets_container)
+        historyButton = findViewById(R.id.btn_history)
+
+        historyButton.setOnClickListener {
+            activeRenameCommit?.invoke()
+            startActivity(Intent(this, DeletedHistoryActivity::class.java))
+        }
 
         findViewById<View>(R.id.btn_add_bucket).setOnClickListener {
             activeRenameCommit?.invoke()
@@ -152,6 +159,8 @@ class MainActivity : Activity() {
 
         val inflater = LayoutInflater.from(this)
         val nowMs = System.currentTimeMillis()
+        val deletedCount = state.activeDeletedHistory(nowMs).size
+        historyButton.text = if (deletedCount > 0) "History ($deletedCount)" else "History"
         val dp = resources.displayMetrics.density
         val canDeleteAnyBucket = state.buckets.size > 1
 

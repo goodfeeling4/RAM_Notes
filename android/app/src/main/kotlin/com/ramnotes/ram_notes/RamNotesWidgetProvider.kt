@@ -28,7 +28,7 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
         for (appWidgetId in appWidgetIds) {
             updateSingleWidget(context, appWidgetManager, appWidgetId, state)
         }
-        appWidgetManager.notifyAppWidgetViewDataChanged(appWidgetIds, R.id.widget_notes_list)
+        notifyListDataChanged(appWidgetManager, appWidgetIds)
     }
 
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
@@ -102,7 +102,7 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
                 for (id in ids) {
                     partiallyUpdateWidgetHeader(context, manager, id, state)
                 }
-                manager.notifyAppWidgetViewDataChanged(ids, R.id.widget_notes_list)
+                notifyListDataChanged(manager, ids)
             }
         }
 
@@ -113,7 +113,7 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
             for (id in appWidgetIds) {
                 updateSingleWidget(context, manager, id, state)
             }
-            manager.notifyAppWidgetViewDataChanged(appWidgetIds, R.id.widget_notes_list)
+            notifyListDataChanged(manager, appWidgetIds)
         }
 
         private fun buildOpenAppPendingIntent(
@@ -195,7 +195,7 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
                 putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
                 data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
             }
-            views.setRemoteAdapter(R.id.widget_notes_list, serviceIntent)
+            bindRemoteAdapter(views, serviceIntent)
             views.setEmptyView(R.id.widget_notes_list, R.id.widget_empty_view)
 
             val listClickTemplateIntent = Intent(context, RamNotesWidgetProvider::class.java).apply {
@@ -217,6 +217,17 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
             views.setPendingIntentTemplate(R.id.widget_notes_list, listClickTemplatePending)
 
             manager.updateAppWidget(appWidgetId, views)
+        }
+
+        // RemoteViewsService + notifyAppWidgetViewDataChanged remain required for minSdk 26..30.
+        @Suppress("DEPRECATION")
+        private fun notifyListDataChanged(manager: AppWidgetManager, appWidgetIds: IntArray) {
+            manager.notifyAppWidgetViewDataChanged(appWidgetIds, R.id.widget_notes_list)
+        }
+
+        @Suppress("DEPRECATION")
+        private fun bindRemoteAdapter(views: RemoteViews, serviceIntent: Intent) {
+            views.setRemoteAdapter(R.id.widget_notes_list, serviceIntent)
         }
     }
 }

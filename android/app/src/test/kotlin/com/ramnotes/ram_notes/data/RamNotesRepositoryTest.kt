@@ -327,4 +327,73 @@ class RamNotesRepositoryTest {
         assertEquals(listOf("Legacy Task"), parsed.buckets.first().orderedTasks.map { it.title })
         assertEquals(30, parsed.timer.durationMinutes)
     }
+
+    @Test
+    fun deletedHistory_separatesByBucket_andRestoresToOriginalOrRecreatedBucket() {
+        val deadline = nowMs + 86_400_000L
+        val (_, workBucket) = repo.createBucket("Work")
+        val defaultId = repo.loadState().buckets.first().id
+
+        repo.addTask("Home chore", "Sweep", takeTimeMinutes = 15, deadlineAtMs = deadline, bucketId = defaultId)
+        val afterAdd = repo.addTask("Deploy fix", "Prod", takeTimeMinutes = 30, deadlineAtMs = deadline, bucketId = workBucket.id)
+
+        val homeTaskId = afterAdd.bucketById(defaultId)!!.tasks.first().id
+        val workTaskId = afterAdd.bucketById(workBucket.id)!!.tasks.first().id
+
+        repo.deleteTask(homeTaskId, bucketId = defaultId)
+        val afterDeletes = repo.deleteTask(workTaskId, bucketId = workBucket.id)
+
+        val groups = afterDeletes.deletedBucketGroups(nowMs)
+        assertEquals(2, groups.size)
+        assertEquals(TaskBucket.DEFAULT_BUCKET_NAME, groups[0].bucketName)
+        assertEquals(listOf("Home chore"), groups[0].entries.map { it.task.title })
+        assertEquals("Work", groups[1].bucketName)
+        assertEquals(listOf("Deploy fix"), groups[1].entries.map { it.task.title })
+
+        // Restore Home chore into existing default bucket
+        val afterRestoreHome = repo.restoreDeletedTask(homeTaskId)
+        assertEquals(listOf("Home chore"), afterRestoreHome.bucketById(defaultId)?.tasks?.map { it.title })
+        assertEquals(1, afterRestoreHome.deletedBucketGroups(nowMs).size)
+
+        // Delete Work bucket, then restore Deploy fix -> recreates Work bucket
+        val afterDeleteWorkBucket = repo.deleteBucket(workBucket.id)
+        assertEquals(1, afterDeleteWorkBucket.buckets.size)
+        val afterRestoreWork = repo.restoreDeletedTask(workTaskId)
+        assertEquals(2, afterRestoreWork.buckets.size)
+        assertEquals("Work", afterRestoreWork.bucketById(workBucket.id)?.name)
+        assertEquals(listOf("Deploy fix"), afterRestoreWork.bucketById(workBucket.id)?.tasks?.map { it.title })
+        assertTrue(afterRestoreWork.deletedBucketGroups(nowMs).isEmpty())
+    }
+
+    @Test
+    fun deletedHistory_expiresAfter30Days_andSupportsPermanentClear() {
+        val deadline = nowMs + 86_400_000L
+        val (_, studyBucket) = repo.createBucket("Study")
+        val added = repo.addTask("Read paper", "", takeTimeMinutes = 25, deadlineAtMs = deadline, bucketId = studyBucket.id)
+        val task1Id = added.bucketById(studyBucket.id)!!.tasks.first().id
+        repo.deleteTask(task1Id, bucketId = studyBucket.id)
+
+        // Advance 29 days -> still present with 1 day left
+        advanceHours(29L * 24L)
+        val day29State = HotStateStore(tempDir) { nowMs }.read()
+        val day29Groups = day29State.deletedBucketGroups(nowMs)
+        assertEquals(1, day29Groups.size)
+        assertEquals(1, day29Groups[0].entries[0].daysRemaining(nowMs))
+
+        // Add and delete a newer task on day 29
+        val added2 = repo.addTask("Practice quiz", "", takeTimeMinutes = 15, deadlineAtMs = deadline, bucketId = studyBucket.id)
+        val task2Id = added2.bucketById(studyBucket.id)!!.tasks.first().id
+        repo.deleteTask(task2Id, bucketId = studyBucket.id)
+
+        // Advance 2 more days (task1 is 31 days old, task2 is 2 days old)
+        advanceHours(2L * 24L)
+        val pruned = repo.pruneExpiredDeletedHistory()
+        val remainingEntries = pruned.activeDeletedHistory(nowMs)
+        assertEquals(1, remainingEntries.size)
+        assertEquals("Practice quiz", remainingEntries[0].task.title)
+
+        // Permanent delete removes it completely
+        val cleared = repo.permanentlyDeleteHistoryTask(task2Id)
+        assertTrue(cleared.deletedHistory.isEmpty())
+    }
 }
