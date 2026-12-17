@@ -156,10 +156,15 @@ fn write_http_json(stream: &mut TcpStream, status: &str, body: &str) {
 }
 
 pub fn sync_with_peer(peer_addr: &str, local: &HotState) -> Result<HotState, String> {
-    let addr = if peer_addr.contains(':') {
-        peer_addr.trim().to_string()
+    let cleaned = peer_addr
+        .trim()
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .trim_end_matches('/');
+    let addr = if cleaned.contains(':') {
+        cleaned.to_string()
     } else {
-        format!("{}:{DEFAULT_SYNC_PORT}", peer_addr.trim())
+        format!("{cleaned}:{DEFAULT_SYNC_PORT}")
     };
 
     let sock_addr = addr

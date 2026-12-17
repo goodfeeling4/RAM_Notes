@@ -154,6 +154,9 @@ object LanSyncManager {
     fun syncWithPeer(peerInput: String, repo: RamNotesRepository): Result<HotState> {
         return try {
             val trimmed = peerInput.trim()
+                .removePrefix("http://")
+                .removePrefix("https://")
+                .trimEnd('/')
             val (host, port) = if (trimmed.contains(':')) {
                 val idx = trimmed.lastIndexOf(':')
                 trimmed.substring(0, idx) to (trimmed.substring(idx + 1).toIntOrNull() ?: DEFAULT_SYNC_PORT)

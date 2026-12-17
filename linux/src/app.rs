@@ -710,8 +710,8 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
         .transient_for(&ctx.main_window)
         .modal(true)
         .title("Direct Hotspot / LAN Sync")
-        .default_width(400)
-        .default_height(250)
+        .default_width(420)
+        .default_height(460)
         .build();
 
     let root = GtkBox::new(Orientation::Vertical, 10);
@@ -725,11 +725,14 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
     let port = crate::sync::DEFAULT_SYNC_PORT;
 
     let info_lbl = Label::new(Some(&format!(
-        "Direct Wi-Fi / Hotspot Sync (No router or internet needed)\nThis laptop: http://{local_ip}:{port}"
+        "Direct Wi-Fi / Hotspot Sync (No router or internet needed)\nThis laptop: {local_ip}:{port}"
     )));
     info_lbl.set_halign(Align::Start);
     info_lbl.set_wrap(true);
     info_lbl.add_css_class("muted-label");
+
+    let qr_payload = format!("{local_ip}:{port}");
+    let qr_box = build_qr_widget(&qr_payload);
 
     let server_handle: Rc<RefCell<Option<crate::sync::SyncServerHandle>>> =
         Rc::new(RefCell::new(None));
@@ -878,6 +881,7 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
     }
 
     root.append(&info_lbl);
+    root.append(&qr_box);
     root.append(&server_btn);
     root.append(&peer_lbl);
     root.append(&peer_row);
@@ -885,4 +889,52 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
 
     win.set_child(Some(&root));
     win.present();
+}
+
+fn build_qr_widget(payload: &str) -> GtkBox {
+    let container = GtkBox::new(Orientation::Vertical, 4);
+    container.set_halign(Align::Center);
+
+    if let Ok(code) = qrcode::QrCode::new(payload.as_bytes()) {
+        let width = code.width();
+        let colors = code.to_colors();
+        let area = gtk4::DrawingArea::new();
+        area.set_content_width(176);
+        area.set_content_height(176);
+        area.set_halign(Align::Center);
+        area.set_draw_func(move |_, cr, w, h| {
+            cr.set_source_rgb(1.0, 1.0, 1.0);
+            let _ = cr.paint();
+
+            let quiet = 3.0;
+            let total_modules = (width as f64) + quiet * 2.0;
+            let size = (w.min(h) as f64).max(1.0);
+            let cell = size / total_modules;
+            let offset_x = (w as f64 - size) / 2.0 + quiet * cell;
+            let offset_y = (h as f64 - size) / 2.0 + quiet * cell;
+
+            cr.set_source_rgb(0.0, 0.0, 0.0);
+            for y in 0..width {
+                for x in 0..width {
+                    if colors[y * width + x] == qrcode::Color::Dark {
+                        cr.rectangle(
+                            offset_x + (x as f64) * cell,
+                            offset_y + (y as f64) * cell,
+                            cell + 0.35,
+                            cell + 0.35,
+                        );
+                    }
+                }
+            }
+            let _ = cr.fill();
+        });
+        container.append(&area);
+    }
+
+    let hint = Label::new(Some(&format!("Scan on mobile: {payload}")));
+    hint.add_css_class("muted-label");
+    hint.set_halign(Align::Center);
+    container.append(&hint);
+
+    container
 }
