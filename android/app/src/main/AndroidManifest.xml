@@ -1,5 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <application
         android:label="RAM-Notes"
         android:icon="@mipmap/ic_launcher"
@@ -26,6 +28,13 @@
             android:taskAffinity=""
             android:theme="@style/Theme.RamNotes"
             android:windowSoftInputMode="adjustResize" />
+
+        <!-- In-app camera QR scanner for direct hotspot sync -->
+        <activity
+            android:name=".QrScanActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.RamNotes" />
 
         <!-- Translucent floating add-task overlay -->
         <activity
