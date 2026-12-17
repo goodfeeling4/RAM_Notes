@@ -27,6 +27,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.ramnotes.ram_notes.data.HotState
+import com.ramnotes.ram_notes.data.LanSyncManager
 import com.ramnotes.ram_notes.data.RamNotesRepository
 import com.ramnotes.ram_notes.data.SubTask
 import com.ramnotes.ram_notes.data.TaskBucket
@@ -90,6 +91,11 @@ class MainActivity : Activity() {
         bucketsContainer = findViewById(R.id.buckets_container)
         historyButton = findViewById(R.id.btn_history)
 
+        findViewById<View>(R.id.btn_sync).setOnClickListener {
+            activeRenameCommit?.invoke()
+            showSyncDialog()
+        }
+
         historyButton.setOnClickListener {
             activeRenameCommit?.invoke()
             startActivity(Intent(this, DeletedHistoryActivity::class.java))
@@ -118,6 +124,7 @@ class MainActivity : Activity() {
         if (editingBucketId == null) {
             renderBuckets(currentState)
         }
+        LanSyncManager.triggerAutoPush(this, repo)
     }
 
     override fun onStop() {
@@ -600,6 +607,157 @@ class MainActivity : Activity() {
         dialog.show()
     }
 
+    private fun showSyncDialog() {
+        val dp = resources.displayMetrics.density
+        val pad = (16 * dp).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, (10 * dp).toInt(), pad, 0)
+        }
+
+        val localIp = LanSyncManager.detectLocalIpAddress()
+        val port = LanSyncManager.DEFAULT_SYNC_PORT
+        val infoTv = TextView(this).apply {
+            text = "Direct Hotspot / LAN Sync (no router/internet)\nPhone address: $localIp:$port"
+            setTextColor(getColor(R.color.text_secondary))
+            textSize = 13f
+        }
+
+        val statusTv = TextView(this).apply {
+            text = if (LanSyncManager.isServerRunning()) {
+                "Server listening on $localIp:$port"
+            } else {
+                "Server stopped"
+            }
+            setTextColor(getColor(R.color.text_primary))
+            textSize = 13f
+            setPadding(0, (8 * dp).toInt(), 0, (10 * dp).toInt())
+        }
+
+        val serverBtn = TextView(this).apply {
+            fun refreshLabel() {
+                text = if (LanSyncManager.isServerRunning()) {
+                    "Stop Phone Sync Server"
+                } else {
+                    "Start Phone Sync Server"
+                }
+            }
+            refreshLabel()
+            setBackgroundResource(R.drawable.bg_pill_accent)
+            setTextColor(getColor(R.color.accent))
+            textSize = 13f
+            setPadding((14 * dp).toInt(), (9 * dp).toInt(), (14 * dp).toInt(), (9 * dp).toInt())
+            gravity = android.view.Gravity.CENTER
+            setOnClickListener {
+                if (LanSyncManager.isServerRunning()) {
+                    SyncForegroundService.stop(this@MainActivity)
+                    text = "Start Phone Sync Server"
+                    statusTv.text = "Server stopped"
+                } else {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                        android.content.pm.PackageManager.PERMISSION_GRANTED
+                    ) {
+                        requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 402)
+                    }
+                    SyncForegroundService.start(this@MainActivity)
+                    text = "Stop Phone Sync Server"
+                    statusTv.text = "Background listener active on $localIp:$port"
+                }
+            }
+        }
+
+        val peerLabel = TextView(this).apply {
+            text = "Or sync with Laptop (IP:port):"
+            setTextColor(getColor(R.color.text_secondary))
+            textSize = 12f
+            setPadding(0, (14 * dp).toInt(), 0, (6 * dp).toInt())
+        }
+
+        val prefs = getSharedPreferences("ram_notes_sync", Context.MODE_PRIVATE)
+        val peerInput = EditText(this).apply {
+            setBackgroundResource(R.drawable.bg_input)
+            setPadding((12 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
+            setTextColor(getColor(R.color.text_primary))
+            setHintTextColor(getColor(R.color.text_dimmed))
+            hint = "e.g. 192.168.43.100:$port"
+            setText(prefs.getString("last_peer", "192.168.43.100:$port"))
+            isSingleLine = true
+        }
+
+        container.addView(infoTv)
+        container.addView(statusTv)
+        container.addView(serverBtn)
+        container.addView(peerLabel)
+        container.addView(peerInput)
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Hotspot / LAN Sync")
+            .setView(container)
+            .setNegativeButton("Close", null)
+            .setNeutralButton("Scan QR") { _, _ ->
+                @Suppress("DEPRECATION")
+                startActivityForResult(Intent(this, QrScanActivity::class.java), REQ_SCAN_QR)
+            }
+            .setPositiveButton("Sync Now", null)
+            .create()
+
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val peer = peerInput.text?.toString()?.trim().orEmpty()
+                if (peer.isEmpty()) {
+                    peerInput.error = "Enter laptop IP:port"
+                    return@setOnClickListener
+                }
+                prefs.edit().putString("last_peer", peer).apply()
+                statusTv.text = "Syncing with $peer..."
+                Thread {
+                    val res = LanSyncManager.syncWithPeer(peer, repo)
+                    mainHandler.post {
+                        if (isDestroyed) return@post
+                        res.onSuccess { merged ->
+                            currentState = merged
+                            renderBuckets(merged)
+                            statusTv.text = "Synced and merged successfully!"
+                            Toast.makeText(this, "Synced with $peer", Toast.LENGTH_SHORT).show()
+                        }.onFailure { err ->
+                            statusTv.text = err.message ?: "Sync failed"
+                        }
+                    }
+                }.start()
+            }
+        }
+        dialog.show()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_SCAN_QR && resultCode == RESULT_OK) {
+            val scanned = data?.getStringExtra(QrScanActivity.EXTRA_QR_TEXT)?.trim().orEmpty()
+            if (scanned.isNotEmpty()) {
+                getSharedPreferences("ram_notes_sync", Context.MODE_PRIVATE)
+                    .edit()
+                    .putString("last_peer", scanned)
+                    .apply()
+                Toast.makeText(this, "Syncing with $scanned...", Toast.LENGTH_SHORT).show()
+                Thread {
+                    val res = LanSyncManager.syncWithPeer(scanned, repo)
+                    mainHandler.post {
+                        if (isDestroyed) return@post
+                        res.onSuccess { merged ->
+                            currentState = merged
+                            renderBuckets(merged)
+                            Toast.makeText(this, "Synced with $scanned!", Toast.LENGTH_SHORT).show()
+                        }.onFailure { err ->
+                            Toast.makeText(this, err.message ?: "Sync failed", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }.start()
+            }
+        }
+    }
+
     private fun showKeyboard(view: View) {
         view.post {
             val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
@@ -615,5 +773,6 @@ class MainActivity : Activity() {
     companion object {
         const val EXTRA_EDIT_TASK_ID = "extra_edit_task_id"
         const val EXTRA_BUCKET_ID = "extra_bucket_id"
+        private const val REQ_SCAN_QR = 401
     }
 }

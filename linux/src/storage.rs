@@ -1,0 +1,422 @@
+use crate::models::{
+    now_ms, DeletedBucketTombstone, DeletedTaskEntry, HotState, PurgedTaskTombstone,
+    RunwayTimerState, SubTask, TaskBucket, TaskNote, ThemePreference,
+};
+use rusqlite::{params, Connection};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub const DB_FILE: &str = "ram_notes.db";
+pub const LEGACY_JSON_FILE: &str = "hot_state.json";
+pub const LEGACY_MIGRATED_FILE: &str = "hot_state.json.migrated";
+
+pub fn default_data_dir() -> PathBuf {
+    if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+        if !xdg.trim().is_empty() {
+            return PathBuf::from(xdg).join("ram-notes");
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.trim().is_empty() {
+            return PathBuf::from(home).join(".local/share/ram-notes");
+        }
+    }
+    PathBuf::from(".ram-notes")
+}
+
+pub fn db_path(dir: &Path) -> PathBuf {
+    dir.join(DB_FILE)
+}
+
+pub fn open_db(dir: &Path) -> rusqlite::Result<Connection> {
+    let _ = fs::create_dir_all(dir);
+    let conn = Connection::open(db_path(dir))?;
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL;
+         PRAGMA synchronous=NORMAL;
+         PRAGMA busy_timeout=5000;
+         PRAGMA foreign_keys=ON;",
+    )?;
+    init_schema(&conn)?;
+    Ok(conn)
+}
+
+fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS buckets (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            created_at_ms INTEGER NOT NULL DEFAULT 0,
+            updated_at_ms INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS tasks (
+            id TEXT PRIMARY KEY,
+            bucket_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            take_time_minutes INTEGER NOT NULL DEFAULT 25,
+            manual_take_time INTEGER NOT NULL DEFAULT 0,
+            deadline_at_ms INTEGER NOT NULL,
+            created_at_ms INTEGER NOT NULL,
+            updated_at_ms INTEGER NOT NULL,
+            is_sub_notes_visible INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS subtasks (
+            id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            take_time_minutes INTEGER NOT NULL DEFAULT 10,
+            done INTEGER NOT NULL DEFAULT 0,
+            created_at_ms INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS deleted_history (
+            task_id TEXT NOT NULL,
+            bucket_id TEXT NOT NULL,
+            bucket_name TEXT NOT NULL,
+            task_json TEXT NOT NULL,
+            deleted_at_ms INTEGER NOT NULL,
+            PRIMARY KEY (task_id, deleted_at_ms)
+        );
+        CREATE TABLE IF NOT EXISTS deleted_buckets (
+            id TEXT PRIMARY KEY,
+            deleted_at_ms INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS purged_tasks (
+            task_id TEXT PRIMARY KEY,
+            purged_at_ms INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS app_meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );",
+    )?;
+    let _ = conn.execute(
+        "ALTER TABLE buckets ADD COLUMN updated_at_ms INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
+    Ok(())
+}
+
+pub fn query_data_version(conn: &Connection) -> i64 {
+    conn.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+        .unwrap_or(0)
+}
+
+pub fn get_meta(dir: &Path, key: &str) -> Option<String> {
+    let conn = open_db(dir).ok()?;
+    conn.query_row(
+        "SELECT value FROM app_meta WHERE key = ?1",
+        params![key],
+        |row| row.get::<_, String>(0),
+    )
+    .ok()
+}
+
+pub fn set_meta(dir: &Path, key: &str, value: &str) {
+    if let Ok(conn) = open_db(dir) {
+        let _ = conn.execute(
+            "INSERT INTO app_meta(key, value) VALUES(?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        );
+    }
+}
+
+pub fn load_state(dir: &Path) -> HotState {
+    let Ok(mut conn) = open_db(dir) else {
+        return HotState::default();
+    };
+
+    // One-time migration from hot_state.json -> ram_notes.db
+    let legacy_path = dir.join(LEGACY_JSON_FILE);
+    if legacy_path.exists() {
+        let bucket_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM buckets", [], |r| r.get(0))
+            .unwrap_or(0);
+        if bucket_count == 0 {
+            if let Ok(raw) = fs::read_to_string(&legacy_path) {
+                if let Ok(mut parsed) = serde_json::from_str::<HotState>(&raw) {
+                    parsed.ensure_default_bucket();
+                    if write_state_conn(&mut conn, &parsed).is_ok() {
+                        let _ = fs::rename(&legacy_path, dir.join(LEGACY_MIGRATED_FILE));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut state = read_state_conn(&conn).unwrap_or_default();
+    state.ensure_default_bucket();
+    if state.purge_expired_history(now_ms()) {
+        let _ = write_state_conn(&mut conn, &state);
+    }
+    state
+}
+
+pub fn save_state(dir: &Path, state: &HotState) -> std::io::Result<()> {
+    let mut conn = open_db(dir)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+    write_state_conn(&mut conn, state)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))
+}
+
+fn read_state_conn(conn: &Connection) -> rusqlite::Result<HotState> {
+    let mut meta_map = std::collections::HashMap::<String, String>::new();
+    {
+        let mut stmt = conn.prepare("SELECT key, value FROM app_meta")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        for row in rows.flatten() {
+            meta_map.insert(row.0, row.1);
+        }
+    }
+
+    let version: u32 = meta_map
+        .get("version")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(4);
+    let theme = match meta_map.get("theme").map(String::as_str) {
+        Some("ink") => ThemePreference::Ink,
+        _ => ThemePreference::Paper,
+    };
+    let timer: RunwayTimerState = meta_map
+        .get("timer_json")
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_default();
+    let widget_bindings: BTreeMap<String, String> = meta_map
+        .get("widget_bindings_json")
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_default();
+
+    let mut subtasks_by_task = std::collections::HashMap::<String, Vec<SubTask>>::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, task_id, title, take_time_minutes, done, created_at_ms FROM subtasks",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(1)?,
+                SubTask {
+                    id: r.get(0)?,
+                    title: r.get(2)?,
+                    take_time_minutes: r.get::<_, u32>(3)?.max(1),
+                    done: r.get::<_, i64>(4)? != 0,
+                    created_at_ms: r.get(5)?,
+                },
+            ))
+        })?;
+        for row in rows.flatten() {
+            subtasks_by_task.entry(row.0).or_default().push(row.1);
+        }
+    }
+
+    let mut tasks_by_bucket = std::collections::HashMap::<String, Vec<TaskNote>>::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, bucket_id, title, description, take_time_minutes, manual_take_time,
+                    deadline_at_ms, created_at_ms, updated_at_ms, is_sub_notes_visible
+             FROM tasks",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let id: String = r.get(0)?;
+            let bucket_id: String = r.get(1)?;
+            let subs = subtasks_by_task.remove(&id).unwrap_or_default();
+            Ok((
+                bucket_id,
+                TaskNote {
+                    id,
+                    title: r.get(2)?,
+                    description: r.get(3)?,
+                    take_time_minutes: r.get::<_, u32>(4)?.max(1),
+                    manual_take_time: r.get::<_, i64>(5)? != 0,
+                    deadline_at_ms: r.get(6)?,
+                    created_at_ms: r.get(7)?,
+                    updated_at_ms: r.get(8)?,
+                    is_sub_notes_visible: r.get::<_, i64>(9)? != 0,
+                    subtasks: subs,
+                },
+            ))
+        })?;
+        for row in rows.flatten() {
+            tasks_by_bucket.entry(row.0).or_default().push(row.1);
+        }
+    }
+
+    let mut buckets = Vec::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, name, created_at_ms, updated_at_ms FROM buckets ORDER BY rowid ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let id: String = r.get(0)?;
+            let tasks = tasks_by_bucket.remove(&id).unwrap_or_default();
+            Ok(TaskBucket {
+                id,
+                name: r.get(1)?,
+                tasks,
+                created_at_ms: r.get(2)?,
+                updated_at_ms: r.get(3)?,
+            })
+        })?;
+        for row in rows.flatten() {
+            buckets.push(row);
+        }
+    }
+
+    let mut deleted_history = Vec::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT bucket_id, bucket_name, task_json, deleted_at_ms
+             FROM deleted_history ORDER BY deleted_at_ms DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let task_json: String = r.get(2)?;
+            let task: Option<TaskNote> = serde_json::from_str(&task_json).ok();
+            Ok(task.map(|t| DeletedTaskEntry {
+                task: t,
+                bucket_id: r.get(0).unwrap_or_default(),
+                bucket_name: r.get(1).unwrap_or_default(),
+                deleted_at_ms: r.get(3).unwrap_or(0),
+            }))
+        })?;
+        for row in rows.flatten().flatten() {
+            deleted_history.push(row);
+        }
+    }
+
+    let mut deleted_buckets = Vec::new();
+    {
+        let mut stmt = conn.prepare("SELECT id, deleted_at_ms FROM deleted_buckets")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(DeletedBucketTombstone {
+                id: r.get(0)?,
+                deleted_at_ms: r.get(1)?,
+            })
+        })?;
+        for row in rows.flatten() {
+            deleted_buckets.push(row);
+        }
+    }
+
+    let mut purged_tasks = Vec::new();
+    {
+        let mut stmt = conn.prepare("SELECT task_id, purged_at_ms FROM purged_tasks")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(PurgedTaskTombstone {
+                task_id: r.get(0)?,
+                purged_at_ms: r.get(1)?,
+            })
+        })?;
+        for row in rows.flatten() {
+            purged_tasks.push(row);
+        }
+    }
+
+    Ok(HotState {
+        version,
+        theme,
+        buckets,
+        widget_bindings,
+        timer,
+        deleted_history,
+        deleted_buckets,
+        purged_tasks,
+    })
+}
+
+fn write_state_conn(conn: &mut Connection, state: &HotState) -> rusqlite::Result<()> {
+    let tx = conn.transaction()?;
+    tx.execute("DELETE FROM subtasks", [])?;
+    tx.execute("DELETE FROM tasks", [])?;
+    tx.execute("DELETE FROM buckets", [])?;
+    tx.execute("DELETE FROM deleted_history", [])?;
+    tx.execute("DELETE FROM deleted_buckets", [])?;
+    tx.execute("DELETE FROM purged_tasks", [])?;
+
+    for b in &state.buckets {
+        tx.execute(
+            "INSERT INTO buckets(id, name, created_at_ms, updated_at_ms) VALUES(?1, ?2, ?3, ?4)",
+            params![b.id, b.name, b.created_at_ms, b.updated_at_ms],
+        )?;
+        for t in &b.tasks {
+            tx.execute(
+                "INSERT INTO tasks(
+                    id, bucket_id, title, description, take_time_minutes, manual_take_time,
+                    deadline_at_ms, created_at_ms, updated_at_ms, is_sub_notes_visible
+                 ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    t.id,
+                    b.id,
+                    t.title,
+                    t.description,
+                    t.take_time_minutes,
+                    if t.manual_take_time { 1 } else { 0 },
+                    t.deadline_at_ms,
+                    t.created_at_ms,
+                    t.updated_at_ms,
+                    if t.is_sub_notes_visible { 1 } else { 0 }
+                ],
+            )?;
+            for s in &t.subtasks {
+                tx.execute(
+                    "INSERT INTO subtasks(id, task_id, title, take_time_minutes, done, created_at_ms)
+                     VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        s.id,
+                        t.id,
+                        s.title,
+                        s.take_time_minutes,
+                        if s.done { 1 } else { 0 },
+                        s.created_at_ms
+                    ],
+                )?;
+            }
+        }
+    }
+
+    for d in &state.deleted_history {
+        if let Ok(task_json) = serde_json::to_string(&d.task) {
+            tx.execute(
+                "INSERT OR REPLACE INTO deleted_history(
+                    task_id, bucket_id, bucket_name, task_json, deleted_at_ms
+                 ) VALUES(?1, ?2, ?3, ?4, ?5)",
+                params![d.task.id, d.bucket_id, d.bucket_name, task_json, d.deleted_at_ms],
+            )?;
+        }
+    }
+
+    for db in &state.deleted_buckets {
+        tx.execute(
+            "INSERT OR REPLACE INTO deleted_buckets(id, deleted_at_ms) VALUES(?1, ?2)",
+            params![db.id, db.deleted_at_ms],
+        )?;
+    }
+
+    for pt in &state.purged_tasks {
+        tx.execute(
+            "INSERT OR REPLACE INTO purged_tasks(task_id, purged_at_ms) VALUES(?1, ?2)",
+            params![pt.task_id, pt.purged_at_ms],
+        )?;
+    }
+
+    let theme_str = match state.theme {
+        ThemePreference::Paper => "paper",
+        ThemePreference::Ink => "ink",
+    };
+    let timer_json = serde_json::to_string(&state.timer).unwrap_or_default();
+    let bindings_json = serde_json::to_string(&state.widget_bindings).unwrap_or_default();
+    for (k, v) in [
+        ("version", state.version.to_string()),
+        ("theme", theme_str.to_string()),
+        ("timer_json", timer_json),
+        ("widget_bindings_json", bindings_json),
+    ] {
+        tx.execute(
+            "INSERT INTO app_meta(key, value) VALUES(?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![k, v],
+        )?;
+    }
+
+    tx.commit()
+}

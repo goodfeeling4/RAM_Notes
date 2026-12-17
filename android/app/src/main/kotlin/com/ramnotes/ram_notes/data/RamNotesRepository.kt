@@ -9,6 +9,7 @@ class RamNotesRepository(
     private val hotStore: HotStateStore,
     private val onTasksMutated: () -> Unit = {},
     private val onTimerMutated: () -> Unit = {},
+    private val onLocalAutoSync: () -> Unit = {},
     private val nowProvider: () -> Long = { System.currentTimeMillis() }
 ) {
     private val seq = AtomicInteger(0)
@@ -52,7 +53,8 @@ class RamNotesRepository(
                 id = nextId("bucket", nowMs),
                 name = resolvedName,
                 tasks = emptyList(),
-                createdAtMs = nowMs
+                createdAtMs = nowMs,
+                updatedAtMs = nowMs
             )
             createdBucket = bucket
             state.copy(buckets = state.buckets + bucket)
@@ -63,12 +65,12 @@ class RamNotesRepository(
     fun renameBucket(bucketId: String, newName: String): HotState {
         val cleanName = newName.trim()
         if (cleanName.isEmpty()) return loadState()
-        return mutate { state, _ ->
+        return mutate { state, nowMs ->
             var changed = false
             val nextBuckets = state.buckets.map { bucket ->
                 if (bucket.id == bucketId && bucket.name != cleanName) {
                     changed = true
-                    bucket.copy(name = cleanName)
+                    bucket.copy(name = cleanName, updatedAtMs = nowMs)
                 } else {
                     bucket
                 }
@@ -91,10 +93,13 @@ class RamNotesRepository(
             )
         }
         val nextHistory = state.activeDeletedHistory(nowMs) + archivedEntries
+        val nextDelBuckets = state.deletedBuckets.filterNot { it.id == bucketId } +
+            DeletedBucketTombstone(id = bucketId, deletedAtMs = nowMs)
         state.copy(
             buckets = nextBuckets,
             widgetBucketMap = nextBindings,
-            deletedHistory = nextHistory
+            deletedHistory = nextHistory,
+            deletedBuckets = nextDelBuckets
         )
     }
 
@@ -267,18 +272,26 @@ class RamNotesRepository(
         if (nextHistory.size == state.deletedHistory.size) {
             state
         } else {
-            state.copy(deletedHistory = nextHistory)
+            val nextPurged = state.purgedTasks.filterNot { it.taskId == taskId } +
+                PurgedTaskTombstone(taskId = taskId, purgedAtMs = nowMs)
+            state.copy(deletedHistory = nextHistory, purgedTasks = nextPurged)
         }
     }
 
     fun clearDeletedHistory(bucketId: String? = null): HotState = mutate { state, nowMs ->
         val activeHistory = state.activeDeletedHistory(nowMs)
+        val removedIds = activeHistory
+            .filter { bucketId == null || it.bucketId == bucketId }
+            .map { it.task.id }
+            .toSet()
         val nextHistory = if (bucketId == null) {
             emptyList()
         } else {
             activeHistory.filterNot { it.bucketId == bucketId }
         }
-        state.copy(deletedHistory = nextHistory)
+        val nextPurged = state.purgedTasks.filterNot { it.taskId in removedIds } +
+            removedIds.map { PurgedTaskTombstone(taskId = it, purgedAtMs = nowMs) }
+        state.copy(deletedHistory = nextHistory, purgedTasks = nextPurged)
     }
 
     fun toggleDeletedTaskSubNotes(taskId: String): HotState = mutate { state, nowMs ->
@@ -300,6 +313,15 @@ class RamNotesRepository(
         } else {
             state.copy(deletedHistory = activeHistory)
         }
+    }
+
+    fun mergeRemoteState(remote: HotState): HotState {
+        val updated = hotStore.update { state, nowMs ->
+            state.mergeWith(remote, nowMs)
+        }
+        onTasksMutated()
+        onTimerMutated()
+        return updated
     }
 
     fun toggleTaskSubNotes(taskId: String, bucketId: String? = null): HotState = mutate { state, _ ->
@@ -378,12 +400,14 @@ class RamNotesRepository(
     private fun mutate(transform: (HotState, Long) -> HotState): HotState {
         val updated = hotStore.update(transform = transform)
         onTasksMutated()
+        onLocalAutoSync()
         return updated
     }
 
     private fun mutateTimer(transform: (HotState, Long) -> HotState): HotState {
         val updated = hotStore.update(transform = transform)
         onTimerMutated()
+        onLocalAutoSync()
         return updated
     }
 
@@ -394,11 +418,17 @@ class RamNotesRepository(
         fun getInstance(context: Context): RamNotesRepository {
             val appCtx = context.applicationContext
             return instance ?: synchronized(this) {
-                instance ?: RamNotesRepository(
-                    hotStore = HotStateStore(appCtx.filesDir),
-                    onTasksMutated = { RamNotesWidgetProvider.updateTaskListWidgets(appCtx) },
-                    onTimerMutated = { TimerWidgetProvider.updateTimerWidgets(appCtx) }
-                ).also { instance = it }
+                instance ?: run {
+                    lateinit var repoRef: RamNotesRepository
+                    val dbHelper = RamNotesDbHelper(appCtx)
+                    repoRef = RamNotesRepository(
+                        hotStore = HotStateStore(appCtx.filesDir, dbHelper = dbHelper),
+                        onTasksMutated = { RamNotesWidgetProvider.updateTaskListWidgets(appCtx) },
+                        onTimerMutated = { TimerWidgetProvider.updateTimerWidgets(appCtx) },
+                        onLocalAutoSync = { LanSyncManager.triggerAutoPush(appCtx, repoRef) }
+                    )
+                    repoRef
+                }.also { instance = it }
             }
         }
     }

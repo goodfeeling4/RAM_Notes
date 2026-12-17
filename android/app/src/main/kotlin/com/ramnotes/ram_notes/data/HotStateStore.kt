@@ -12,6 +12,7 @@ import java.util.concurrent.CopyOnWriteArraySet
  */
 class HotStateStore(
     private val filesDir: File,
+    private val dbHelper: RamNotesDbHelper? = null,
     private val nowProvider: () -> Long = { System.currentTimeMillis() }
 ) {
     private val listeners = CopyOnWriteArraySet<(HotState) -> Unit>()
@@ -60,6 +61,25 @@ class HotStateStore(
     }
 
     private fun readHotLocked(): HotState {
+        if (dbHelper != null) {
+            val legacy = File(filesDir, HOT_STATE_FILE)
+            if (legacy.exists() && !dbHelper.hasAnyBuckets()) {
+                try {
+                    val raw = legacy.readText(StandardCharsets.UTF_8)
+                    if (raw.isNotBlank()) {
+                        val parsed = HotState.fromJson(JSONObject(raw))
+                        dbHelper.writeState(parsed)
+                        legacy.renameTo(File(filesDir, "${HOT_STATE_FILE}.migrated"))
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            return try {
+                dbHelper.readState()
+            } catch (_: Exception) {
+                HotState.initial()
+            }
+        }
         val file = File(filesDir, HOT_STATE_FILE)
         if (!file.exists()) {
             return HotState.initial()
@@ -73,6 +93,10 @@ class HotStateStore(
     }
 
     private fun writeHotLocked(state: HotState) {
+        if (dbHelper != null) {
+            dbHelper.writeState(state)
+            return
+        }
         val file = File(filesDir, HOT_STATE_FILE)
         writeAtomic(file, state.toJson().toString())
     }

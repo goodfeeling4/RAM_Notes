@@ -1,0 +1,382 @@
+package com.ramnotes.ram_notes.data
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import org.json.JSONObject
+
+/**
+ * WAL-mode SQLite store (`ram_notes.db`) matching the Linux Rust SQLite schema.
+ */
+class RamNotesDbHelper(context: Context) :
+    SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
+
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        db.enableWriteAheadLogging()
+        db.rawQuery("PRAGMA busy_timeout=5000", null).use { }
+        db.setForeignKeyConstraintsEnabled(true)
+    }
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS buckets (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL DEFAULT 0,
+                updated_at_ms INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS tasks (
+                id TEXT PRIMARY KEY,
+                bucket_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                take_time_minutes INTEGER NOT NULL DEFAULT 25,
+                manual_take_time INTEGER NOT NULL DEFAULT 0,
+                deadline_at_ms INTEGER NOT NULL,
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                is_sub_notes_visible INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS subtasks (
+                id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                take_time_minutes INTEGER NOT NULL DEFAULT 10,
+                done INTEGER NOT NULL DEFAULT 0,
+                created_at_ms INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS deleted_history (
+                task_id TEXT NOT NULL,
+                bucket_id TEXT NOT NULL,
+                bucket_name TEXT NOT NULL,
+                task_json TEXT NOT NULL,
+                deleted_at_ms INTEGER NOT NULL,
+                PRIMARY KEY (task_id, deleted_at_ms)
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS deleted_buckets (
+                id TEXT PRIMARY KEY,
+                deleted_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS purged_tasks (
+                task_id TEXT PRIMARY KEY,
+                purged_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS app_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        onCreate(db)
+        try {
+            db.execSQL("ALTER TABLE buckets ADD COLUMN updated_at_ms INTEGER NOT NULL DEFAULT 0")
+        } catch (_: Exception) {
+        }
+    }
+
+    fun hasAnyBuckets(): Boolean {
+        val db = readableDatabase
+        db.rawQuery("SELECT COUNT(*) FROM buckets", null).use { c ->
+            return c.moveToFirst() && c.getLong(0) > 0L
+        }
+    }
+
+    fun getMeta(key: String): String? {
+        val db = readableDatabase
+        db.rawQuery("SELECT value FROM app_meta WHERE key = ?", arrayOf(key)).use { c ->
+            return if (c.moveToFirst()) c.getString(0) else null
+        }
+    }
+
+    fun setMeta(key: String, value: String) {
+        val db = writableDatabase
+        val cv = ContentValues().apply {
+            put("key", key)
+            put("value", value)
+        }
+        db.insertWithOnConflict("app_meta", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun readState(): HotState {
+        val db = readableDatabase
+        val meta = mutableMapOf<String, String>()
+        db.rawQuery("SELECT key, value FROM app_meta", null).use { c ->
+            while (c.moveToNext()) {
+                meta[c.getString(0)] = c.getString(1)
+            }
+        }
+
+        val version = meta["version"]?.toIntOrNull() ?: HotState.CURRENT_VERSION
+        val timer = meta["timer_json"]?.let {
+            try {
+                RunwayTimerState.fromJson(JSONObject(it))
+            } catch (_: Exception) {
+                RunwayTimerState.initial()
+            }
+        } ?: RunwayTimerState.initial()
+
+        val bindings = mutableMapOf<Int, String>()
+        meta["widget_bindings_json"]?.let { raw ->
+            try {
+                val obj = JSONObject(raw)
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val wid = k.toIntOrNull() ?: continue
+                    val bid = obj.optString(k, "")
+                    if (bid.isNotBlank()) bindings[wid] = bid
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        val subtasksByTask = mutableMapOf<String, MutableList<SubTask>>()
+        db.rawQuery(
+            "SELECT id, task_id, title, take_time_minutes, done, created_at_ms FROM subtasks",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val taskId = c.getString(1)
+                val sub = SubTask(
+                    id = c.getString(0),
+                    title = c.getString(2),
+                    takeTimeMinutes = c.getInt(3).coerceAtLeast(1),
+                    done = c.getInt(4) != 0,
+                    createdAtMs = c.getLong(5)
+                )
+                subtasksByTask.getOrPut(taskId) { mutableListOf() }.add(sub)
+            }
+        }
+
+        val tasksByBucket = mutableMapOf<String, MutableList<TaskNote>>()
+        db.rawQuery(
+            """
+            SELECT id, bucket_id, title, description, take_time_minutes,
+                   deadline_at_ms, created_at_ms, updated_at_ms, is_sub_notes_visible
+            FROM tasks
+            """.trimIndent(),
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getString(0)
+                val bucketId = c.getString(1)
+                val task = TaskNote(
+                    id = id,
+                    title = c.getString(2),
+                    description = c.getString(3),
+                    takeTimeMinutes = c.getInt(4).coerceAtLeast(1),
+                    deadlineAtMs = c.getLong(5),
+                    createdAtMs = c.getLong(6),
+                    updatedAtMs = c.getLong(7),
+                    isSubNotesVisible = c.getInt(8) != 0,
+                    subtasks = subtasksByTask.remove(id).orEmpty()
+                )
+                tasksByBucket.getOrPut(bucketId) { mutableListOf() }.add(task)
+            }
+        }
+
+        val buckets = mutableListOf<TaskBucket>()
+        db.rawQuery("SELECT id, name, created_at_ms, updated_at_ms FROM buckets ORDER BY rowid ASC", null).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getString(0)
+                buckets.add(
+                    TaskBucket(
+                        id = id,
+                        name = c.getString(1),
+                        tasks = tasksByBucket.remove(id).orEmpty(),
+                        createdAtMs = c.getLong(2),
+                        updatedAtMs = c.getLong(3)
+                    )
+                )
+            }
+        }
+        if (buckets.isEmpty()) {
+            buckets.add(TaskBucket.default())
+        }
+
+        val history = mutableListOf<DeletedTaskEntry>()
+        db.rawQuery(
+            "SELECT bucket_id, bucket_name, task_json, deleted_at_ms FROM deleted_history ORDER BY deleted_at_ms DESC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val task = try {
+                    TaskNote.fromJson(JSONObject(c.getString(2)))
+                } catch (_: Exception) {
+                    null
+                } ?: continue
+                history.add(
+                    DeletedTaskEntry(
+                        task = task,
+                        bucketId = c.getString(0),
+                        bucketName = c.getString(1),
+                        deletedAtMs = c.getLong(3)
+                    )
+                )
+            }
+        }
+
+        val deletedBuckets = mutableListOf<DeletedBucketTombstone>()
+        db.rawQuery("SELECT id, deleted_at_ms FROM deleted_buckets", null).use { c ->
+            while (c.moveToNext()) {
+                deletedBuckets.add(DeletedBucketTombstone(c.getString(0), c.getLong(1)))
+            }
+        }
+
+        val purgedTasks = mutableListOf<PurgedTaskTombstone>()
+        db.rawQuery("SELECT task_id, purged_at_ms FROM purged_tasks", null).use { c ->
+            while (c.moveToNext()) {
+                purgedTasks.add(PurgedTaskTombstone(c.getString(0), c.getLong(1)))
+            }
+        }
+
+        return HotState(
+            version = version,
+            buckets = buckets,
+            widgetBucketMap = bindings,
+            timer = timer,
+            deletedHistory = history,
+            deletedBuckets = deletedBuckets,
+            purgedTasks = purgedTasks
+        )
+    }
+
+    fun writeState(state: HotState) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("subtasks", null, null)
+            db.delete("tasks", null, null)
+            db.delete("buckets", null, null)
+            db.delete("deleted_history", null, null)
+            db.delete("deleted_buckets", null, null)
+            db.delete("purged_tasks", null, null)
+
+            for (b in state.buckets) {
+                val bCv = ContentValues().apply {
+                    put("id", b.id)
+                    put("name", b.name)
+                    put("created_at_ms", b.createdAtMs)
+                    put("updated_at_ms", b.updatedAtMs)
+                }
+                db.insert("buckets", null, bCv)
+
+                for (t in b.tasks) {
+                    val manual = if (t.subtasks.isEmpty()) {
+                        if (t.takeTimeMinutes != TaskNote.DEFAULT_TAKE_TIME_MINUTES) 1 else 0
+                    } else {
+                        if (t.takeTimeMinutes > t.totalSubTasksMinutes) 1 else 0
+                    }
+                    val tCv = ContentValues().apply {
+                        put("id", t.id)
+                        put("bucket_id", b.id)
+                        put("title", t.title)
+                        put("description", t.description)
+                        put("take_time_minutes", t.takeTimeMinutes)
+                        put("manual_take_time", manual)
+                        put("deadline_at_ms", t.deadlineAtMs)
+                        put("created_at_ms", t.createdAtMs)
+                        put("updated_at_ms", t.updatedAtMs)
+                        put("is_sub_notes_visible", if (t.isSubNotesVisible) 1 else 0)
+                    }
+                    db.insert("tasks", null, tCv)
+
+                    for (s in t.subtasks) {
+                        val sCv = ContentValues().apply {
+                            put("id", s.id)
+                            put("task_id", t.id)
+                            put("title", s.title)
+                            put("take_time_minutes", s.takeTimeMinutes)
+                            put("done", if (s.done) 1 else 0)
+                            put("created_at_ms", s.createdAtMs)
+                        }
+                        db.insert("subtasks", null, sCv)
+                    }
+                }
+            }
+
+            for (d in state.deletedHistory) {
+                val dCv = ContentValues().apply {
+                    put("task_id", d.task.id)
+                    put("bucket_id", d.bucketId)
+                    put("bucket_name", d.bucketName)
+                    put("task_json", d.task.toJson().toString())
+                    put("deleted_at_ms", d.deletedAtMs)
+                }
+                db.insertWithOnConflict("deleted_history", null, dCv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+
+            for (dbEntry in state.deletedBuckets) {
+                val cv = ContentValues().apply {
+                    put("id", dbEntry.id)
+                    put("deleted_at_ms", dbEntry.deletedAtMs)
+                }
+                db.insertWithOnConflict("deleted_buckets", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+
+            for (pt in state.purgedTasks) {
+                val cv = ContentValues().apply {
+                    put("task_id", pt.taskId)
+                    put("purged_at_ms", pt.purgedAtMs)
+                }
+                db.insertWithOnConflict("purged_tasks", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+
+            val bindingsObj = JSONObject()
+            for ((wid, bid) in state.widgetBucketMap) {
+                bindingsObj.put(wid.toString(), bid)
+            }
+            val metaEntries = listOf(
+                "version" to state.version.toString(),
+                "timer_json" to state.timer.toJson().toString(),
+                "widget_bindings_json" to bindingsObj.toString()
+            )
+            for ((k, v) in metaEntries) {
+                val mCv = ContentValues().apply {
+                    put("key", k)
+                    put("value", v)
+                }
+                db.insertWithOnConflict("app_meta", null, mCv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    companion object {
+        const val DB_NAME = "ram_notes.db"
+        const val DB_VERSION = 2
+    }
+}
