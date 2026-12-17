@@ -90,6 +90,7 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             device_id TEXT PRIMARY KEY,
             label TEXT NOT NULL,
             public_key_b64 TEXT NOT NULL,
+            shared_key_b64 TEXT NOT NULL DEFAULT '',
             paired_at_ms INTEGER NOT NULL
         );
         CREATE TABLE IF NOT EXISTS app_meta (
@@ -99,6 +100,10 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     )?;
     let _ = conn.execute(
         "ALTER TABLE buckets ADD COLUMN updated_at_ms INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE trusted_peers ADD COLUMN shared_key_b64 TEXT NOT NULL DEFAULT ''",
         [],
     );
     Ok(())
@@ -140,6 +145,7 @@ pub struct TrustedPeer {
     pub device_id: String,
     pub label: String,
     pub public_key_b64: String,
+    pub shared_key_b64: String,
     pub paired_at_ms: i64,
 }
 
@@ -148,7 +154,7 @@ pub fn list_trusted_peers(dir: &Path) -> Vec<TrustedPeer> {
         return Vec::new();
     };
     let Ok(mut stmt) = conn.prepare(
-        "SELECT device_id, label, public_key_b64, paired_at_ms FROM trusted_peers ORDER BY paired_at_ms DESC",
+        "SELECT device_id, label, public_key_b64, shared_key_b64, paired_at_ms FROM trusted_peers ORDER BY paired_at_ms DESC",
     ) else {
         return Vec::new();
     };
@@ -157,7 +163,8 @@ pub fn list_trusted_peers(dir: &Path) -> Vec<TrustedPeer> {
             device_id: r.get(0)?,
             label: r.get(1)?,
             public_key_b64: r.get(2)?,
-            paired_at_ms: r.get(3)?,
+            shared_key_b64: r.get(3)?,
+            paired_at_ms: r.get(4)?,
         })
     });
     match rows {
@@ -166,26 +173,37 @@ pub fn list_trusted_peers(dir: &Path) -> Vec<TrustedPeer> {
     }
 }
 
-pub fn get_trusted_peer_pubkey(dir: &Path, device_id: &str) -> Option<String> {
+pub fn get_trusted_peer_keys(dir: &Path, device_id: &str) -> Option<(String, String)> {
     let conn = open_db(dir).ok()?;
     conn.query_row(
-        "SELECT public_key_b64 FROM trusted_peers WHERE device_id = ?1",
+        "SELECT public_key_b64, shared_key_b64 FROM trusted_peers WHERE device_id = ?1",
         params![device_id],
-        |r| r.get::<_, String>(0),
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
     )
     .ok()
+}
+
+pub fn get_trusted_peer_pubkey(dir: &Path, device_id: &str) -> Option<String> {
+    get_trusted_peer_keys(dir, device_id).map(|(pk, _)| pk)
 }
 
 pub fn upsert_trusted_peer(dir: &Path, peer: &TrustedPeer) {
     if let Ok(conn) = open_db(dir) {
         let _ = conn.execute(
-            "INSERT INTO trusted_peers(device_id, label, public_key_b64, paired_at_ms)
-             VALUES(?1, ?2, ?3, ?4)
+            "INSERT INTO trusted_peers(device_id, label, public_key_b64, shared_key_b64, paired_at_ms)
+             VALUES(?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(device_id) DO UPDATE SET
                label = excluded.label,
                public_key_b64 = excluded.public_key_b64,
+               shared_key_b64 = excluded.shared_key_b64,
                paired_at_ms = excluded.paired_at_ms",
-            params![peer.device_id, peer.label, peer.public_key_b64, peer.paired_at_ms],
+            params![
+                peer.device_id,
+                peer.label,
+                peer.public_key_b64,
+                peer.shared_key_b64,
+                peer.paired_at_ms
+            ],
         );
     }
 }

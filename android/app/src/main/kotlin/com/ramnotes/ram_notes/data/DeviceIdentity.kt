@@ -118,3 +118,69 @@ object DeviceIdentity {
         return sb.toString()
     }
 }
+
+// --- ECDH + AES-256-GCM Extension Helpers ---
+object SyncCipher {
+    private val random = SecureRandom()
+
+    fun getOrCreateEcdhPublicKeyB64(repo: RamNotesRepository): String {
+        val existing = repo.getMeta("ecdh_pub_b64")
+        val existingPriv = repo.getMeta("ecdh_priv_b64")
+        if (!existing.isNullOrBlank() && !existingPriv.isNullOrBlank()) {
+            return existing
+        }
+        val kpg = KeyPairGenerator.getInstance("EC").apply {
+            initialize(ECGenParameterSpec("secp256r1"))
+        }
+        val kp = kpg.generateKeyPair()
+        val privB64 = Base64.encodeToString(kp.private.encoded, Base64.NO_WRAP)
+        val pubB64 = Base64.encodeToString(kp.public.encoded, Base64.NO_WRAP)
+        repo.setMeta("ecdh_priv_b64", privB64)
+        repo.setMeta("ecdh_pub_b64", pubB64)
+        return pubB64
+    }
+
+    fun deriveAesKeyB64(repo: RamNotesRepository, peerSpkiB64: String): String {
+        getOrCreateEcdhPublicKeyB64(repo)
+        val privB64 = repo.getMeta("ecdh_priv_b64")
+            ?: throw IllegalStateException("Missing ECDH private key")
+        val kf = KeyFactory.getInstance("EC")
+        val privKey = kf.generatePrivate(
+            java.security.spec.PKCS8EncodedKeySpec(Base64.decode(privB64, Base64.DEFAULT))
+        )
+        val peerPub = kf.generatePublic(
+            X509EncodedKeySpec(Base64.decode(peerSpkiB64.trim(), Base64.DEFAULT))
+        )
+        val ka = javax.crypto.KeyAgreement.getInstance("ECDH")
+        ka.init(privKey)
+        ka.doPhase(peerPub, true)
+        val rawSecret = ka.generateSecret()
+        val aesKey = MessageDigest.getInstance("SHA-256").digest(rawSecret)
+        return Base64.encodeToString(aesKey, Base64.NO_WRAP)
+    }
+
+    fun encryptAesGcm(aesKeyB64: String, plaintext: ByteArray): Pair<String, ByteArray> {
+        val keyBytes = Base64.decode(aesKeyB64.trim(), Base64.DEFAULT)
+        val iv = ByteArray(12).also { random.nextBytes(it) }
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(
+            javax.crypto.Cipher.ENCRYPT_MODE,
+            javax.crypto.spec.SecretKeySpec(keyBytes, "AES"),
+            javax.crypto.spec.GCMParameterSpec(128, iv)
+        )
+        val ct = cipher.doFinal(plaintext)
+        return Base64.encodeToString(iv, Base64.NO_WRAP) to ct
+    }
+
+    fun decryptAesGcm(aesKeyB64: String, ivB64: String, ciphertext: ByteArray): ByteArray {
+        val keyBytes = Base64.decode(aesKeyB64.trim(), Base64.DEFAULT)
+        val iv = Base64.decode(ivB64.trim(), Base64.DEFAULT)
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(
+            javax.crypto.Cipher.DECRYPT_MODE,
+            javax.crypto.spec.SecretKeySpec(keyBytes, "AES"),
+            javax.crypto.spec.GCMParameterSpec(128, iv)
+        )
+        return cipher.doFinal(ciphertext)
+    }
+}

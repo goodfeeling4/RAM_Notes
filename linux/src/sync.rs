@@ -1,11 +1,11 @@
 use crate::crypto::{
-    compute_device_id, random_hex_16, verify_signature, DeviceIdentity, NonceCache,
-    MAX_CLOCK_SKEW_MS,
+    compute_device_id, decrypt_aes_gcm, encrypt_aes_gcm, random_hex_16, verify_signature,
+    DeviceIdentity, NonceCache, MAX_CLOCK_SKEW_MS,
 };
 use crate::models::{now_ms, HotState};
 use crate::storage::{
-    delete_meta, get_meta, get_trusted_peer_pubkey, load_state, open_db, query_data_version,
-    save_state, set_meta, upsert_trusted_peer, TrustedPeer,
+    delete_meta, get_meta, get_trusted_peer_keys, list_trusted_peers, load_state, open_db,
+    query_data_version, save_state, set_meta, upsert_trusted_peer, TrustedPeer,
 };
 use base64::engine::general_purpose::STANDARD as B64_STD;
 use base64::Engine;
@@ -27,6 +27,8 @@ struct PairRequest {
     device_id: String,
     label: String,
     public_key: String,
+    #[serde(default)]
+    ecdh_public_key: String,
     token: String,
 }
 
@@ -124,7 +126,7 @@ fn verify_incoming_headers(
     headers: &HashMap<String, String>,
     body: &[u8],
     nonces: &NonceCache,
-) -> Result<String, &'static str> {
+) -> Result<(String, String), &'static str> {
     let dev_id = headers
         .get("x-device-id")
         .map(String::as_str)
@@ -150,13 +152,13 @@ fn verify_incoming_headers(
     if !nonces.check_and_record(nonce, current) {
         return Err("replayed nonce");
     }
-    let Some(pub_b64) = get_trusted_peer_pubkey(data_dir, dev_id) else {
+    let Some((pub_b64, shared_key_b64)) = get_trusted_peer_keys(data_dir, dev_id) else {
         return Err("untrusted device");
     };
     if !verify_signature(&pub_b64, ts_ms, nonce, body, sig) {
         return Err("invalid signature");
     }
-    Ok(dev_id.to_string())
+    Ok((dev_id.to_string(), shared_key_b64))
 }
 
 fn handle_client(
@@ -245,6 +247,19 @@ fn handle_client(
                 return;
             }
 
+            let ecdh_pub = if req.ecdh_public_key.trim().is_empty() {
+                req.public_key.trim()
+            } else {
+                req.ecdh_public_key.trim()
+            };
+            let shared_key_b64 = match identity.derive_aes_key_b64(ecdh_pub) {
+                Ok(k) => k,
+                Err(_) => {
+                    write_http_json(&mut stream, "400 Bad Request", r#"{"error":"ecdh key derivation failed"}"#, None);
+                    return;
+                }
+            };
+
             upsert_trusted_peer(
                 data_dir,
                 &TrustedPeer {
@@ -255,9 +270,11 @@ fn handle_client(
                         req.label.trim().to_string()
                     },
                     public_key_b64: req.public_key.trim().to_string(),
+                    shared_key_b64,
                     paired_at_ms: current,
                 },
             );
+            set_meta(data_dir, "last_sync_peer_id", &req.device_id);
             if let Ok(peer) = stream.peer_addr() {
                 let ip = peer.ip().to_string();
                 if !ip.starts_with("127.") {
@@ -275,18 +292,27 @@ fn handle_client(
             }
         }
         ("GET", "/state") => {
-            if let Err(reason) = verify_incoming_headers(data_dir, &headers, b"", nonces) {
-                write_http_json(
-                    &mut stream,
-                    "401 Unauthorized",
-                    &format!(r#"{{"error":"{reason}"}}"#),
-                    None,
-                );
-                return;
-            }
+            let shared_key = match verify_incoming_headers(data_dir, &headers, b"", nonces) {
+                Ok((_, sk)) => sk,
+                Err(reason) => {
+                    write_http_json(
+                        &mut stream,
+                        "401 Unauthorized",
+                        &format!(r#"{{"error":"{reason}"}}"#),
+                        None,
+                    );
+                    return;
+                }
+            };
             let local = load_state(data_dir);
             if let Ok(json) = serde_json::to_string(&local) {
-                write_http_json(&mut stream, "200 OK", &json, Some(identity));
+                write_http_encrypted(
+                    &mut stream,
+                    "200 OK",
+                    json.as_bytes(),
+                    identity,
+                    if shared_key.is_empty() { None } else { Some(&shared_key) },
+                );
             }
         }
         ("POST", "/sync") => {
@@ -299,16 +325,38 @@ fn handle_client(
                 write_http_json(&mut stream, "400 Bad Request", r#"{"error":"incomplete body"}"#, None);
                 return;
             }
-            if let Err(reason) = verify_incoming_headers(data_dir, &headers, &body, nonces) {
-                write_http_json(
-                    &mut stream,
-                    "401 Unauthorized",
-                    &format!(r#"{{"error":"{reason}"}}"#),
-                    None,
-                );
-                return;
-            }
-            let Ok(remote) = serde_json::from_slice::<HotState>(&body) else {
+            let (peer_id, shared_key) =
+                match verify_incoming_headers(data_dir, &headers, &body, nonces) {
+                    Ok(pair) => pair,
+                    Err(reason) => {
+                        write_http_json(
+                            &mut stream,
+                            "401 Unauthorized",
+                            &format!(r#"{{"error":"{reason}"}}"#),
+                            None,
+                        );
+                        return;
+                    }
+                };
+
+            let plaintext = if !shared_key.is_empty() {
+                let iv = headers.get("x-sync-iv").map(String::as_str).unwrap_or("");
+                if headers.get("x-sync-enc").map(String::as_str) != Some("aes-256-gcm") || iv.is_empty() {
+                    write_http_json(&mut stream, "401 Unauthorized", r#"{"error":"encryption required"}"#, None);
+                    return;
+                }
+                match decrypt_aes_gcm(&shared_key, iv, &body) {
+                    Ok(pt) => pt,
+                    Err(_) => {
+                        write_http_json(&mut stream, "401 Unauthorized", r#"{"error":"decryption failed"}"#, None);
+                        return;
+                    }
+                }
+            } else {
+                body
+            };
+
+            let Ok(remote) = serde_json::from_slice::<HotState>(&plaintext) else {
                 write_http_json(&mut stream, "400 Bad Request", r#"{"error":"invalid json"}"#, None);
                 return;
             };
@@ -321,6 +369,7 @@ fn handle_client(
                 }
                 on_merged();
             }
+            set_meta(data_dir, "last_sync_peer_id", &peer_id);
             if let Ok(peer) = stream.peer_addr() {
                 let ip = peer.ip().to_string();
                 if !ip.starts_with("127.") {
@@ -328,13 +377,51 @@ fn handle_client(
                 }
             }
             if let Ok(json) = serde_json::to_string(&merged) {
-                write_http_json(&mut stream, "200 OK", &json, Some(identity));
+                write_http_encrypted(
+                    &mut stream,
+                    "200 OK",
+                    json.as_bytes(),
+                    identity,
+                    if shared_key.is_empty() { None } else { Some(&shared_key) },
+                );
             }
         }
         _ => {
             write_http_json(&mut stream, "404 Not Found", r#"{"error":"not found"}"#, None);
         }
     }
+}
+
+fn write_http_encrypted(
+    stream: &mut TcpStream,
+    status: &str,
+    plaintext: &[u8],
+    identity: &DeviceIdentity,
+    enc_key: Option<&str>,
+) {
+    let (content_type, enc_headers, wire_body) = match enc_key {
+        Some(k) => match encrypt_aes_gcm(k, plaintext) {
+            Ok((iv_b64, ct)) => (
+                "application/octet-stream",
+                format!("X-Sync-Enc: aes-256-gcm\r\nX-Sync-Iv: {iv_b64}\r\n"),
+                ct,
+            ),
+            Err(_) => return,
+        },
+        None => ("application/json", String::new(), plaintext.to_vec()),
+    };
+
+    let ts = now_ms();
+    let nonce = random_hex_16();
+    let sig = identity.sign_payload(ts, &nonce, &wire_body);
+    let header = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{enc_headers}X-Device-Id: {}\r\nX-Sync-Ts: {ts}\r\nX-Sync-Nonce: {nonce}\r\nX-Sync-Sig: {sig}\r\nConnection: close\r\n\r\n",
+        wire_body.len(),
+        identity.device_id
+    );
+    let _ = stream.write_all(header.as_bytes());
+    let _ = stream.write_all(&wire_body);
+    let _ = stream.flush();
 }
 
 fn write_http_json(
@@ -389,23 +476,43 @@ pub fn sync_with_peer(
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
-    let body = serde_json::to_string(local).map_err(|e| e.to_string())?;
+    let plaintext_body = serde_json::to_vec(local).map_err(|e| e.to_string())?;
+    let target_peer = get_meta(data_dir, "last_sync_peer_id")
+        .and_then(|id| get_trusted_peer_keys(data_dir, &id).map(|(_, sk)| sk))
+        .or_else(|| list_trusted_peers(data_dir).into_iter().next().map(|p| p.shared_key_b64))
+        .filter(|sk| !sk.is_empty());
+
+    let (content_type, enc_headers, wire_body) = match target_peer.as_deref() {
+        Some(sk) => {
+            let (iv_b64, ct) = encrypt_aes_gcm(sk, &plaintext_body)?;
+            (
+                "application/octet-stream",
+                format!("X-Sync-Enc: aes-256-gcm\r\nX-Sync-Iv: {iv_b64}\r\n"),
+                ct,
+            )
+        }
+        None => ("application/json", String::new(), plaintext_body),
+    };
+
     let ts = now_ms();
     let nonce = random_hex_16();
-    let sig = identity.sign_payload(ts, &nonce, body.as_bytes());
-    let req = format!(
-        "POST /sync HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nX-Device-Id: {}\r\nX-Sync-Ts: {ts}\r\nX-Sync-Nonce: {nonce}\r\nX-Sync-Sig: {sig}\r\nConnection: close\r\n\r\n{body}",
-        body.len(),
+    let sig = identity.sign_payload(ts, &nonce, &wire_body);
+    let req_head = format!(
+        "POST /sync HTTP/1.1\r\nHost: {addr}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{enc_headers}X-Device-Id: {}\r\nX-Sync-Ts: {ts}\r\nX-Sync-Nonce: {nonce}\r\nX-Sync-Sig: {sig}\r\nConnection: close\r\n\r\n",
+        wire_body.len(),
         identity.device_id
     );
-    stream.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+    stream.write_all(req_head.as_bytes()).map_err(|e| e.to_string())?;
+    stream.write_all(&wire_body).map_err(|e| e.to_string())?;
     stream.flush().map_err(|e| e.to_string())?;
 
-    let mut raw = String::new();
-    stream.read_to_string(&mut raw).map_err(|e| e.to_string())?;
-    let Some((raw_headers, resp_body)) = raw.split_once("\r\n\r\n") else {
+    let mut raw_bytes = Vec::new();
+    stream.read_to_end(&mut raw_bytes).map_err(|e| e.to_string())?;
+    let Some(sep_pos) = raw_bytes.windows(4).position(|w| w == b"\r\n\r\n") else {
         return Err("Invalid HTTP response from peer".to_string());
     };
+    let raw_headers = String::from_utf8_lossy(&raw_bytes[..sep_pos]).to_string();
+    let resp_body = &raw_bytes[sep_pos + 4..];
 
     let status_line = raw_headers.lines().next().unwrap_or("");
     if !status_line.contains(" 200 ") {
@@ -429,13 +536,23 @@ pub fn sync_with_peer(
     }
     let resp_nonce = resp_headers.get("x-sync-nonce").map(String::as_str).unwrap_or("");
     let resp_sig = resp_headers.get("x-sync-sig").map(String::as_str).unwrap_or("");
-    let pub_b64 = get_trusted_peer_pubkey(data_dir, peer_id)
+    let (pub_b64, shared_key) = get_trusted_peer_keys(data_dir, peer_id)
         .ok_or_else(|| "Peer device is not in trusted_peers (scan QR to pair)".to_string())?;
-    if !verify_signature(&pub_b64, resp_ts, resp_nonce, resp_body.as_bytes(), resp_sig) {
+    if !verify_signature(&pub_b64, resp_ts, resp_nonce, resp_body, resp_sig) {
         return Err("Peer response signature verification failed".to_string());
     }
 
-    let remote: HotState = serde_json::from_str(resp_body)
+    let resp_plaintext = if !shared_key.is_empty() {
+        let iv = resp_headers.get("x-sync-iv").map(String::as_str).unwrap_or("");
+        if resp_headers.get("x-sync-enc").map(String::as_str) != Some("aes-256-gcm") || iv.is_empty() {
+            return Err("Peer response was not encrypted".to_string());
+        }
+        decrypt_aes_gcm(&shared_key, iv, resp_body)?
+    } else {
+        resp_body.to_vec()
+    };
+
+    let remote: HotState = serde_json::from_slice(&resp_plaintext)
         .map_err(|e| format!("Failed to parse peer state: {e}"))?;
     Ok(local.merge_with(&remote, now_ms()))
 }

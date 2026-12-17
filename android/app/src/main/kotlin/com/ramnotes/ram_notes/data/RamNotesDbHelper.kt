@@ -92,6 +92,7 @@ class RamNotesDbHelper(context: Context) :
                 device_id TEXT PRIMARY KEY,
                 label TEXT NOT NULL,
                 public_key_b64 TEXT NOT NULL,
+                shared_key_b64 TEXT NOT NULL DEFAULT '',
                 paired_at_ms INTEGER NOT NULL
             )
             """.trimIndent()
@@ -110,6 +111,10 @@ class RamNotesDbHelper(context: Context) :
         onCreate(db)
         try {
             db.execSQL("ALTER TABLE buckets ADD COLUMN updated_at_ms INTEGER NOT NULL DEFAULT 0")
+        } catch (_: Exception) {
+        }
+        try {
+            db.execSQL("ALTER TABLE trusted_peers ADD COLUMN shared_key_b64 TEXT NOT NULL DEFAULT ''")
         } catch (_: Exception) {
         }
     }
@@ -141,6 +146,7 @@ class RamNotesDbHelper(context: Context) :
         val deviceId: String,
         val label: String,
         val publicKeyB64: String,
+        val sharedKeyB64: String = "",
         val pairedAtMs: Long
     )
 
@@ -148,25 +154,35 @@ class RamNotesDbHelper(context: Context) :
         val db = readableDatabase
         val out = mutableListOf<TrustedPeer>()
         db.rawQuery(
-            "SELECT device_id, label, public_key_b64, paired_at_ms FROM trusted_peers ORDER BY paired_at_ms DESC",
+            "SELECT device_id, label, public_key_b64, shared_key_b64, paired_at_ms FROM trusted_peers ORDER BY paired_at_ms DESC",
             null
         ).use { c ->
             while (c.moveToNext()) {
-                out.add(TrustedPeer(c.getString(0), c.getString(1), c.getString(2), c.getLong(3)))
+                out.add(
+                    TrustedPeer(
+                        deviceId = c.getString(0),
+                        label = c.getString(1),
+                        publicKeyB64 = c.getString(2),
+                        sharedKeyB64 = c.getString(3),
+                        pairedAtMs = c.getLong(4)
+                    )
+                )
             }
         }
         return out
     }
 
-    fun getTrustedPeerPubKey(deviceId: String): String? {
+    fun getTrustedPeerKeys(deviceId: String): Pair<String, String>? {
         val db = readableDatabase
         db.rawQuery(
-            "SELECT public_key_b64 FROM trusted_peers WHERE device_id = ?",
+            "SELECT public_key_b64, shared_key_b64 FROM trusted_peers WHERE device_id = ?",
             arrayOf(deviceId)
         ).use { c ->
-            return if (c.moveToFirst()) c.getString(0) else null
+            return if (c.moveToFirst()) (c.getString(0) to c.getString(1)) else null
         }
     }
+
+    fun getTrustedPeerPubKey(deviceId: String): String? = getTrustedPeerKeys(deviceId)?.first
 
     fun upsertTrustedPeer(peer: TrustedPeer) {
         val db = writableDatabase
@@ -174,6 +190,7 @@ class RamNotesDbHelper(context: Context) :
             put("device_id", peer.deviceId)
             put("label", peer.label)
             put("public_key_b64", peer.publicKeyB64)
+            put("shared_key_b64", peer.sharedKeyB64)
             put("paired_at_ms", peer.pairedAtMs)
         }
         db.insertWithOnConflict("trusted_peers", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
@@ -433,6 +450,6 @@ class RamNotesDbHelper(context: Context) :
 
     companion object {
         const val DB_NAME = "ram_notes.db"
-        const val DB_VERSION = 3
+        const val DB_VERSION = 4
     }
 }

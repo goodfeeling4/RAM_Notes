@@ -316,8 +316,17 @@ class RamNotesRepository(
         }
     }
 
+    fun getMeta(key: String): String? = dbHelper?.getMeta(key)
+
+    fun setMeta(key: String, value: String) {
+        dbHelper?.setMeta(key, value)
+    }
+
     fun listTrustedPeers(): List<RamNotesDbHelper.TrustedPeer> =
         dbHelper?.listTrustedPeers().orEmpty()
+
+    fun getTrustedPeerKeys(deviceId: String): Pair<String, String>? =
+        dbHelper?.getTrustedPeerKeys(deviceId)
 
     fun getTrustedPeerPubKey(deviceId: String): String? =
         dbHelper?.getTrustedPeerPubKey(deviceId)

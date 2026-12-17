@@ -1,8 +1,12 @@
+use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::{Aes256Gcm, Nonce as AesNonce};
 use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B64_URL};
 use base64::Engine;
+use p256::ecdh::diffie_hellman;
 use p256::ecdsa::signature::{Signer, Verifier};
 use p256::ecdsa::{DerSignature, SigningKey, VerifyingKey};
 use p256::pkcs8::{DecodePrivateKey, DecodePublicKey, EncodePrivateKey, EncodePublicKey};
+use p256::PublicKey;
 use rand_core::{OsRng, RngCore};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -65,6 +69,50 @@ impl DeviceIdentity {
         let sig: DerSignature = self.signing_key.sign(msg.as_bytes());
         B64_STD.encode(sig.as_bytes())
     }
+
+    pub fn derive_aes_key_b64(&self, peer_spki_b64: &str) -> Result<String, String> {
+        let peer_bytes = B64_STD
+            .decode(peer_spki_b64.trim())
+            .map_err(|e| format!("Invalid peer ECDH key b64: {e}"))?;
+        let peer_pub = PublicKey::from_public_key_der(&peer_bytes)
+            .map_err(|e| format!("Invalid peer ECDH SPKI: {e}"))?;
+        let secret = diffie_hellman(self.signing_key.as_nonzero_scalar(), peer_pub.as_affine());
+        let aes_key = Sha256::digest(secret.raw_secret_bytes());
+        Ok(B64_STD.encode(aes_key))
+    }
+}
+
+pub fn encrypt_aes_gcm(aes_key_b64: &str, plaintext: &[u8]) -> Result<(String, Vec<u8>), String> {
+    let key_bytes = B64_STD
+        .decode(aes_key_b64.trim())
+        .map_err(|e| format!("Invalid AES key: {e}"))?;
+    let cipher = Aes256Gcm::new_from_slice(&key_bytes)
+        .map_err(|e| format!("AES key init failed: {e}"))?;
+    let mut iv = [0u8; 12];
+    OsRng.fill_bytes(&mut iv);
+    let nonce = AesNonce::from_slice(&iv);
+    let ciphertext = cipher
+        .encrypt(nonce, plaintext)
+        .map_err(|e| format!("AES-GCM encrypt failed: {e}"))?;
+    Ok((B64_STD.encode(iv), ciphertext))
+}
+
+pub fn decrypt_aes_gcm(aes_key_b64: &str, iv_b64: &str, ciphertext: &[u8]) -> Result<Vec<u8>, String> {
+    let key_bytes = B64_STD
+        .decode(aes_key_b64.trim())
+        .map_err(|e| format!("Invalid AES key: {e}"))?;
+    let iv_bytes = B64_STD
+        .decode(iv_b64.trim())
+        .map_err(|e| format!("Invalid IV: {e}"))?;
+    if iv_bytes.len() != 12 {
+        return Err("Invalid AES-GCM IV length".to_string());
+    }
+    let cipher = Aes256Gcm::new_from_slice(&key_bytes)
+        .map_err(|e| format!("AES key init failed: {e}"))?;
+    let nonce = AesNonce::from_slice(&iv_bytes);
+    cipher
+        .decrypt(nonce, ciphertext)
+        .map_err(|_| "AES-GCM decrypt/auth failed".to_string())
 }
 
 pub fn compute_device_id(spki_der: &[u8]) -> String {
@@ -181,6 +229,25 @@ mod tests {
         assert!(cache.check_and_record(&nonce, ts));
         assert!(!cache.check_and_record(&nonce, ts + 1000));
 
+        // ECDH + AES-256-GCM roundtrip
+        let dir2 = std::env::temp_dir().join(format!(
+            "ram_notes_crypto_test2_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let id2 = DeviceIdentity::load_or_create(&dir2).expect("create identity 2");
+        let k1 = id.derive_aes_key_b64(&id2.public_key_b64()).expect("k1");
+        let k2 = id2.derive_aes_key_b64(&id.public_key_b64()).expect("k2");
+        assert_eq!(k1, k2);
+
+        let (iv, ct) = encrypt_aes_gcm(&k1, body).expect("encrypt");
+        assert_ne!(ct, body);
+        let pt = decrypt_aes_gcm(&k2, &iv, &ct).expect("decrypt");
+        assert_eq!(pt, body);
+
         let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir2);
     }
 }
