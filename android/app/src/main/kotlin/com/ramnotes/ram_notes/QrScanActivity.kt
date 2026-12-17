@@ -8,6 +8,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.ImageFormat
+import android.graphics.Matrix
+import android.graphics.SurfaceTexture
 import android.graphics.drawable.GradientDrawable
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
@@ -20,8 +22,8 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.util.Size
 import android.view.Gravity
-import android.view.SurfaceHolder
-import android.view.SurfaceView
+import android.view.Surface
+import android.view.TextureView
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.TextView
@@ -34,8 +36,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 class QrScanActivity : Activity() {
 
-    private lateinit var rootFrame: FrameLayout
-    private lateinit var surfaceView: SurfaceView
+    private lateinit var squareBox: FrameLayout
+    private lateinit var textureView: TextureView
     private var cameraThread: HandlerThread? = null
     private var cameraHandler: Handler? = null
     private var cameraDevice: CameraDevice? = null
@@ -45,46 +47,66 @@ class QrScanActivity : Activity() {
     private val qrReader = QRCodeReader()
     private val found = AtomicBoolean(false)
     private var lastDecodeMs = 0L
-    private var surfaceReady = false
+    private var textureReady = false
+    private var previewSize = Size(1280, 720)
+    private var sensorOrientation = 90
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        rootFrame = FrameLayout(this).apply {
+        val root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
         }
-        surfaceView = SurfaceView(this)
-        val reticleSize = (240 * resources.displayMetrics.density).toInt()
-        val reticle = View(this).apply {
+
+        val dp = resources.displayMetrics.density
+        val screenW = resources.displayMetrics.widthPixels
+        val screenH = resources.displayMetrics.heightPixels
+        val squareSide = (minOf(screenW, screenH) - (48 * dp).toInt()).coerceAtLeast((220 * dp).toInt())
+
+        squareBox = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                setColor(Color.BLACK)
+                cornerRadius = 16 * dp
+            }
+            clipToOutline = true
+            clipChildren = true
+        }
+
+        textureView = TextureView(this)
+        val borderOverlay = View(this).apply {
             background = GradientDrawable().apply {
                 setColor(Color.TRANSPARENT)
-                setStroke((2 * resources.displayMetrics.density).toInt(), 0xCCFFFFFF.toInt())
-                cornerRadius = 16 * resources.displayMetrics.density
+                setStroke((2 * dp).toInt(), 0xCCFFFFFF.toInt())
+                cornerRadius = 16 * dp
             }
         }
+
+        squareBox.addView(
+            textureView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        squareBox.addView(
+            borderOverlay,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+
         val hintTv = TextView(this).apply {
-            text = "Point camera at Laptop Sync QR code"
+            text = "Align Laptop Sync QR inside the square"
             setTextColor(Color.WHITE)
-            setBackgroundColor(0x88000000.toInt())
             textSize = 15f
             gravity = Gravity.CENTER
-            val pad = (14 * resources.displayMetrics.density).toInt()
+            val pad = (18 * dp).toInt()
             setPadding(pad, pad, pad, pad)
         }
 
-        rootFrame.addView(
-            surfaceView,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                Gravity.CENTER
-            )
-        )
-        rootFrame.addView(
-            reticle,
-            FrameLayout.LayoutParams(reticleSize, reticleSize, Gravity.CENTER)
-        )
-        rootFrame.addView(
+        root.addView(squareBox, FrameLayout.LayoutParams(squareSide, squareSide, Gravity.CENTER))
+        root.addView(
             hintTv,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -92,27 +114,32 @@ class QrScanActivity : Activity() {
                 Gravity.BOTTOM
             )
         )
-        setContentView(rootFrame)
+        setContentView(root)
 
-        surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
-            override fun surfaceCreated(holder: SurfaceHolder) {
-                surfaceReady = true
+        textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+                textureReady = true
                 ensurePermissionAndOpenCamera()
             }
 
-            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
-
-            override fun surfaceDestroyed(holder: SurfaceHolder) {
-                surfaceReady = false
-                closeCamera()
+            override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+                applySquareCenterCropTransform(width, height)
             }
-        })
+
+            override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                textureReady = false
+                closeCamera()
+                return true
+            }
+
+            override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+        }
     }
 
     override fun onResume() {
         super.onResume()
         startBackgroundThread()
-        if (surfaceReady) {
+        if (textureReady) {
             ensurePermissionAndOpenCamera()
         }
     }
@@ -158,7 +185,7 @@ class QrScanActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQ_CAMERA) {
             if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-                if (surfaceReady) openCamera()
+                if (textureReady) openCamera()
             } else {
                 Toast.makeText(this, "Camera permission is required to scan QR", Toast.LENGTH_SHORT).show()
                 setResult(RESULT_CANCELED)
@@ -169,7 +196,7 @@ class QrScanActivity : Activity() {
 
     @SuppressLint("MissingPermission")
     private fun openCamera() {
-        if (cameraDevice != null || !surfaceReady) return
+        if (cameraDevice != null || !textureReady) return
         val manager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
         val backId = manager.cameraIdList.firstOrNull { id ->
             manager.getCameraCharacteristics(id)
@@ -177,11 +204,16 @@ class QrScanActivity : Activity() {
         } ?: manager.cameraIdList.firstOrNull() ?: return
 
         val characteristics = manager.getCameraCharacteristics(backId)
-        val sensorOrientation = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+        sensorOrientation = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
         val streamMap = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-        val previewSize = choosePreviewSize(streamMap, sensorOrientation)
+        previewSize = chooseSquareFriendlyPreviewSize(streamMap)
+
         runOnUiThread {
-            applyPreviewAspectRatio(previewSize.width, previewSize.height, sensorOrientation)
+            val w = textureView.width
+            val h = textureView.height
+            if (w > 0 && h > 0) {
+                applySquareCenterCropTransform(w, h)
+            }
         }
 
         val readerW = minOf(previewSize.width, 1280)
@@ -214,7 +246,11 @@ class QrScanActivity : Activity() {
                     }
                 }
 
-                val source = PlanarYUVLuminanceSource(yBytes, w, h, 0, 0, w, h, false)
+                // Crop center square matching the on-screen square capture box
+                val cropSide = minOf(w, h)
+                val left = (w - cropSide) / 2
+                val top = (h - cropSide) / 2
+                val source = PlanarYUVLuminanceSource(yBytes, w, h, left, top, cropSide, cropSide, false)
                 val bitmap = BinaryBitmap(HybridBinarizer(source))
                 val decoded = try {
                     qrReader.decode(bitmap).text
@@ -260,7 +296,9 @@ class QrScanActivity : Activity() {
 
     @Suppress("DEPRECATION")
     private fun createPreviewSession(camera: CameraDevice, reader: ImageReader) {
-        val previewSurface = surfaceView.holder.surface
+        val st = textureView.surfaceTexture ?: return
+        st.setDefaultBufferSize(previewSize.width, previewSize.height)
+        val previewSurface = Surface(st)
         val surfaces = listOf(previewSurface, reader.surface)
         try {
             val reqBuilder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
@@ -287,40 +325,46 @@ class QrScanActivity : Activity() {
         }
     }
 
-    private fun choosePreviewSize(map: StreamConfigurationMap?, sensorOrientation: Int): Size {
-        val sizes = map?.getOutputSizes(SurfaceHolder::class.java)?.toList().orEmpty()
+    private fun chooseSquareFriendlyPreviewSize(map: StreamConfigurationMap?): Size {
+        val sizes = map?.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty()
         if (sizes.isEmpty()) return Size(1280, 720)
-        val viewW = rootFrame.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
-        val viewH = rootFrame.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
-        val targetRatio = viewW.toDouble() / viewH.toDouble()
-        val swapped = sensorOrientation == 90 || sensorOrientation == 270
         return sizes
-            .filter { it.width <= 1920 && it.height <= 1920 }
+            .filter { it.width in 480..1920 && it.height in 480..1920 }
             .minByOrNull { s ->
-                val effW = if (swapped) s.height else s.width
-                val effH = if (swapped) s.width else s.height
-                val ratioDiff = kotlin.math.abs((effW.toDouble() / effH.toDouble()) - targetRatio)
-                ratioDiff - (effW * effH) * 1e-9
+                val ratioDiff = kotlin.math.abs((s.width.toDouble() / s.height.toDouble()) - 1.0)
+                ratioDiff - (s.width * s.height) * 1e-9
             } ?: Size(1280, 720)
     }
 
-    private fun applyPreviewAspectRatio(camW: Int, camH: Int, sensorOrientation: Int) {
-        val viewW = rootFrame.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
-        val viewH = rootFrame.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+    /**
+     * Undo TextureView's default stretch-to-fill by scaling uniformly (center-crop)
+     * so the camera feed inside the square box has 1:1 true aspect ratio.
+     */
+    private fun applySquareCenterCropTransform(viewWidth: Int, viewHeight: Int) {
+        if (viewWidth <= 0 || viewHeight <= 0) return
         val swapped = sensorOrientation == 90 || sensorOrientation == 270
-        val effW = (if (swapped) camH else camW).toDouble()
-        val effH = (if (swapped) camW else camH).toDouble()
-        if (effW <= 0.0 || effH <= 0.0) return
+        val bufW = (if (swapped) previewSize.height else previewSize.width).toFloat()
+        val bufH = (if (swapped) previewSize.width else previewSize.height).toFloat()
+        if (bufW <= 0f || bufH <= 0f) return
 
-        // Center-crop: scale up so preview fills screen without any stretching
-        val scale = maxOf(viewW / effW, viewH / effH)
-        val lp = FrameLayout.LayoutParams(
-            (effW * scale).toInt(),
-            (effH * scale).toInt(),
-            Gravity.CENTER
-        )
-        surfaceView.layoutParams = lp
-        surfaceView.holder.setFixedSize(camW, camH)
+        val viewW = viewWidth.toFloat()
+        val viewH = viewHeight.toFloat()
+
+        // TextureView stretches bufW x bufH into viewW x viewH.
+        // Scale X and Y to restore true aspect ratio with center-crop.
+        val scaleX: Float
+        val scaleY: Float
+        if (bufW / bufH > viewW / viewH) {
+            scaleX = (bufW / bufH) / (viewW / viewH)
+            scaleY = 1f
+        } else {
+            scaleX = 1f
+            scaleY = (viewW / viewH) / (bufW / bufH)
+        }
+
+        val matrix = Matrix()
+        matrix.setScale(scaleX, scaleY, viewW / 2f, viewH / 2f)
+        textureView.setTransform(matrix)
     }
 
     private fun closeCamera() {
