@@ -396,4 +396,271 @@ class RamNotesRepositoryTest {
         val cleared = repo.permanentlyDeleteHistoryTask(task2Id)
         assertTrue(cleared.deletedHistory.isEmpty())
     }
+
+    @Test
+    fun mergeWith_preservesOtherDevicesDefaultBucketTasks_whenOneSideDeletedDefaultBucket() {
+        val deadline = nowMs + 86_400_000L
+
+        // Device A creates a custom bucket "Work" and deletes its empty default "Task Bucket"
+        val devA = HotState(
+            buckets = listOf(
+                TaskBucket(
+                    id = "bucket_work",
+                    name = "Work",
+                    tasks = listOf(
+                        TaskNote(
+                            id = "task_work_1",
+                            title = "Work task",
+                            takeTimeMinutes = 25,
+                            deadlineAtMs = deadline,
+                            createdAtMs = nowMs - 10_000L,
+                            updatedAtMs = nowMs - 10_000L
+                        )
+                    ),
+                    createdAtMs = nowMs - 10_000L,
+                    updatedAtMs = nowMs - 10_000L
+                )
+            ),
+            deletedBuckets = listOf(
+                DeletedBucketTombstone(
+                    id = TaskBucket.DEFAULT_BUCKET_ID,
+                    deletedAtMs = nowMs - 5_000L
+                )
+            )
+        )
+
+        // Device B still has its default "Task Bucket" (createdAtMs=0, updatedAtMs=0) with an active task
+        val devB = HotState(
+            buckets = listOf(
+                TaskBucket.default(
+                    tasks = listOf(
+                        TaskNote(
+                            id = "task_phone_1",
+                            title = "Phone task",
+                            takeTimeMinutes = 15,
+                            deadlineAtMs = deadline,
+                            createdAtMs = nowMs - 8_000L,
+                            updatedAtMs = nowMs - 8_000L
+                        )
+                    )
+                )
+            )
+        )
+
+        val mergedA = devA.mergeWith(devB, nowMs)
+        val mergedB = devB.mergeWith(devA, nowMs)
+
+        for (merged in listOf(mergedA, mergedB)) {
+            assertEquals(2, merged.buckets.size)
+            val defaultBucket = merged.bucketById(TaskBucket.DEFAULT_BUCKET_ID)!!
+            assertEquals(listOf("task_phone_1"), defaultBucket.tasks.map { it.id })
+            assertTrue(defaultBucket.updatedAtMs > nowMs - 5_000L)
+
+            val workBucket = merged.bucketById("bucket_work")!!
+            assertEquals(listOf("task_work_1"), workBucket.tasks.map { it.id })
+            assertTrue(merged.deletedBuckets.isEmpty())
+        }
+    }
+
+    @Test
+    fun mergeWith_deletesCustomBucket_whenAllTasksAreDeletedAndNoNewTasksRemain() {
+        val deadline = nowMs + 86_400_000L
+        val sharedTask = TaskNote(
+            id = "task_shared_1",
+            title = "Shared",
+            takeTimeMinutes = 20,
+            deadlineAtMs = deadline,
+            createdAtMs = nowMs - 20_000L,
+            updatedAtMs = nowMs - 20_000L
+        )
+        val customBucket = TaskBucket(
+            id = "bucket_custom",
+            name = "Custom",
+            tasks = listOf(sharedTask),
+            createdAtMs = nowMs - 20_000L,
+            updatedAtMs = nowMs - 20_000L
+        )
+        val devB = HotState(buckets = listOf(TaskBucket.default(), customBucket))
+        val devA = HotState(
+            buckets = listOf(TaskBucket.default()),
+            deletedHistory = listOf(
+                DeletedTaskEntry(
+                    task = sharedTask,
+                    bucketId = "bucket_custom",
+                    bucketName = "Custom",
+                    deletedAtMs = nowMs - 5_000L
+                )
+            ),
+            deletedBuckets = listOf(
+                DeletedBucketTombstone(id = "bucket_custom", deletedAtMs = nowMs - 5_000L)
+            )
+        )
+
+        val mergedA = devA.mergeWith(devB, nowMs)
+        val mergedB = devB.mergeWith(devA, nowMs)
+
+        for (merged in listOf(mergedA, mergedB)) {
+            assertEquals(1, merged.buckets.size)
+            assertEquals(TaskBucket.DEFAULT_BUCKET_ID, merged.buckets.first().id)
+            assertEquals(listOf("task_shared_1"), merged.deletedHistory.map { it.task.id })
+            assertEquals(listOf("bucket_custom"), merged.deletedBuckets.map { it.id })
+        }
+    }
+
+    @Test
+    fun mergeWith_fineGrainedCrdtMergesFieldsSubtasksMovesAndBucketNamesCommutatively() {
+        val baseTs = nowMs - 100_000L
+        val deadline = nowMs + 86_400_000L
+
+        val sub1 = SubTask(
+            id = "sub_1",
+            title = "Sub 1",
+            takeTimeMinutes = 10,
+            done = false,
+            createdAtMs = baseTs,
+            updatedAtMs = baseTs,
+            titleUpdatedAtMs = baseTs,
+            takeTimeUpdatedAtMs = baseTs,
+            doneUpdatedAtMs = baseTs
+        )
+        val sub2 = SubTask(
+            id = "sub_2",
+            title = "Sub 2",
+            takeTimeMinutes = 15,
+            done = false,
+            createdAtMs = baseTs + 1L,
+            updatedAtMs = baseTs,
+            titleUpdatedAtMs = baseTs,
+            takeTimeUpdatedAtMs = baseTs,
+            doneUpdatedAtMs = baseTs
+        )
+        val baseTask = TaskNote(
+            id = "task_1",
+            title = "Original Title",
+            description = "Original Desc",
+            takeTimeMinutes = 25,
+            manualTakeTime = false,
+            deadlineAtMs = deadline,
+            createdAtMs = baseTs,
+            updatedAtMs = baseTs,
+            titleUpdatedAtMs = baseTs,
+            descriptionUpdatedAtMs = baseTs,
+            takeTimeUpdatedAtMs = baseTs,
+            deadlineUpdatedAtMs = baseTs,
+            bucketUpdatedAtMs = baseTs,
+            subtasks = listOf(sub1, sub2)
+        )
+
+        // Device A offline: edits description, checks sub_1, deletes sub_2, renames b1, starts timer
+        val devA = HotState(
+            buckets = listOf(
+                TaskBucket(
+                    id = "b1",
+                    name = "Inbox Renamed",
+                    tasks = listOf(
+                        baseTask.copy(
+                            description = "Desc from A",
+                            descriptionUpdatedAtMs = baseTs + 20_000L,
+                            updatedAtMs = baseTs + 22_000L,
+                            subtasks = listOf(
+                                sub1.copy(
+                                    done = true,
+                                    doneUpdatedAtMs = baseTs + 21_000L,
+                                    updatedAtMs = baseTs + 21_000L
+                                )
+                            ),
+                            deletedSubtasks = listOf(
+                                DeletedSubTaskTombstone("sub_2", baseTs + 22_000L)
+                            )
+                        )
+                    ),
+                    createdAtMs = baseTs,
+                    updatedAtMs = baseTs + 22_000L,
+                    nameUpdatedAtMs = baseTs + 20_000L
+                ),
+                TaskBucket(
+                    id = "b2",
+                    name = "Deep Work",
+                    tasks = emptyList(),
+                    createdAtMs = baseTs + 5L,
+                    updatedAtMs = baseTs,
+                    nameUpdatedAtMs = baseTs
+                )
+            ),
+            timer = RunwayTimerState.initial(25).start(baseTs + 23_000L)
+        )
+
+        // Device B offline: edits title + deadline, adds sub_3, moves task_1 to b2, adds task_2 to b1
+        val sub3 = SubTask(
+            id = "sub_3",
+            title = "Sub 3 from B",
+            takeTimeMinutes = 10,
+            done = false,
+            createdAtMs = baseTs + 20_500L,
+            updatedAtMs = baseTs + 20_500L,
+            titleUpdatedAtMs = baseTs + 20_500L,
+            takeTimeUpdatedAtMs = baseTs + 20_500L,
+            doneUpdatedAtMs = baseTs + 20_500L
+        )
+        val devB = HotState(
+            buckets = listOf(
+                TaskBucket(
+                    id = "b1",
+                    name = "Inbox",
+                    tasks = listOf(
+                        TaskNote(
+                            id = "task_2",
+                            title = "Extra in B1",
+                            takeTimeMinutes = 15,
+                            deadlineAtMs = deadline,
+                            createdAtMs = baseTs + 25_000L,
+                            updatedAtMs = baseTs + 25_000L
+                        )
+                    ),
+                    createdAtMs = baseTs,
+                    updatedAtMs = baseTs + 25_000L,
+                    nameUpdatedAtMs = baseTs
+                ),
+                TaskBucket(
+                    id = "b2",
+                    name = "Deep Work",
+                    tasks = listOf(
+                        baseTask.copy(
+                            title = "Title from B",
+                            titleUpdatedAtMs = baseTs + 19_000L,
+                            deadlineAtMs = deadline + 3_600_000L,
+                            deadlineUpdatedAtMs = baseTs + 24_000L,
+                            bucketUpdatedAtMs = baseTs + 25_000L,
+                            updatedAtMs = baseTs + 25_000L,
+                            subtasks = listOf(sub1, sub2, sub3)
+                        )
+                    ),
+                    createdAtMs = baseTs + 5L,
+                    updatedAtMs = baseTs + 25_000L,
+                    nameUpdatedAtMs = baseTs
+                )
+            ),
+            timer = RunwayTimerState.initial(45).reset(45, nowMs = baseTs + 18_000L)
+        )
+
+        val ab = devA.mergeWith(devB, nowMs)
+        val ba = devB.mergeWith(devA, nowMs)
+        assertEquals(ab, ba)
+
+        val mergedB1 = ab.bucketById("b1")!!
+        assertEquals("Inbox Renamed", mergedB1.name)
+        assertEquals(listOf("task_2"), mergedB1.tasks.map { it.id })
+
+        val mergedB2 = ab.bucketById("b2")!!
+        assertEquals(listOf("task_1"), mergedB2.tasks.map { it.id })
+        val mergedTask1 = mergedB2.tasks.first()
+        assertEquals("Title from B", mergedTask1.title)
+        assertEquals("Desc from A", mergedTask1.description)
+        assertEquals(deadline + 3_600_000L, mergedTask1.deadlineAtMs)
+        assertEquals(listOf("sub_1", "sub_3"), mergedTask1.subtasks.map { it.id })
+        assertTrue(mergedTask1.subtasks.first { it.id == "sub_1" }.done)
+        assertEquals(listOf("sub_2"), mergedTask1.deletedSubtasks.map { it.id })
+        assertEquals(baseTs + 23_000L, ab.timer.updatedAtMs)
+        assertTrue(ab.timer.isRunning)
+    }
 }

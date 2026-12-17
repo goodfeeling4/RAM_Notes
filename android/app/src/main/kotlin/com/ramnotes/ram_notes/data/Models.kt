@@ -17,12 +17,23 @@ fun formatMinutesLabel(minutes: Int): String {
     }
 }
 
+private fun pickFieldTs(explicit: Long, fallbackA: Long, fallbackB: Long): Long =
+    if (explicit > 0L) explicit else maxOf(fallbackA, fallbackB)
+
+private fun minNonZero(a: Long, b: Long): Long = when {
+    a > 0L && b > 0L -> minOf(a, b)
+    a > 0L -> a
+    b > 0L -> b
+    else -> 0L
+}
+
 data class RunwayTimerState(
     val durationMinutes: Int,
     val remainingSeconds: Int,
     val isRunning: Boolean,
     val endsAtMs: Long? = null,
-    val hasStarted: Boolean = false
+    val hasStarted: Boolean = false,
+    val updatedAtMs: Long = 0L
 ) {
     val totalSeconds: Int get() = durationMinutes * 60
 
@@ -72,7 +83,8 @@ data class RunwayTimerState(
             remainingSeconds = currentRemaining,
             isRunning = true,
             endsAtMs = nowMs + currentRemaining * 1000L,
-            hasStarted = true
+            hasStarted = true,
+            updatedAtMs = nowMs
         )
     }
 
@@ -83,19 +95,41 @@ data class RunwayTimerState(
             remainingSeconds = currentRemaining,
             isRunning = false,
             endsAtMs = null,
-            hasStarted = hasStarted
+            hasStarted = hasStarted,
+            updatedAtMs = nowMs
         )
     }
 
-    fun reset(newDurationMinutes: Int? = null): RunwayTimerState {
+    fun reset(newDurationMinutes: Int? = null, nowMs: Long = 0L): RunwayTimerState {
         val minutes = (newDurationMinutes ?: durationMinutes).coerceAtLeast(1)
         return RunwayTimerState(
             durationMinutes = minutes,
             remainingSeconds = minutes * 60,
             isRunning = false,
             endsAtMs = null,
-            hasStarted = false
+            hasStarted = false,
+            updatedAtMs = nowMs
         )
+    }
+
+    fun mergeWith(other: RunwayTimerState): RunwayTimerState {
+        val pickSelf = when {
+            updatedAtMs > other.updatedAtMs -> true
+            updatedAtMs < other.updatedAtMs -> false
+            else -> {
+                val cmp = compareValuesBy(
+                    this,
+                    other,
+                    { it.isRunning },
+                    { it.hasStarted },
+                    { it.endsAtMs ?: 0L },
+                    { it.durationMinutes },
+                    { it.remainingSeconds }
+                )
+                cmp >= 0
+            }
+        }
+        return if (pickSelf) this else other
     }
 
     fun toJson(): JSONObject = JSONObject()
@@ -104,6 +138,7 @@ data class RunwayTimerState(
         .put("isRunning", isRunning)
         .put("endsAtMs", endsAtMs ?: JSONObject.NULL)
         .put("hasStarted", hasStarted)
+        .put("updatedAtMs", updatedAtMs)
 
     companion object {
         val PRESETS_MINUTES = listOf(15, 25, 45, 60)
@@ -114,7 +149,8 @@ data class RunwayTimerState(
             remainingSeconds = durationMinutes * 60,
             isRunning = false,
             endsAtMs = null,
-            hasStarted = false
+            hasStarted = false,
+            updatedAtMs = 0L
         )
 
         fun fromJson(json: JSONObject): RunwayTimerState {
@@ -125,7 +161,8 @@ data class RunwayTimerState(
                 remainingSeconds = json.optInt("remainingSeconds", duration * 60),
                 isRunning = json.optBoolean("isRunning", false),
                 endsAtMs = endsAtVal,
-                hasStarted = json.optBoolean("hasStarted", false)
+                hasStarted = json.optBoolean("hasStarted", false),
+                updatedAtMs = json.optLong("updatedAtMs", 0L)
             )
         }
     }
@@ -141,9 +178,67 @@ data class SubTask(
     val title: String,
     val takeTimeMinutes: Int = DEFAULT_TAKE_TIME_MINUTES,
     val done: Boolean = false,
-    val createdAtMs: Long = 0L
+    val createdAtMs: Long = 0L,
+    val updatedAtMs: Long = 0L,
+    val titleUpdatedAtMs: Long = 0L,
+    val takeTimeUpdatedAtMs: Long = 0L,
+    val doneUpdatedAtMs: Long = 0L
 ) {
     fun formattedTakeTime(): String = formatMinutesLabel(takeTimeMinutes)
+
+    fun effectiveTitleTs(): Long = pickFieldTs(titleUpdatedAtMs, updatedAtMs, createdAtMs)
+
+    fun effectiveTakeTimeTs(): Long = pickFieldTs(takeTimeUpdatedAtMs, updatedAtMs, createdAtMs)
+
+    fun effectiveDoneTs(): Long = pickFieldTs(doneUpdatedAtMs, updatedAtMs, createdAtMs)
+
+    fun effectiveUpdatedAtMs(): Long = maxOf(
+        updatedAtMs,
+        createdAtMs,
+        titleUpdatedAtMs,
+        takeTimeUpdatedAtMs,
+        doneUpdatedAtMs
+    )
+
+    fun mergeWith(other: SubTask): SubTask {
+        val aTitleTs = effectiveTitleTs()
+        val bTitleTs = other.effectiveTitleTs()
+        val (mergedTitle, mergedTitleTs) = if (aTitleTs > bTitleTs || (aTitleTs == bTitleTs && title >= other.title)) {
+            title to aTitleTs
+        } else {
+            other.title to bTitleTs
+        }
+
+        val aTimeTs = effectiveTakeTimeTs()
+        val bTimeTs = other.effectiveTakeTimeTs()
+        val (mergedTime, mergedTimeTs) = if (aTimeTs > bTimeTs || (aTimeTs == bTimeTs && takeTimeMinutes >= other.takeTimeMinutes)) {
+            takeTimeMinutes.coerceAtLeast(1) to aTimeTs
+        } else {
+            other.takeTimeMinutes.coerceAtLeast(1) to bTimeTs
+        }
+
+        val aDoneTs = effectiveDoneTs()
+        val bDoneTs = other.effectiveDoneTs()
+        val (mergedDone, mergedDoneTs) = if (aDoneTs > bDoneTs || (aDoneTs == bDoneTs && (done || !other.done))) {
+            done to aDoneTs
+        } else {
+            other.done to bDoneTs
+        }
+
+        val mergedCreated = minNonZero(createdAtMs, other.createdAtMs)
+        val mergedUpdated = maxOf(updatedAtMs, other.updatedAtMs, mergedTitleTs, mergedTimeTs, mergedDoneTs)
+        return SubTask(
+            id = id,
+            title = mergedTitle,
+            takeTimeMinutes = mergedTime,
+            done = mergedDone,
+            createdAtMs = mergedCreated,
+            updatedAtMs = mergedUpdated,
+            titleUpdatedAtMs = mergedTitleTs,
+            takeTimeUpdatedAtMs = mergedTimeTs,
+            doneUpdatedAtMs = mergedDoneTs
+        )
+    }
 
     fun toJson(): JSONObject = JSONObject()
         .put("id", id)
@@ -151,6 +246,10 @@ data class SubTask(
         .put("takeTimeMinutes", takeTimeMinutes)
         .put("done", done)
         .put("createdAtMs", createdAtMs)
+        .put("updatedAtMs", updatedAtMs)
+        .put("titleUpdatedAtMs", titleUpdatedAtMs)
+        .put("takeTimeUpdatedAtMs", takeTimeUpdatedAtMs)
+        .put("doneUpdatedAtMs", doneUpdatedAtMs)
 
     companion object {
         const val DEFAULT_TAKE_TIME_MINUTES = 10
@@ -160,8 +259,30 @@ data class SubTask(
             title = json.optString("title", ""),
             takeTimeMinutes = json.optInt("takeTimeMinutes", DEFAULT_TAKE_TIME_MINUTES).coerceAtLeast(1),
             done = json.optBoolean("done", false),
-            createdAtMs = json.optLong("createdAtMs", 0L)
+            createdAtMs = json.optLong("createdAtMs", 0L),
+            updatedAtMs = json.optLong("updatedAtMs", 0L),
+            titleUpdatedAtMs = json.optLong("titleUpdatedAtMs", 0L),
+            takeTimeUpdatedAtMs = json.optLong("takeTimeUpdatedAtMs", 0L),
+            doneUpdatedAtMs = json.optLong("doneUpdatedAtMs", 0L)
         )
+    }
+}
+
+data class DeletedSubTaskTombstone(
+    val id: String,
+    val deletedAtMs: Long
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("id", id)
+        .put("deletedAtMs", deletedAtMs)
+
+    companion object {
+        fun fromJson(json: JSONObject): DeletedSubTaskTombstone? {
+            val id = json.optString("id", "")
+            val deletedAtMs = json.optLong("deletedAtMs", 0L)
+            if (id.isBlank() || deletedAtMs <= 0L) return null
+            return DeletedSubTaskTombstone(id = id, deletedAtMs = deletedAtMs)
+        }
     }
 }
 
@@ -170,11 +291,18 @@ data class TaskNote(
     val title: String,
     val description: String = "",
     val takeTimeMinutes: Int = DEFAULT_TAKE_TIME_MINUTES,
+    val manualTakeTime: Boolean = false,
     val deadlineAtMs: Long,
     val createdAtMs: Long,
     val updatedAtMs: Long,
+    val titleUpdatedAtMs: Long = 0L,
+    val descriptionUpdatedAtMs: Long = 0L,
+    val takeTimeUpdatedAtMs: Long = 0L,
+    val deadlineUpdatedAtMs: Long = 0L,
+    val bucketUpdatedAtMs: Long = 0L,
     val isSubNotesVisible: Boolean = false,
-    val subtasks: List<SubTask> = emptyList()
+    val subtasks: List<SubTask> = emptyList(),
+    val deletedSubtasks: List<DeletedSubTaskTombstone> = emptyList()
 ) {
     val hasSubNotes: Boolean
         get() = description.trim().isNotEmpty() || subtasks.isNotEmpty()
@@ -242,19 +370,174 @@ data class TaskNote(
         return deadlineColorLevel(nowMs) >= 5
     }
 
+    fun effectiveTitleTs(): Long = pickFieldTs(titleUpdatedAtMs, updatedAtMs, createdAtMs)
+
+    fun effectiveDescriptionTs(): Long = pickFieldTs(descriptionUpdatedAtMs, updatedAtMs, createdAtMs)
+
+    fun effectiveTakeTimeTs(): Long = pickFieldTs(takeTimeUpdatedAtMs, updatedAtMs, createdAtMs)
+
+    fun effectiveDeadlineTs(): Long = pickFieldTs(deadlineUpdatedAtMs, updatedAtMs, createdAtMs)
+
+    fun effectiveBucketTs(): Long = pickFieldTs(bucketUpdatedAtMs, updatedAtMs, createdAtMs)
+
+    fun effectiveUpdatedAtMs(): Long {
+        var maxTs = maxOf(
+            updatedAtMs,
+            createdAtMs,
+            titleUpdatedAtMs,
+            descriptionUpdatedAtMs,
+            takeTimeUpdatedAtMs,
+            deadlineUpdatedAtMs,
+            bucketUpdatedAtMs
+        )
+        for (sub in subtasks) {
+            maxTs = maxOf(maxTs, sub.effectiveUpdatedAtMs())
+        }
+        for (ds in deletedSubtasks) {
+            maxTs = maxOf(maxTs, ds.deletedAtMs)
+        }
+        return maxTs
+    }
+
+    fun enforceTimeConstraints(): TaskNote {
+        val sum = totalSubTasksMinutes
+        return if (!manualTakeTime && sum > takeTimeMinutes) {
+            copy(takeTimeMinutes = sum.coerceAtLeast(1))
+        } else {
+            this
+        }
+    }
+
+    fun mergeFieldsWith(other: TaskNote, nowMs: Long): TaskNote {
+        val aTitleTs = effectiveTitleTs()
+        val bTitleTs = other.effectiveTitleTs()
+        val (mergedTitle, mergedTitleTs) = if (aTitleTs > bTitleTs || (aTitleTs == bTitleTs && title >= other.title)) {
+            title to aTitleTs
+        } else {
+            other.title to bTitleTs
+        }
+
+        val aDescTs = effectiveDescriptionTs()
+        val bDescTs = other.effectiveDescriptionTs()
+        val (mergedDesc, mergedDescTs) = if (aDescTs > bDescTs || (aDescTs == bDescTs && description >= other.description)) {
+            description to aDescTs
+        } else {
+            other.description to bDescTs
+        }
+
+        val aTimeTs = effectiveTakeTimeTs()
+        val bTimeTs = other.effectiveTakeTimeTs()
+        val timeTieWin = takeTimeMinutes > other.takeTimeMinutes ||
+            (takeTimeMinutes == other.takeTimeMinutes && (manualTakeTime || !other.manualTakeTime))
+        val (mergedTime, mergedManual, mergedTimeTs) = if (aTimeTs > bTimeTs || (aTimeTs == bTimeTs && timeTieWin)) {
+            Triple(takeTimeMinutes.coerceAtLeast(1), manualTakeTime, aTimeTs)
+        } else {
+            Triple(other.takeTimeMinutes.coerceAtLeast(1), other.manualTakeTime, bTimeTs)
+        }
+
+        val aDlTs = effectiveDeadlineTs()
+        val bDlTs = other.effectiveDeadlineTs()
+        val (mergedDeadline, mergedDlTs) = if (aDlTs > bDlTs || (aDlTs == bDlTs && deadlineAtMs >= other.deadlineAtMs)) {
+            deadlineAtMs to aDlTs
+        } else {
+            other.deadlineAtMs to bDlTs
+        }
+
+        val mergedBucketTs = maxOf(effectiveBucketTs(), other.effectiveBucketTs())
+
+        val delSubsMap = mutableMapOf<String, Long>()
+        for (src in listOf(this, other)) {
+            for (ds in src.deletedSubtasks) {
+                if (nowMs - ds.deletedAtMs >= DeletedTaskEntry.RETENTION_MS) continue
+                val prev = delSubsMap[ds.id]
+                if (prev == null || ds.deletedAtMs > prev) {
+                    delSubsMap[ds.id] = ds.deletedAtMs
+                }
+            }
+        }
+
+        val mergedSubsMap = mutableMapOf<String, SubTask>()
+        for (src in listOf(this, other)) {
+            for (sub in src.subtasks) {
+                val prev = mergedSubsMap[sub.id]
+                mergedSubsMap[sub.id] = prev?.mergeWith(sub) ?: sub
+            }
+        }
+
+        val mergedSubtasks = mutableListOf<SubTask>()
+        for ((subId, sub) in mergedSubsMap) {
+            val delAt = delSubsMap[subId]
+            if (delAt != null && delAt > sub.effectiveUpdatedAtMs()) {
+                continue
+            }
+            delSubsMap.remove(subId)
+            mergedSubtasks.add(sub)
+        }
+        mergedSubtasks.sortWith(compareBy<SubTask>({ it.createdAtMs }, { it.id }))
+
+        val mergedDelSubtasks = delSubsMap.entries
+            .map { DeletedSubTaskTombstone(it.key, it.value) }
+            .sortedBy { it.id }
+
+        val mergedCreated = minNonZero(createdAtMs, other.createdAtMs)
+        var mergedUpdated = maxOf(
+            updatedAtMs,
+            other.updatedAtMs,
+            mergedTitleTs,
+            mergedDescTs,
+            mergedTimeTs,
+            mergedDlTs,
+            mergedBucketTs
+        )
+        for (sub in mergedSubtasks) {
+            mergedUpdated = maxOf(mergedUpdated, sub.effectiveUpdatedAtMs())
+        }
+        for (ds in mergedDelSubtasks) {
+            mergedUpdated = maxOf(mergedUpdated, ds.deletedAtMs)
+        }
+
+        return TaskNote(
+            id = id,
+            title = mergedTitle,
+            description = mergedDesc,
+            takeTimeMinutes = mergedTime,
+            manualTakeTime = mergedManual,
+            deadlineAtMs = mergedDeadline,
+            createdAtMs = mergedCreated,
+            updatedAtMs = mergedUpdated,
+            titleUpdatedAtMs = mergedTitleTs,
+            descriptionUpdatedAtMs = mergedDescTs,
+            takeTimeUpdatedAtMs = mergedTimeTs,
+            deadlineUpdatedAtMs = mergedDlTs,
+            bucketUpdatedAtMs = mergedBucketTs,
+            isSubNotesVisible = isSubNotesVisible,
+            subtasks = mergedSubtasks,
+            deletedSubtasks = mergedDelSubtasks
+        ).enforceTimeConstraints()
+    }
+
     fun toJson(): JSONObject {
         val subtasksArr = JSONArray()
         subtasks.forEach { subtasksArr.put(it.toJson()) }
+        val delSubtasksArr = JSONArray()
+        deletedSubtasks.forEach { delSubtasksArr.put(it.toJson()) }
         return JSONObject()
             .put("id", id)
             .put("title", title)
             .put("description", description)
             .put("takeTimeMinutes", takeTimeMinutes)
+            .put("manualTakeTime", manualTakeTime)
             .put("deadlineAtMs", deadlineAtMs)
             .put("createdAtMs", createdAtMs)
             .put("updatedAtMs", updatedAtMs)
+            .put("titleUpdatedAtMs", titleUpdatedAtMs)
+            .put("descriptionUpdatedAtMs", descriptionUpdatedAtMs)
+            .put("takeTimeUpdatedAtMs", takeTimeUpdatedAtMs)
+            .put("deadlineUpdatedAtMs", deadlineUpdatedAtMs)
+            .put("bucketUpdatedAtMs", bucketUpdatedAtMs)
             .put("isSubNotesVisible", isSubNotesVisible)
             .put("subtasks", subtasksArr)
+            .put("deletedSubtasks", delSubtasksArr)
     }
 
     companion object {
@@ -277,16 +560,31 @@ data class TaskNote(
                     }
                 }
             }
+            val rawDelSubtasks = json.optJSONArray("deletedSubtasks")
+            val parsedDelSubtasks = mutableListOf<DeletedSubTaskTombstone>()
+            if (rawDelSubtasks != null) {
+                for (i in 0 until rawDelSubtasks.length()) {
+                    val obj = rawDelSubtasks.optJSONObject(i) ?: continue
+                    DeletedSubTaskTombstone.fromJson(obj)?.let { parsedDelSubtasks.add(it) }
+                }
+            }
             return TaskNote(
                 id = json.optString("id", ""),
                 title = json.optString("title", ""),
                 description = json.optString("description", ""),
                 takeTimeMinutes = json.optInt("takeTimeMinutes", DEFAULT_TAKE_TIME_MINUTES).coerceAtLeast(1),
+                manualTakeTime = json.optBoolean("manualTakeTime", false),
                 deadlineAtMs = json.optLong("deadlineAtMs", 0L),
                 createdAtMs = json.optLong("createdAtMs", 0L),
                 updatedAtMs = json.optLong("updatedAtMs", 0L),
+                titleUpdatedAtMs = json.optLong("titleUpdatedAtMs", 0L),
+                descriptionUpdatedAtMs = json.optLong("descriptionUpdatedAtMs", 0L),
+                takeTimeUpdatedAtMs = json.optLong("takeTimeUpdatedAtMs", 0L),
+                deadlineUpdatedAtMs = json.optLong("deadlineUpdatedAtMs", 0L),
+                bucketUpdatedAtMs = json.optLong("bucketUpdatedAtMs", 0L),
                 isSubNotesVisible = json.optBoolean("isSubNotesVisible", false),
-                subtasks = parsedSubtasks
+                subtasks = parsedSubtasks,
+                deletedSubtasks = parsedDelSubtasks
             )
         }
     }
@@ -297,8 +595,11 @@ data class TaskBucket(
     val name: String,
     val tasks: List<TaskNote> = emptyList(),
     val createdAtMs: Long = 0L,
-    val updatedAtMs: Long = 0L
+    val updatedAtMs: Long = 0L,
+    val nameUpdatedAtMs: Long = 0L
 ) {
+    fun effectiveNameTs(): Long = pickFieldTs(nameUpdatedAtMs, updatedAtMs, createdAtMs)
+
     /**
      * Ordered bucket of tasks sorted by assigned task take-time ascending, then deadline, then creation.
      */
@@ -320,6 +621,7 @@ data class TaskBucket(
             .put("tasks", arr)
             .put("createdAtMs", createdAtMs)
             .put("updatedAtMs", updatedAtMs)
+            .put("nameUpdatedAtMs", nameUpdatedAtMs)
     }
 
     companion object {
@@ -331,7 +633,8 @@ data class TaskBucket(
             name = DEFAULT_BUCKET_NAME,
             tasks = tasks,
             createdAtMs = 0L,
-            updatedAtMs = 0L
+            updatedAtMs = 0L,
+            nameUpdatedAtMs = 0L
         )
 
         fun fromJson(json: JSONObject): TaskBucket {
@@ -353,7 +656,8 @@ data class TaskBucket(
                 name = cleanName,
                 tasks = parsedTasks,
                 createdAtMs = json.optLong("createdAtMs", 0L),
-                updatedAtMs = json.optLong("updatedAtMs", 0L)
+                updatedAtMs = json.optLong("updatedAtMs", 0L),
+                nameUpdatedAtMs = json.optLong("nameUpdatedAtMs", 0L)
             )
         }
     }
@@ -490,7 +794,7 @@ data class HotState(
     }
 
     /**
-     * Last-write-wins merge for direct hotspot / LAN sync between Android and Linux.
+     * Fine-grained CRDT / per-field LWW merge for direct hotspot / LAN sync between Android and Linux.
      */
     fun mergeWith(remote: HotState, nowMs: Long): HotState {
         val delBucketsMap = mutableMapOf<String, Long>()
@@ -515,95 +819,189 @@ data class HotState(
             }
         }
 
-        val bucketMeta = linkedMapOf<String, Triple<String, Long, Long>>()
-        fun registerBucket(b: TaskBucket) {
-            val effUpdated = maxOf(b.updatedAtMs, b.createdAtMs)
-            val delAt = delBucketsMap[b.id]
-            if (delAt != null && delAt >= effUpdated) return
-            val existing = bucketMeta[b.id]
-            if (existing == null) {
-                bucketMeta[b.id] = Triple(b.name, b.createdAtMs, effUpdated)
-            } else if (effUpdated > existing.third) {
-                bucketMeta[b.id] = Triple(b.name, existing.second, effUpdated)
+        data class BucketMeta(
+            var name: String,
+            var createdAtMs: Long,
+            var updatedAtMs: Long,
+            var nameUpdatedAtMs: Long
+        )
+
+        val bucketMeta = linkedMapOf<String, BucketMeta>()
+        for (src in listOf(this, remote)) {
+            for (b in src.buckets) {
+                val bNameTs = b.effectiveNameTs()
+                val bEffUpdated = maxOf(b.updatedAtMs, b.createdAtMs, bNameTs)
+                val existing = bucketMeta[b.id]
+                if (existing == null) {
+                    bucketMeta[b.id] = BucketMeta(
+                        name = b.name,
+                        createdAtMs = b.createdAtMs,
+                        updatedAtMs = bEffUpdated,
+                        nameUpdatedAtMs = bNameTs
+                    )
+                } else {
+                    if (bNameTs > existing.nameUpdatedAtMs ||
+                        (bNameTs == existing.nameUpdatedAtMs && b.name >= existing.name)
+                    ) {
+                        existing.name = b.name
+                        existing.nameUpdatedAtMs = bNameTs
+                    }
+                    existing.createdAtMs = minNonZero(existing.createdAtMs, b.createdAtMs)
+                    existing.updatedAtMs = maxOf(existing.updatedAtMs, bEffUpdated, existing.nameUpdatedAtMs)
+                }
             }
         }
-        for (b in buckets) registerBucket(b)
-        for (b in remote.buckets) registerBucket(b)
 
-        data class ActiveWinner(val bucketId: String, val bucketName: String, val task: TaskNote, val ts: Long)
-        data class DeletedWinner(val entry: DeletedTaskEntry, val ts: Long)
+        data class ActiveCandidate(
+            var bucketId: String,
+            var bucketName: String,
+            var bucketTs: Long,
+            var task: TaskNote
+        )
 
-        val activeWinners = mutableMapOf<String, ActiveWinner>()
-        val deletedWinners = mutableMapOf<String, DeletedWinner>()
-
-        fun considerSource(src: HotState) {
+        val activeCandidates = linkedMapOf<String, ActiveCandidate>()
+        for (src in listOf(this, remote)) {
             for (b in src.buckets) {
-                val delAt = delBucketsMap[b.id]
-                if (delAt != null && delAt >= maxOf(b.updatedAtMs, b.createdAtMs)) continue
                 for (t in b.tasks) {
-                    val ts = maxOf(t.updatedAtMs, t.createdAtMs)
-                    val purgedAt = purgedMap[t.id]
-                    if (purgedAt != null && purgedAt >= ts) continue
-                    val prevActive = activeWinners[t.id]
-                    val prevDeleted = deletedWinners[t.id]
-                    val winsOverActive = prevActive == null || ts > prevActive.ts
-                    val winsOverDeleted = prevDeleted == null || ts >= prevDeleted.ts
-                    if (winsOverActive && winsOverDeleted) {
-                        activeWinners[t.id] = ActiveWinner(b.id, b.name, t, ts)
-                        deletedWinners.remove(t.id)
+                    val tBucketTs = t.effectiveBucketTs()
+                    val existing = activeCandidates[t.id]
+                    if (existing == null) {
+                        activeCandidates[t.id] = ActiveCandidate(b.id, b.name, tBucketTs, t)
+                    } else {
+                        val mergedTask = existing.task.mergeFieldsWith(t, nowMs)
+                        val pickNewBucket = tBucketTs > existing.bucketTs ||
+                            (tBucketTs == existing.bucketTs &&
+                                (b.id > existing.bucketId || (b.id == existing.bucketId && b.name >= existing.bucketName)))
+                        if (pickNewBucket) {
+                            existing.bucketId = b.id
+                            existing.bucketName = b.name
+                            existing.bucketTs = tBucketTs
+                        }
+                        existing.task = mergedTask
                     }
                 }
             }
+        }
+
+        val deletedCandidates = linkedMapOf<String, DeletedTaskEntry>()
+        for (src in listOf(this, remote)) {
             for (d in src.deletedHistory) {
                 if (d.isExpired(nowMs)) continue
-                val ts = d.deletedAtMs
-                val purgedAt = purgedMap[d.task.id]
-                if (purgedAt != null && purgedAt >= ts) continue
-                val prevActive = activeWinners[d.task.id]
-                val prevDeleted = deletedWinners[d.task.id]
-                val winsOverActive = prevActive == null || ts > prevActive.ts
-                val winsOverDeleted = prevDeleted == null || ts > prevDeleted.ts
-                if (winsOverActive && winsOverDeleted) {
-                    deletedWinners[d.task.id] = DeletedWinner(d, ts)
-                    activeWinners.remove(d.task.id)
+                val existing = deletedCandidates[d.task.id]
+                if (existing == null) {
+                    deletedCandidates[d.task.id] = d
+                } else {
+                    val mergedInner = existing.task.mergeFieldsWith(d.task, nowMs)
+                    val pickNew = d.deletedAtMs > existing.deletedAtMs ||
+                        (d.deletedAtMs == existing.deletedAtMs &&
+                            (d.bucketId > existing.bucketId ||
+                                (d.bucketId == existing.bucketId && d.bucketName >= existing.bucketName)))
+                    deletedCandidates[d.task.id] = if (pickNew) {
+                        d.copy(task = mergedInner)
+                    } else {
+                        existing.copy(task = mergedInner)
+                    }
                 }
             }
         }
 
-        considerSource(this)
-        considerSource(remote)
+        val allTaskIds = sortedSetOf<String>().apply {
+            addAll(activeCandidates.keys)
+            addAll(deletedCandidates.keys)
+        }
 
-        val mergedBuckets = bucketMeta.entries.map { (id, meta) ->
-            TaskBucket(
-                id = id,
-                name = meta.first,
-                tasks = emptyList(),
-                createdAtMs = meta.second,
-                updatedAtMs = meta.third
-            )
-        }.toMutableList()
+        val activeByBucket = linkedMapOf<String, MutableList<TaskNote>>()
+        val activeBucketNames = mutableMapOf<String, String>()
+        val maxTaskTsByBucket = mutableMapOf<String, Long>()
+        val mergedHistory = mutableListOf<DeletedTaskEntry>()
 
-        for (winner in activeWinners.values) {
-            val idx = mergedBuckets.indexOfFirst { it.id == winner.bucketId }
-            if (idx >= 0) {
-                val b = mergedBuckets[idx]
-                mergedBuckets[idx] = b.copy(tasks = b.tasks + winner.task)
+        for (taskId in allTaskIds) {
+            val act = activeCandidates[taskId]
+            val del = deletedCandidates[taskId]
+            val purgedAt = purgedMap[taskId]
+
+            if (act != null && del != null) {
+                val actTs = act.task.effectiveUpdatedAtMs()
+                val delTs = del.deletedAtMs
+                val topTs = maxOf(actTs, delTs)
+                if (purgedAt != null && purgedAt >= topTs) continue
+                if (actTs >= delTs) {
+                    activeBucketNames.putIfAbsent(act.bucketId, act.bucketName)
+                    maxTaskTsByBucket[act.bucketId] = maxOf(maxTaskTsByBucket[act.bucketId] ?: 0L, actTs)
+                    activeByBucket.getOrPut(act.bucketId) { mutableListOf() }.add(act.task)
+                } else {
+                    mergedHistory.add(del)
+                }
+            } else if (act != null) {
+                val actTs = act.task.effectiveUpdatedAtMs()
+                if (purgedAt != null && purgedAt >= actTs) continue
+                activeBucketNames.putIfAbsent(act.bucketId, act.bucketName)
+                maxTaskTsByBucket[act.bucketId] = maxOf(maxTaskTsByBucket[act.bucketId] ?: 0L, actTs)
+                activeByBucket.getOrPut(act.bucketId) { mutableListOf() }.add(act.task)
+            } else if (del != null) {
+                if (purgedAt != null && purgedAt >= del.deletedAtMs) continue
+                mergedHistory.add(del)
+            }
+        }
+
+        val mergedBuckets = mutableListOf<TaskBucket>()
+        for ((id, meta) in bucketMeta) {
+            val tasks = activeByBucket.remove(id).orEmpty()
+                .sortedWith(compareBy<TaskNote>({ it.createdAtMs }, { it.id }))
+            val hasTasks = tasks.isNotEmpty()
+            val effUpdated = maxOf(meta.updatedAtMs, meta.createdAtMs)
+            val delAt = delBucketsMap[id]
+            if (delAt != null) {
+                if (delAt >= effUpdated && !hasTasks) {
+                    continue
+                }
+                delBucketsMap.remove(id)
+                val maxTaskTs = maxTaskTsByBucket[id] ?: 0L
+                val revivedUpdated = maxOf(effUpdated, maxTaskTs, delAt + 1L)
+                mergedBuckets.add(
+                    TaskBucket(
+                        id = id,
+                        name = meta.name,
+                        tasks = tasks,
+                        createdAtMs = meta.createdAtMs,
+                        updatedAtMs = revivedUpdated,
+                        nameUpdatedAtMs = meta.nameUpdatedAtMs
+                    )
+                )
             } else {
                 mergedBuckets.add(
                     TaskBucket(
-                        id = winner.bucketId,
-                        name = winner.bucketName,
-                        tasks = listOf(winner.task),
-                        createdAtMs = nowMs,
-                        updatedAtMs = nowMs
+                        id = id,
+                        name = meta.name,
+                        tasks = tasks,
+                        createdAtMs = meta.createdAtMs,
+                        updatedAtMs = meta.updatedAtMs,
+                        nameUpdatedAtMs = meta.nameUpdatedAtMs
                     )
                 )
             }
         }
 
-        val mergedHistory = deletedWinners.values
-            .map { it.entry }
-            .sortedByDescending { it.deletedAtMs }
+        for ((bId, rawTasks) in activeByBucket) {
+            if (rawTasks.isEmpty()) continue
+            val tasks = rawTasks.sortedWith(compareBy<TaskNote>({ it.createdAtMs }, { it.id }))
+            delBucketsMap.remove(bId)
+            val bName = activeBucketNames[bId] ?: TaskBucket.DEFAULT_BUCKET_NAME
+            val maxTaskTs = maxTaskTsByBucket[bId] ?: nowMs
+            mergedBuckets.add(
+                TaskBucket(
+                    id = bId,
+                    name = bName,
+                    tasks = tasks,
+                    createdAtMs = nowMs,
+                    updatedAtMs = maxOf(maxTaskTs, nowMs),
+                    nameUpdatedAtMs = nowMs
+                )
+            )
+        }
+
+        mergedBuckets.sortWith(compareBy<TaskBucket>({ it.createdAtMs }, { it.id }))
+        mergedHistory.sortWith(compareByDescending<DeletedTaskEntry> { it.deletedAtMs }.thenBy { it.task.id })
 
         val mergedDelBuckets = delBucketsMap.entries
             .map { DeletedBucketTombstone(it.key, it.value) }
@@ -613,11 +1011,7 @@ data class HotState(
             .map { PurgedTaskTombstone(it.key, it.value) }
             .sortedBy { it.taskId }
 
-        val mergedTimer = when {
-            timer.isRunning && !remote.timer.isRunning -> timer
-            remote.timer.isRunning && !timer.isRunning -> remote.timer
-            else -> timer
-        }
+        val mergedTimer = timer.mergeWith(remote.timer)
 
         return HotState(
             version = maxOf(version, remote.version, CURRENT_VERSION),

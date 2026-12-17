@@ -614,6 +614,7 @@ pub fn open_task_editor(
                     take_time_minutes: chosen_mins.max(1),
                     done: false,
                     created_at_ms: now_ms(),
+                    ..Default::default()
                 });
                 sort_subtasks_in_place(&mut subs);
             }
@@ -696,24 +697,22 @@ pub fn open_task_editor(
                 .unwrap_or_else(|| fallback_bucket.clone());
 
             let ts = now_ms();
-            let note = TaskNote {
-                id: existing
+            let moved_bucket = existing.is_some() && target_bucket_id != fallback_bucket;
+            let note = TaskNote::from_edit(
+                existing.as_ref(),
+                existing
                     .as_ref()
                     .map(|t| t.id.clone())
                     .unwrap_or_else(|| new_id("task")),
                 title,
                 description,
-                take_time_minutes: selected_main_minutes(),
-                manual_take_time: *is_main_manual.borrow(),
-                deadline_at_ms: *deadline_ms.borrow(),
-                created_at_ms: existing.as_ref().map(|t| t.created_at_ms).unwrap_or(ts),
-                updated_at_ms: ts,
-                is_sub_notes_visible: existing
-                    .as_ref()
-                    .map(|t| t.is_sub_notes_visible)
-                    .unwrap_or(false),
-                subtasks: draft_subtasks.borrow().clone(),
-            };
+                selected_main_minutes(),
+                *is_main_manual.borrow(),
+                *deadline_ms.borrow(),
+                moved_bucket,
+                draft_subtasks.borrow().clone(),
+                ts,
+            );
             on_save(target_bucket_id, note);
             win.close();
         });

@@ -1464,7 +1464,9 @@ mod tests {
                 take_time_minutes: 10,
                 done: true,
                 created_at_ms: now,
+                ..Default::default()
             }],
+            ..Default::default()
         });
 
         let out = tmp.join("out.png");

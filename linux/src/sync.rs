@@ -727,3 +727,108 @@ pub fn stop_systemd_daemon() -> Result<(), String> {
 pub fn restart_systemd_daemon() -> Result<(), String> {
     systemctl_daemon_action("restart")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{TaskBucket, TaskNote};
+
+    fn make_task(id: &str, title: &str, ts: i64) -> TaskNote {
+        TaskNote {
+            id: id.to_string(),
+            title: title.to_string(),
+            take_time_minutes: 25,
+            deadline_at_ms: ts + 86_400_000,
+            created_at_ms: ts,
+            updated_at_ms: ts,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn offline_edits_on_both_sides_merge_bidirectionally_over_tcp() {
+        let base = std::env::temp_dir().join(format!("ram_notes_sync_e2e_{}", now_ms()));
+        let dir_a = base.join("a");
+        let dir_b = base.join("b");
+        let _ = std::fs::remove_dir_all(&base);
+
+        let id_a = DeviceIdentity::load_or_create(&dir_a).unwrap();
+        let id_b = DeviceIdentity::load_or_create(&dir_b).unwrap();
+        let shared = B64_STD.encode([7u8; 32]);
+        let ts = now_ms();
+
+        upsert_trusted_peer(
+            &dir_a,
+            &TrustedPeer {
+                device_id: id_b.device_id.clone(),
+                label: "B".into(),
+                public_key_b64: id_b.public_key_b64(),
+                shared_key_b64: shared.clone(),
+                paired_at_ms: ts,
+            },
+        );
+        upsert_trusted_peer(
+            &dir_b,
+            &TrustedPeer {
+                device_id: id_a.device_id.clone(),
+                label: "A".into(),
+                public_key_b64: id_a.public_key_b64(),
+                shared_key_b64: shared,
+                paired_at_ms: ts,
+            },
+        );
+
+        // Device A: creates "Work", deletes default bucket, adds task_a
+        let mut state_a = HotState::default();
+        state_a.buckets.push(TaskBucket {
+            id: "bucket_work".into(),
+            name: "Work".into(),
+            tasks: vec![make_task("task_a", "From A", ts)],
+            created_at_ms: ts,
+            updated_at_ms: ts,
+            name_updated_at_ms: ts,
+        });
+        assert!(state_a.delete_bucket(TaskBucket::DEFAULT_ID, ts + 10));
+        save_state(&dir_a, &state_a).unwrap();
+
+        // Device B (offline): adds task_b into default bucket and creates "Personal"
+        let mut state_b = HotState::default();
+        state_b.buckets[0].tasks.push(make_task("task_b", "From B", ts + 20));
+        state_b.buckets.push(TaskBucket {
+            id: "bucket_personal".into(),
+            name: "Personal".into(),
+            tasks: vec![make_task("task_p", "Personal B", ts + 30)],
+            created_at_ms: ts + 30,
+            updated_at_ms: ts + 30,
+            name_updated_at_ms: ts + 30,
+        });
+        save_state(&dir_b, &state_b).unwrap();
+
+        // Start server on B (bind ephemeral port)
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let handle = start_sync_server(port, dir_b.clone(), Arc::new(|| {})).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+
+        // A triggers sync to B
+        let local_a = load_state(&dir_a);
+        let merged_on_a = sync_with_peer(&dir_a, &format!("127.0.0.1:{port}"), &local_a).unwrap();
+        save_state(&dir_a, &merged_on_a).unwrap();
+        handle.stop();
+
+        let final_a = load_state(&dir_a);
+        let final_b = load_state(&dir_b);
+
+        for st in [&final_a, &final_b] {
+            assert_eq!(st.buckets.len(), 3, "Expected all 3 buckets, got {:?}", st.buckets);
+            assert!(st.buckets.iter().any(|b| b.id == "bucket_work" && b.tasks.iter().any(|t| t.id == "task_a")));
+            assert!(st.buckets.iter().any(|b| b.id == TaskBucket::DEFAULT_ID && b.tasks.iter().any(|t| t.id == "task_b")));
+            assert!(st.buckets.iter().any(|b| b.id == "bucket_personal" && b.tasks.iter().any(|t| t.id == "task_p")));
+            assert!(st.deleted_buckets.is_empty());
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

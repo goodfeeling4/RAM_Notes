@@ -62,6 +62,8 @@ pub struct RunwayTimerState {
     pub is_running: bool,
     pub ends_at_ms: Option<i64>,
     pub has_started: bool,
+    #[serde(default)]
+    pub updated_at_ms: i64,
 }
 
 impl Default for RunwayTimerState {
@@ -79,6 +81,7 @@ impl RunwayTimerState {
             is_running: false,
             ends_at_ms: None,
             has_started: false,
+            updated_at_ms: 0,
         }
     }
 
@@ -143,6 +146,7 @@ impl RunwayTimerState {
             is_running: true,
             ends_at_ms: Some(current_ms + (current_remaining as i64) * 1000),
             has_started: true,
+            updated_at_ms: current_ms,
         }
     }
 
@@ -154,16 +158,53 @@ impl RunwayTimerState {
             is_running: false,
             ends_at_ms: None,
             has_started: self.has_started,
+            updated_at_ms: current_ms,
         }
     }
 
     pub fn reset(&self, new_duration_minutes: Option<u32>) -> Self {
+        self.reset_at(new_duration_minutes, now_ms())
+    }
+
+    pub fn reset_at(&self, new_duration_minutes: Option<u32>, current_ms: i64) -> Self {
         let mins = new_duration_minutes.unwrap_or(self.duration_minutes).max(1);
-        Self::initial(mins)
+        Self {
+            duration_minutes: mins,
+            remaining_seconds: mins * 60,
+            is_running: false,
+            ends_at_ms: None,
+            has_started: false,
+            updated_at_ms: current_ms,
+        }
+    }
+
+    pub fn merge_with(&self, other: &Self) -> Self {
+        let pick_self = match self.updated_at_ms.cmp(&other.updated_at_ms) {
+            Ordering::Greater => true,
+            Ordering::Less => false,
+            Ordering::Equal => (
+                self.is_running,
+                self.has_started,
+                self.ends_at_ms.unwrap_or(0),
+                self.duration_minutes,
+                self.remaining_seconds,
+            ) >= (
+                other.is_running,
+                other.has_started,
+                other.ends_at_ms.unwrap_or(0),
+                other.duration_minutes,
+                other.remaining_seconds,
+            ),
+        };
+        if pick_self {
+            self.clone()
+        } else {
+            other.clone()
+        }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SubTask {
     pub id: String,
@@ -174,19 +215,127 @@ pub struct SubTask {
     pub done: bool,
     #[serde(default)]
     pub created_at_ms: i64,
+    #[serde(default)]
+    pub updated_at_ms: i64,
+    #[serde(default)]
+    pub title_updated_at_ms: i64,
+    #[serde(default)]
+    pub take_time_updated_at_ms: i64,
+    #[serde(default)]
+    pub done_updated_at_ms: i64,
 }
 
 fn default_subtask_minutes() -> u32 {
     DEFAULT_SUBTASK_MINUTES
 }
 
+fn pick_field_ts(explicit: i64, fallback_a: i64, fallback_b: i64) -> i64 {
+    if explicit > 0 {
+        explicit
+    } else {
+        fallback_a.max(fallback_b)
+    }
+}
+
+fn min_nonzero(a: i64, b: i64) -> i64 {
+    match (a > 0, b > 0) {
+        (true, true) => a.min(b),
+        (true, false) => a,
+        (false, true) => b,
+        (false, false) => 0,
+    }
+}
+
 impl SubTask {
     pub fn formatted_take_time(&self) -> String {
         format_minutes_label(self.take_time_minutes)
     }
+
+    pub fn effective_title_ts(&self) -> i64 {
+        pick_field_ts(self.title_updated_at_ms, self.updated_at_ms, self.created_at_ms)
+    }
+
+    pub fn effective_take_time_ts(&self) -> i64 {
+        pick_field_ts(
+            self.take_time_updated_at_ms,
+            self.updated_at_ms,
+            self.created_at_ms,
+        )
+    }
+
+    pub fn effective_done_ts(&self) -> i64 {
+        pick_field_ts(self.done_updated_at_ms, self.updated_at_ms, self.created_at_ms)
+    }
+
+    pub fn effective_updated_at_ms(&self) -> i64 {
+        self.updated_at_ms
+            .max(self.created_at_ms)
+            .max(self.title_updated_at_ms)
+            .max(self.take_time_updated_at_ms)
+            .max(self.done_updated_at_ms)
+    }
+
+    pub fn merge_with(&self, other: &Self) -> Self {
+        let a_title_ts = self.effective_title_ts();
+        let b_title_ts = other.effective_title_ts();
+        let (title, title_updated_at_ms) = if a_title_ts > b_title_ts
+            || (a_title_ts == b_title_ts && self.title >= other.title)
+        {
+            (self.title.clone(), a_title_ts)
+        } else {
+            (other.title.clone(), b_title_ts)
+        };
+
+        let a_time_ts = self.effective_take_time_ts();
+        let b_time_ts = other.effective_take_time_ts();
+        let (take_time_minutes, take_time_updated_at_ms) = if a_time_ts > b_time_ts
+            || (a_time_ts == b_time_ts && self.take_time_minutes >= other.take_time_minutes)
+        {
+            (self.take_time_minutes.max(1), a_time_ts)
+        } else {
+            (other.take_time_minutes.max(1), b_time_ts)
+        };
+
+        let a_done_ts = self.effective_done_ts();
+        let b_done_ts = other.effective_done_ts();
+        let (done, done_updated_at_ms) = if a_done_ts > b_done_ts
+            || (a_done_ts == b_done_ts && (self.done || !other.done))
+        {
+            (self.done, a_done_ts)
+        } else {
+            (other.done, b_done_ts)
+        };
+
+        let created_at_ms = min_nonzero(self.created_at_ms, other.created_at_ms);
+        let updated_at_ms = self
+            .updated_at_ms
+            .max(other.updated_at_ms)
+            .max(title_updated_at_ms)
+            .max(take_time_updated_at_ms)
+            .max(done_updated_at_ms);
+
+        Self {
+            id: self.id.clone(),
+            title,
+            take_time_minutes,
+            done,
+            created_at_ms,
+            updated_at_ms,
+            title_updated_at_ms,
+            take_time_updated_at_ms,
+            done_updated_at_ms,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DeletedSubTaskTombstone {
+    pub id: String,
+    pub deleted_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskNote {
     pub id: String,
@@ -201,9 +350,21 @@ pub struct TaskNote {
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
     #[serde(default)]
+    pub title_updated_at_ms: i64,
+    #[serde(default)]
+    pub description_updated_at_ms: i64,
+    #[serde(default)]
+    pub take_time_updated_at_ms: i64,
+    #[serde(default)]
+    pub deadline_updated_at_ms: i64,
+    #[serde(default)]
+    pub bucket_updated_at_ms: i64,
+    #[serde(default)]
     pub is_sub_notes_visible: bool,
     #[serde(default)]
     pub subtasks: Vec<SubTask>,
+    #[serde(default)]
+    pub deleted_subtasks: Vec<DeletedSubTaskTombstone>,
 }
 
 fn default_task_minutes() -> u32 {
@@ -283,9 +444,373 @@ impl TaskNote {
     pub fn uses_light_text(&self, current_ms: i64) -> bool {
         self.deadline_color_level(current_ms) >= 5
     }
+
+    pub fn effective_title_ts(&self) -> i64 {
+        pick_field_ts(self.title_updated_at_ms, self.updated_at_ms, self.created_at_ms)
+    }
+
+    pub fn effective_description_ts(&self) -> i64 {
+        pick_field_ts(
+            self.description_updated_at_ms,
+            self.updated_at_ms,
+            self.created_at_ms,
+        )
+    }
+
+    pub fn effective_take_time_ts(&self) -> i64 {
+        pick_field_ts(
+            self.take_time_updated_at_ms,
+            self.updated_at_ms,
+            self.created_at_ms,
+        )
+    }
+
+    pub fn effective_deadline_ts(&self) -> i64 {
+        pick_field_ts(
+            self.deadline_updated_at_ms,
+            self.updated_at_ms,
+            self.created_at_ms,
+        )
+    }
+
+    pub fn effective_bucket_ts(&self) -> i64 {
+        pick_field_ts(
+            self.bucket_updated_at_ms,
+            self.updated_at_ms,
+            self.created_at_ms,
+        )
+    }
+
+    pub fn effective_updated_at_ms(&self) -> i64 {
+        let mut max_ts = self
+            .updated_at_ms
+            .max(self.created_at_ms)
+            .max(self.title_updated_at_ms)
+            .max(self.description_updated_at_ms)
+            .max(self.take_time_updated_at_ms)
+            .max(self.deadline_updated_at_ms)
+            .max(self.bucket_updated_at_ms);
+        for sub in &self.subtasks {
+            max_ts = max_ts.max(sub.effective_updated_at_ms());
+        }
+        for ds in &self.deleted_subtasks {
+            max_ts = max_ts.max(ds.deleted_at_ms);
+        }
+        max_ts
+    }
+
+    /// Build an updated `TaskNote` from an edit, preserving timestamps of unchanged fields
+    /// and emitting `DeletedSubTaskTombstone` entries for removed subtasks.
+    pub fn from_edit(
+        existing: Option<&TaskNote>,
+        id: String,
+        title: String,
+        description: String,
+        take_time_minutes: u32,
+        manual_take_time: bool,
+        deadline_at_ms: i64,
+        moved_bucket: bool,
+        raw_subtasks: Vec<SubTask>,
+        now: i64,
+    ) -> Self {
+        let Some(prev) = existing else {
+            let subtasks = raw_subtasks
+                .into_iter()
+                .map(|mut s| {
+                    if s.created_at_ms <= 0 {
+                        s.created_at_ms = now;
+                    }
+                    s.updated_at_ms = s.updated_at_ms.max(now);
+                    s.title_updated_at_ms = now;
+                    s.take_time_updated_at_ms = now;
+                    s.done_updated_at_ms = now;
+                    s
+                })
+                .collect();
+            return Self {
+                id,
+                title,
+                description,
+                take_time_minutes: take_time_minutes.max(1),
+                manual_take_time,
+                deadline_at_ms,
+                created_at_ms: now,
+                updated_at_ms: now,
+                title_updated_at_ms: now,
+                description_updated_at_ms: now,
+                take_time_updated_at_ms: now,
+                deadline_updated_at_ms: now,
+                bucket_updated_at_ms: now,
+                is_sub_notes_visible: false,
+                subtasks,
+                deleted_subtasks: Vec::new(),
+            };
+        };
+
+        let title_ts = if title != prev.title {
+            now
+        } else {
+            prev.effective_title_ts()
+        };
+        let desc_ts = if description != prev.description {
+            now
+        } else {
+            prev.effective_description_ts()
+        };
+        let time_ts = if take_time_minutes != prev.take_time_minutes
+            || manual_take_time != prev.manual_take_time
+        {
+            now
+        } else {
+            prev.effective_take_time_ts()
+        };
+        let deadline_ts = if deadline_at_ms != prev.deadline_at_ms {
+            now
+        } else {
+            prev.effective_deadline_ts()
+        };
+        let bucket_ts = if moved_bucket {
+            now
+        } else {
+            prev.effective_bucket_ts()
+        };
+
+        let prev_subs: HashMap<&str, &SubTask> =
+            prev.subtasks.iter().map(|s| (s.id.as_str(), s)).collect();
+        let mut subtasks = Vec::with_capacity(raw_subtasks.len());
+        let mut kept_ids = std::collections::HashSet::new();
+        for mut s in raw_subtasks {
+            kept_ids.insert(s.id.clone());
+            if let Some(old) = prev_subs.get(s.id.as_str()) {
+                let s_title_ts = if s.title != old.title {
+                    now
+                } else {
+                    old.effective_title_ts()
+                };
+                let s_time_ts = if s.take_time_minutes != old.take_time_minutes {
+                    now
+                } else {
+                    old.effective_take_time_ts()
+                };
+                let s_done_ts = if s.done != old.done {
+                    now
+                } else {
+                    old.effective_done_ts()
+                };
+                s.created_at_ms = min_nonzero(old.created_at_ms, s.created_at_ms);
+                s.title_updated_at_ms = s_title_ts;
+                s.take_time_updated_at_ms = s_time_ts;
+                s.done_updated_at_ms = s_done_ts;
+                s.updated_at_ms = old
+                    .updated_at_ms
+                    .max(s_title_ts)
+                    .max(s_time_ts)
+                    .max(s_done_ts);
+            } else {
+                if s.created_at_ms <= 0 {
+                    s.created_at_ms = now;
+                }
+                s.title_updated_at_ms = now;
+                s.take_time_updated_at_ms = now;
+                s.done_updated_at_ms = now;
+                s.updated_at_ms = now;
+            }
+            subtasks.push(s);
+        }
+
+        let mut del_subs_map: HashMap<String, i64> = prev
+            .deleted_subtasks
+            .iter()
+            .filter(|ds| !kept_ids.contains(&ds.id))
+            .map(|ds| (ds.id.clone(), ds.deleted_at_ms))
+            .collect();
+        for old_sub in &prev.subtasks {
+            if !kept_ids.contains(&old_sub.id) {
+                del_subs_map
+                    .entry(old_sub.id.clone())
+                    .and_modify(|prev_ts| *prev_ts = (*prev_ts).max(now))
+                    .or_insert(now);
+            }
+        }
+        let mut deleted_subtasks: Vec<DeletedSubTaskTombstone> = del_subs_map
+            .into_iter()
+            .map(|(id, deleted_at_ms)| DeletedSubTaskTombstone { id, deleted_at_ms })
+            .collect();
+        deleted_subtasks.sort_by(|a, b| a.id.cmp(&b.id));
+
+        let mut updated_at_ms = prev
+            .updated_at_ms
+            .max(title_ts)
+            .max(desc_ts)
+            .max(time_ts)
+            .max(deadline_ts)
+            .max(bucket_ts);
+        for s in &subtasks {
+            updated_at_ms = updated_at_ms.max(s.effective_updated_at_ms());
+        }
+        for ds in &deleted_subtasks {
+            updated_at_ms = updated_at_ms.max(ds.deleted_at_ms);
+        }
+
+        Self {
+            id,
+            title,
+            description,
+            take_time_minutes: take_time_minutes.max(1),
+            manual_take_time,
+            deadline_at_ms,
+            created_at_ms: prev.created_at_ms,
+            updated_at_ms,
+            title_updated_at_ms: title_ts,
+            description_updated_at_ms: desc_ts,
+            take_time_updated_at_ms: time_ts,
+            deadline_updated_at_ms: deadline_ts,
+            bucket_updated_at_ms: bucket_ts,
+            is_sub_notes_visible: prev.is_sub_notes_visible,
+            subtasks,
+            deleted_subtasks,
+        }
+    }
+
+    pub fn merge_fields_with(&self, other: &Self, current_ms: i64) -> Self {
+        let a_title_ts = self.effective_title_ts();
+        let b_title_ts = other.effective_title_ts();
+        let (title, title_updated_at_ms) = if a_title_ts > b_title_ts
+            || (a_title_ts == b_title_ts && self.title >= other.title)
+        {
+            (self.title.clone(), a_title_ts)
+        } else {
+            (other.title.clone(), b_title_ts)
+        };
+
+        let a_desc_ts = self.effective_description_ts();
+        let b_desc_ts = other.effective_description_ts();
+        let (description, description_updated_at_ms) = if a_desc_ts > b_desc_ts
+            || (a_desc_ts == b_desc_ts && self.description >= other.description)
+        {
+            (self.description.clone(), a_desc_ts)
+        } else {
+            (other.description.clone(), b_desc_ts)
+        };
+
+        let a_time_ts = self.effective_take_time_ts();
+        let b_time_ts = other.effective_take_time_ts();
+        let (take_time_minutes, manual_take_time, take_time_updated_at_ms) = if a_time_ts > b_time_ts
+            || (a_time_ts == b_time_ts
+                && (self.take_time_minutes, self.manual_take_time)
+                    >= (other.take_time_minutes, other.manual_take_time))
+        {
+            (
+                self.take_time_minutes.max(1),
+                self.manual_take_time,
+                a_time_ts,
+            )
+        } else {
+            (
+                other.take_time_minutes.max(1),
+                other.manual_take_time,
+                b_time_ts,
+            )
+        };
+
+        let a_dl_ts = self.effective_deadline_ts();
+        let b_dl_ts = other.effective_deadline_ts();
+        let (deadline_at_ms, deadline_updated_at_ms) = if a_dl_ts > b_dl_ts
+            || (a_dl_ts == b_dl_ts && self.deadline_at_ms >= other.deadline_at_ms)
+        {
+            (self.deadline_at_ms, a_dl_ts)
+        } else {
+            (other.deadline_at_ms, b_dl_ts)
+        };
+
+        let bucket_updated_at_ms = self.effective_bucket_ts().max(other.effective_bucket_ts());
+
+        // Merge subtasks + deleted_subtasks tombstones
+        let mut del_subs: HashMap<String, i64> = HashMap::new();
+        for src in [self, other] {
+            for ds in &src.deleted_subtasks {
+                if current_ms - ds.deleted_at_ms >= HISTORY_RETENTION_MS {
+                    continue;
+                }
+                del_subs
+                    .entry(ds.id.clone())
+                    .and_modify(|prev| *prev = (*prev).max(ds.deleted_at_ms))
+                    .or_insert(ds.deleted_at_ms);
+            }
+        }
+
+        let mut merged_subs_map: HashMap<String, SubTask> = HashMap::new();
+        for src in [self, other] {
+            for sub in &src.subtasks {
+                merged_subs_map
+                    .entry(sub.id.clone())
+                    .and_modify(|existing| *existing = existing.merge_with(sub))
+                    .or_insert_with(|| sub.clone());
+            }
+        }
+
+        let mut subtasks: Vec<SubTask> = Vec::new();
+        for (sub_id, sub) in merged_subs_map {
+            if let Some(&del_at) = del_subs.get(&sub_id) {
+                if del_at > sub.effective_updated_at_ms() {
+                    continue;
+                }
+                del_subs.remove(&sub_id);
+            }
+            subtasks.push(sub);
+        }
+        subtasks.sort_by(|a, b| {
+            a.created_at_ms
+                .cmp(&b.created_at_ms)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        let mut deleted_subtasks: Vec<DeletedSubTaskTombstone> = del_subs
+            .into_iter()
+            .map(|(id, deleted_at_ms)| DeletedSubTaskTombstone { id, deleted_at_ms })
+            .collect();
+        deleted_subtasks.sort_by(|a, b| a.id.cmp(&b.id));
+
+        let created_at_ms = min_nonzero(self.created_at_ms, other.created_at_ms);
+        let mut updated_at_ms = self
+            .updated_at_ms
+            .max(other.updated_at_ms)
+            .max(title_updated_at_ms)
+            .max(description_updated_at_ms)
+            .max(take_time_updated_at_ms)
+            .max(deadline_updated_at_ms)
+            .max(bucket_updated_at_ms);
+        for sub in &subtasks {
+            updated_at_ms = updated_at_ms.max(sub.effective_updated_at_ms());
+        }
+        for ds in &deleted_subtasks {
+            updated_at_ms = updated_at_ms.max(ds.deleted_at_ms);
+        }
+
+        let mut out = Self {
+            id: self.id.clone(),
+            title,
+            description,
+            take_time_minutes,
+            manual_take_time,
+            deadline_at_ms,
+            created_at_ms,
+            updated_at_ms,
+            title_updated_at_ms,
+            description_updated_at_ms,
+            take_time_updated_at_ms,
+            deadline_updated_at_ms,
+            bucket_updated_at_ms,
+            is_sub_notes_visible: self.is_sub_notes_visible,
+            subtasks,
+            deleted_subtasks,
+        };
+        out.enforce_time_constraints();
+        out
+    }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskBucket {
     pub id: String,
@@ -296,6 +821,8 @@ pub struct TaskBucket {
     pub created_at_ms: i64,
     #[serde(default)]
     pub updated_at_ms: i64,
+    #[serde(default)]
+    pub name_updated_at_ms: i64,
 }
 
 impl TaskBucket {
@@ -309,7 +836,12 @@ impl TaskBucket {
             tasks: Vec::new(),
             created_at_ms: 0,
             updated_at_ms: 0,
+            name_updated_at_ms: 0,
         }
+    }
+
+    pub fn effective_name_ts(&self) -> i64 {
+        pick_field_ts(self.name_updated_at_ms, self.updated_at_ms, self.created_at_ms)
     }
 
     /// Ordered by required time ascending, then deadline, then creation time.
@@ -434,8 +966,19 @@ impl HotState {
             .retain(|b| current_ms - b.deleted_at_ms < HISTORY_RETENTION_MS);
         self.purged_tasks
             .retain(|p| current_ms - p.purged_at_ms < HISTORY_RETENTION_MS);
+        let mut sub_pruned = false;
+        for b in &mut self.buckets {
+            for t in &mut b.tasks {
+                let b_len = t.deleted_subtasks.len();
+                t.deleted_subtasks
+                    .retain(|ds| current_ms - ds.deleted_at_ms < HISTORY_RETENTION_MS);
+                if t.deleted_subtasks.len() != b_len {
+                    sub_pruned = true;
+                }
+            }
+        }
         let after = self.deleted_history.len() + self.deleted_buckets.len() + self.purged_tasks.len();
-        before != after
+        before != after || sub_pruned
     }
 
     pub fn delete_bucket(&mut self, bucket_id: &str, current_ms: i64) -> bool {
@@ -494,10 +1037,12 @@ impl HotState {
         };
         let entry = self.deleted_history.remove(pos);
         let mut task = entry.task;
-        task.updated_at_ms = current_ms;
+        task.updated_at_ms = task.updated_at_ms.max(current_ms);
+        task.bucket_updated_at_ms = task.bucket_updated_at_ms.max(current_ms);
 
         self.deleted_buckets.retain(|b| b.id != entry.bucket_id);
         if let Some(bucket) = self.buckets.iter_mut().find(|b| b.id == entry.bucket_id) {
+            bucket.updated_at_ms = bucket.updated_at_ms.max(current_ms);
             bucket.tasks.push(task);
         } else {
             self.buckets.push(TaskBucket {
@@ -506,6 +1051,7 @@ impl HotState {
                 tasks: vec![task],
                 created_at_ms: current_ms,
                 updated_at_ms: current_ms,
+                name_updated_at_ms: current_ms,
             });
         }
         true
@@ -536,12 +1082,21 @@ impl HotState {
             && self.purged_tasks == other.purged_tasks
     }
 
-    /// Last-write-wins merge for direct LAN / hotspot sync between Android and Linux.
+    /// Fine-grained CRDT / per-field LWW merge for direct LAN / hotspot sync between Android and Linux.
     pub fn merge_with(&self, remote: &HotState, current_ms: i64) -> HotState {
         #[derive(Clone)]
-        enum Winner {
-            Active(String, String, TaskNote, i64),
-            Deleted(DeletedTaskEntry, i64),
+        struct BucketMeta {
+            name: String,
+            created_at_ms: i64,
+            updated_at_ms: i64,
+            name_updated_at_ms: i64,
+        }
+
+        struct ActiveCandidate {
+            bucket_id: String,
+            bucket_name: String,
+            bucket_ts: i64,
+            task: TaskNote,
         }
 
         // 1. Merge deleted bucket tombstones
@@ -572,116 +1127,250 @@ impl HotState {
             }
         }
 
-        // 3. Merge bucket metadata (latest updated_at_ms wins for name, skip deleted buckets)
-        let mut bucket_meta: Vec<(String, String, i64, i64)> = Vec::new();
-        let mut register_bucket = |id: &str, name: &str, created: i64, updated: i64| {
-            let eff_updated = updated.max(created);
-            if let Some(&del_at) = del_buckets_map.get(id) {
-                if del_at >= eff_updated {
-                    return;
-                }
-            }
-            if let Some(existing) = bucket_meta.iter_mut().find(|(bid, _, _, _)| bid == id) {
-                if eff_updated > existing.3 {
-                    existing.1 = name.to_string();
-                    existing.3 = eff_updated;
-                }
-            } else {
-                bucket_meta.push((id.to_string(), name.to_string(), created, eff_updated));
-            }
-        };
-
-        for b in &self.buckets {
-            register_bucket(&b.id, &b.name, b.created_at_ms, b.updated_at_ms);
-        }
-        for b in &remote.buckets {
-            register_bucket(&b.id, &b.name, b.created_at_ms, b.updated_at_ms);
-        }
-
-        let mut winners: HashMap<String, Winner> = HashMap::new();
-
+        // 3. Merge bucket metadata with per-field name LWW
+        let mut bucket_meta: HashMap<String, BucketMeta> = HashMap::new();
         for src in [self, remote] {
             for b in &src.buckets {
-                if let Some(&del_at) = del_buckets_map.get(&b.id) {
-                    if del_at >= b.updated_at_ms.max(b.created_at_ms) {
-                        continue;
-                    }
-                }
-                for t in &b.tasks {
-                    let ts = t.updated_at_ms.max(t.created_at_ms);
-                    if let Some(&purged_at) = purged_map.get(&t.id) {
-                        if purged_at >= ts {
-                            continue;
+                let b_name_ts = b.effective_name_ts();
+                let b_eff_updated = b.updated_at_ms.max(b.created_at_ms).max(b_name_ts);
+                bucket_meta
+                    .entry(b.id.clone())
+                    .and_modify(|existing| {
+                        let ex_name_ts = existing.name_updated_at_ms;
+                        if b_name_ts > ex_name_ts
+                            || (b_name_ts == ex_name_ts && b.name >= existing.name)
+                        {
+                            existing.name = b.name.clone();
+                            existing.name_updated_at_ms = b_name_ts;
                         }
-                    }
-                    let replace = match winners.get(&t.id) {
-                        None => true,
-                        Some(Winner::Active(_, _, _, prev_ts)) => ts > *prev_ts,
-                        Some(Winner::Deleted(_, prev_ts)) => ts >= *prev_ts,
-                    };
-                    if replace {
-                        winners.insert(
-                            t.id.clone(),
-                            Winner::Active(b.id.clone(), b.name.clone(), t.clone(), ts),
-                        );
+                        existing.created_at_ms =
+                            min_nonzero(existing.created_at_ms, b.created_at_ms);
+                        existing.updated_at_ms = existing
+                            .updated_at_ms
+                            .max(b_eff_updated)
+                            .max(existing.name_updated_at_ms);
+                    })
+                    .or_insert(BucketMeta {
+                        name: b.name.clone(),
+                        created_at_ms: b.created_at_ms,
+                        updated_at_ms: b_eff_updated,
+                        name_updated_at_ms: b_name_ts,
+                    });
+            }
+        }
+
+        // 4. Merge active tasks field-by-field and deleted_history entries per task ID
+        let mut active_candidates: HashMap<String, ActiveCandidate> = HashMap::new();
+        for src in [self, remote] {
+            for b in &src.buckets {
+                for t in &b.tasks {
+                    let t_bucket_ts = t.effective_bucket_ts();
+                    match active_candidates.get_mut(&t.id) {
+                        None => {
+                            active_candidates.insert(
+                                t.id.clone(),
+                                ActiveCandidate {
+                                    bucket_id: b.id.clone(),
+                                    bucket_name: b.name.clone(),
+                                    bucket_ts: t_bucket_ts,
+                                    task: t.clone(),
+                                },
+                            );
+                        }
+                        Some(existing) => {
+                            let merged_task = existing.task.merge_fields_with(t, current_ms);
+                            let pick_new_bucket = t_bucket_ts > existing.bucket_ts
+                                || (t_bucket_ts == existing.bucket_ts
+                                    && (&b.id, &b.name)
+                                        >= (&existing.bucket_id, &existing.bucket_name));
+                            if pick_new_bucket {
+                                existing.bucket_id = b.id.clone();
+                                existing.bucket_name = b.name.clone();
+                                existing.bucket_ts = t_bucket_ts;
+                            }
+                            existing.task = merged_task;
+                        }
                     }
                 }
             }
+        }
+
+        let mut deleted_candidates: HashMap<String, DeletedTaskEntry> = HashMap::new();
+        for src in [self, remote] {
             for d in &src.deleted_history {
                 if d.is_expired(current_ms) {
                     continue;
                 }
-                let ts = d.deleted_at_ms;
-                if let Some(&purged_at) = purged_map.get(&d.task.id) {
-                    if purged_at >= ts {
-                        continue;
+                match deleted_candidates.get_mut(&d.task.id) {
+                    None => {
+                        deleted_candidates.insert(d.task.id.clone(), d.clone());
                     }
-                }
-                let replace = match winners.get(&d.task.id) {
-                    None => true,
-                    Some(Winner::Active(_, _, _, prev_ts)) => ts > *prev_ts,
-                    Some(Winner::Deleted(_, prev_ts)) => ts > *prev_ts,
-                };
-                if replace {
-                    winners.insert(d.task.id.clone(), Winner::Deleted(d.clone(), ts));
+                    Some(existing) => {
+                        let merged_inner = existing.task.merge_fields_with(&d.task, current_ms);
+                        let pick_new = d.deleted_at_ms > existing.deleted_at_ms
+                            || (d.deleted_at_ms == existing.deleted_at_ms
+                                && (&d.bucket_id, &d.bucket_name)
+                                    >= (&existing.bucket_id, &existing.bucket_name));
+                        if pick_new {
+                            *existing = DeletedTaskEntry {
+                                task: merged_inner,
+                                bucket_id: d.bucket_id.clone(),
+                                bucket_name: d.bucket_name.clone(),
+                                deleted_at_ms: d.deleted_at_ms,
+                            };
+                        } else {
+                            existing.task = merged_inner;
+                        }
+                    }
                 }
             }
         }
 
-        let mut merged_buckets: Vec<TaskBucket> = bucket_meta
-            .into_iter()
-            .map(|(id, name, created_at_ms, updated_at_ms)| TaskBucket {
-                id,
-                name,
-                tasks: Vec::new(),
-                created_at_ms,
-                updated_at_ms,
-            })
-            .collect();
+        // 5. Resolve Active vs Deleted vs Purged per task ID
+        let mut all_task_ids: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        all_task_ids.extend(active_candidates.keys().cloned());
+        all_task_ids.extend(deleted_candidates.keys().cloned());
+
+        let mut active_by_bucket: HashMap<String, Vec<TaskNote>> = HashMap::new();
+        let mut active_bucket_names: HashMap<String, String> = HashMap::new();
+        let mut max_task_ts_by_bucket: HashMap<String, i64> = HashMap::new();
         let mut merged_history: Vec<DeletedTaskEntry> = Vec::new();
 
-        for winner in winners.into_values() {
-            match winner {
-                Winner::Active(b_id, b_name, task, _) => {
-                    if let Some(b) = merged_buckets.iter_mut().find(|b| b.id == b_id) {
-                        b.tasks.push(task);
+        for task_id in all_task_ids {
+            let active_opt = active_candidates.remove(&task_id);
+            let deleted_opt = deleted_candidates.remove(&task_id);
+            let purged_at = purged_map.get(&task_id).copied();
+
+            match (active_opt, deleted_opt) {
+                (Some(act), Some(del)) => {
+                    let act_ts = act.task.effective_updated_at_ms();
+                    let del_ts = del.deleted_at_ms;
+                    let top_ts = act_ts.max(del_ts);
+                    if let Some(p_ts) = purged_at {
+                        if p_ts >= top_ts {
+                            continue;
+                        }
+                    }
+                    if act_ts >= del_ts {
+                        active_bucket_names
+                            .entry(act.bucket_id.clone())
+                            .or_insert(act.bucket_name);
+                        max_task_ts_by_bucket
+                            .entry(act.bucket_id.clone())
+                            .and_modify(|prev| *prev = (*prev).max(act_ts))
+                            .or_insert(act_ts);
+                        active_by_bucket
+                            .entry(act.bucket_id)
+                            .or_default()
+                            .push(act.task);
                     } else {
-                        merged_buckets.push(TaskBucket {
-                            id: b_id,
-                            name: b_name,
-                            tasks: vec![task],
-                            created_at_ms: current_ms,
-                            updated_at_ms: current_ms,
-                        });
+                        merged_history.push(del);
                     }
                 }
-                Winner::Deleted(entry, _) => {
-                    merged_history.push(entry);
+                (Some(act), None) => {
+                    let act_ts = act.task.effective_updated_at_ms();
+                    if let Some(p_ts) = purged_at {
+                        if p_ts >= act_ts {
+                            continue;
+                        }
+                    }
+                    active_bucket_names
+                        .entry(act.bucket_id.clone())
+                        .or_insert(act.bucket_name);
+                    max_task_ts_by_bucket
+                        .entry(act.bucket_id.clone())
+                        .and_modify(|prev| *prev = (*prev).max(act_ts))
+                        .or_insert(act_ts);
+                    active_by_bucket
+                        .entry(act.bucket_id)
+                        .or_default()
+                        .push(act.task);
                 }
+                (None, Some(del)) => {
+                    if let Some(p_ts) = purged_at {
+                        if p_ts >= del.deleted_at_ms {
+                            continue;
+                        }
+                    }
+                    merged_history.push(del);
+                }
+                (None, None) => {}
             }
         }
 
-        merged_history.sort_by(|a, b| b.deleted_at_ms.cmp(&a.deleted_at_ms));
+        // 6. Reconstruct buckets, keeping any bucket with surviving active tasks or newer update
+        let mut merged_buckets: Vec<TaskBucket> = Vec::new();
+        for (id, meta) in bucket_meta {
+            let mut tasks = active_by_bucket.remove(&id).unwrap_or_default();
+            tasks.sort_by(|a, b| {
+                a.created_at_ms
+                    .cmp(&b.created_at_ms)
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+            let has_tasks = !tasks.is_empty();
+            let eff_updated = meta.updated_at_ms.max(meta.created_at_ms);
+            if let Some(&del_at) = del_buckets_map.get(&id) {
+                if del_at >= eff_updated && !has_tasks {
+                    continue;
+                }
+                del_buckets_map.remove(&id);
+                let max_task_ts = max_task_ts_by_bucket.get(&id).copied().unwrap_or(0);
+                let revived_updated = eff_updated.max(max_task_ts).max(del_at + 1);
+                merged_buckets.push(TaskBucket {
+                    id,
+                    name: meta.name,
+                    tasks,
+                    created_at_ms: meta.created_at_ms,
+                    updated_at_ms: revived_updated,
+                    name_updated_at_ms: meta.name_updated_at_ms,
+                });
+            } else {
+                merged_buckets.push(TaskBucket {
+                    id,
+                    name: meta.name,
+                    tasks,
+                    created_at_ms: meta.created_at_ms,
+                    updated_at_ms: meta.updated_at_ms,
+                    name_updated_at_ms: meta.name_updated_at_ms,
+                });
+            }
+        }
+
+        for (b_id, mut tasks) in active_by_bucket {
+            if tasks.is_empty() {
+                continue;
+            }
+            tasks.sort_by(|a, b| {
+                a.created_at_ms
+                    .cmp(&b.created_at_ms)
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+            del_buckets_map.remove(&b_id);
+            let b_name = active_bucket_names
+                .remove(&b_id)
+                .unwrap_or_else(|| TaskBucket::DEFAULT_NAME.to_string());
+            let max_task_ts = max_task_ts_by_bucket.get(&b_id).copied().unwrap_or(current_ms);
+            merged_buckets.push(TaskBucket {
+                id: b_id,
+                name: b_name,
+                tasks,
+                created_at_ms: current_ms,
+                updated_at_ms: max_task_ts.max(current_ms),
+                name_updated_at_ms: current_ms,
+            });
+        }
+
+        merged_buckets.sort_by(|a, b| {
+            a.created_at_ms
+                .cmp(&b.created_at_ms)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        merged_history.sort_by(|a, b| {
+            b.deleted_at_ms
+                .cmp(&a.deleted_at_ms)
+                .then_with(|| a.task.id.cmp(&b.task.id))
+        });
 
         let mut merged_del_buckets: Vec<DeletedBucketTombstone> = del_buckets_map
             .into_iter()
@@ -703,13 +1392,7 @@ impl HotState {
             bindings.insert(k.clone(), v.clone());
         }
 
-        let timer = if self.timer.is_running && !remote.timer.is_running {
-            self.timer.clone()
-        } else if remote.timer.is_running && !self.timer.is_running {
-            remote.timer.clone()
-        } else {
-            self.timer.clone()
-        };
+        let timer = self.timer.merge_with(&remote.timer);
 
         let mut out = HotState {
             version: self.version.max(remote.version).max(4),
@@ -790,14 +1473,22 @@ mod tests {
         TaskNote {
             id: id.to_string(),
             title: title.to_string(),
-            description: String::new(),
             take_time_minutes: take_mins,
-            manual_take_time: false,
             deadline_at_ms: deadline,
             created_at_ms: 1000,
             updated_at_ms: 1000,
-            is_sub_notes_visible: false,
-            subtasks: Vec::new(),
+            ..Default::default()
+        }
+    }
+
+    fn sample_sub(id: &str, title: &str, take_mins: u32, done: bool, created_at_ms: i64) -> SubTask {
+        SubTask {
+            id: id.into(),
+            title: title.into(),
+            take_time_minutes: take_mins,
+            done,
+            created_at_ms,
+            ..Default::default()
         }
     }
 
@@ -817,9 +1508,9 @@ mod tests {
     fn subtasks_sort_unchecked_first_then_by_time() {
         let mut task = sample_task("t1", "Main", 60, 10_000);
         task.subtasks = vec![
-            SubTask { id: "s1".into(), title: "Done short".into(), take_time_minutes: 5, done: true, created_at_ms: 1 },
-            SubTask { id: "s2".into(), title: "Todo long".into(), take_time_minutes: 25, done: false, created_at_ms: 2 },
-            SubTask { id: "s3".into(), title: "Todo short".into(), take_time_minutes: 10, done: false, created_at_ms: 3 },
+            sample_sub("s1", "Done short", 5, true, 1),
+            sample_sub("s2", "Todo long", 25, false, 2),
+            sample_sub("s3", "Todo short", 10, false, 3),
         ];
         let ordered_subs = task.ordered_subtasks();
         let ordered: Vec<&str> = ordered_subs.iter().map(|s| s.id.as_str()).collect();
@@ -842,8 +1533,8 @@ mod tests {
     fn auto_expand_main_time_when_not_manual() {
         let mut task = sample_task("t1", "Main", 10, 5000);
         task.subtasks = vec![
-            SubTask { id: "s1".into(), title: "A".into(), take_time_minutes: 15, done: false, created_at_ms: 1 },
-            SubTask { id: "s2".into(), title: "B".into(), take_time_minutes: 15, done: false, created_at_ms: 2 },
+            sample_sub("s1", "A", 15, false, 1),
+            sample_sub("s2", "B", 15, false, 2),
         ];
         task.enforce_time_constraints();
         assert_eq!(task.take_time_minutes, 30);
@@ -936,5 +1627,246 @@ mod tests {
         assert_eq!(merged.buckets[0].tasks.len(), 2);
         assert_eq!(merged.deleted_history.len(), 1);
         assert_eq!(merged.widget_bindings.get("12").map(String::as_str), Some("bucket_default"));
+    }
+
+    #[test]
+    fn merge_preserves_other_devices_default_bucket_tasks_even_if_local_deleted_default_bucket() {
+        let now = 50_000;
+
+        // Device A created a custom bucket "Work" and deleted its empty "Task Bucket" (bucket_default)
+        let mut dev_a = HotState::default();
+        dev_a.buckets.push(TaskBucket {
+            id: "bucket_work".to_string(),
+            name: "Work".to_string(),
+            tasks: vec![sample_task("t_work", "Work task", 25, now + 100_000)],
+            created_at_ms: 10_000,
+            updated_at_ms: 10_000,
+            name_updated_at_ms: 10_000,
+        });
+        assert!(dev_a.delete_bucket(TaskBucket::DEFAULT_ID, 20_000));
+        assert_eq!(dev_a.buckets.len(), 1);
+
+        // Device B still uses its default "Task Bucket" (created_at=0, updated_at=0) and has an active task
+        let mut dev_b = HotState::default();
+        dev_b.buckets[0]
+            .tasks
+            .push(sample_task("t_b", "Phone task", 15, now + 100_000));
+
+        // Sync in both directions must keep BOTH buckets and BOTH tasks without wiping Device B's bucket
+        let merged_a = dev_a.merge_with(&dev_b, now);
+        let merged_b = dev_b.merge_with(&dev_a, now);
+
+        for merged in [&merged_a, &merged_b] {
+            assert_eq!(merged.buckets.len(), 2);
+            let def_b = merged
+                .buckets
+                .iter()
+                .find(|b| b.id == TaskBucket::DEFAULT_ID)
+                .expect("default bucket preserved");
+            assert_eq!(def_b.tasks.len(), 1);
+            assert_eq!(def_b.tasks[0].id, "t_b");
+            assert!(def_b.updated_at_ms > 20_000);
+
+            let work_b = merged
+                .buckets
+                .iter()
+                .find(|b| b.id == "bucket_work")
+                .expect("work bucket preserved");
+            assert_eq!(work_b.tasks.len(), 1);
+            assert_eq!(work_b.tasks[0].id, "t_work");
+            assert!(merged.deleted_buckets.is_empty());
+        }
+    }
+
+    #[test]
+    fn merge_respects_bucket_delete_when_no_unsynced_active_tasks_remain() {
+        let now = 50_000;
+        let shared_task = sample_task("t_shared", "Shared", 20, now + 100_000);
+
+        let mut dev_a = HotState::default();
+        dev_a.buckets.push(TaskBucket {
+            id: "bucket_custom".to_string(),
+            name: "Custom".to_string(),
+            tasks: vec![shared_task.clone()],
+            created_at_ms: 5_000,
+            updated_at_ms: 5_000,
+            name_updated_at_ms: 5_000,
+        });
+        let dev_b = dev_a.clone();
+
+        // Device A deletes the custom bucket (moving shared_task to deleted_history)
+        assert!(dev_a.delete_bucket("bucket_custom", 20_000));
+
+        let merged_a = dev_a.merge_with(&dev_b, now);
+        let merged_b = dev_b.merge_with(&dev_a, now);
+
+        for merged in [&merged_a, &merged_b] {
+            assert_eq!(merged.buckets.len(), 1);
+            assert_eq!(merged.buckets[0].id, TaskBucket::DEFAULT_ID);
+            assert_eq!(merged.deleted_history.len(), 1);
+            assert_eq!(merged.deleted_history[0].task.id, "t_shared");
+            assert_eq!(merged.deleted_buckets.len(), 1);
+            assert_eq!(merged.deleted_buckets[0].id, "bucket_custom");
+        }
+    }
+
+    #[test]
+    fn fine_grained_crdt_merges_fields_subtasks_moves_and_bucket_names_commutatively() {
+        let base_ts = 10_000i64;
+        let now = 50_000i64;
+
+        let base_sub1 = SubTask {
+            id: "s1".into(),
+            title: "Sub 1".into(),
+            take_time_minutes: 10,
+            done: false,
+            created_at_ms: base_ts,
+            updated_at_ms: base_ts,
+            title_updated_at_ms: base_ts,
+            take_time_updated_at_ms: base_ts,
+            done_updated_at_ms: base_ts,
+        };
+        let base_sub2 = SubTask {
+            id: "s2".into(),
+            title: "Sub 2 (to delete)".into(),
+            take_time_minutes: 15,
+            done: false,
+            created_at_ms: base_ts + 1,
+            updated_at_ms: base_ts,
+            title_updated_at_ms: base_ts,
+            take_time_updated_at_ms: base_ts,
+            done_updated_at_ms: base_ts,
+        };
+        let base_task = TaskNote::from_edit(
+            None,
+            "t1".into(),
+            "Original Title".into(),
+            "Original Desc".into(),
+            25,
+            false,
+            base_ts + 500_000,
+            false,
+            vec![base_sub1.clone(), base_sub2.clone()],
+            base_ts,
+        );
+
+        let b1 = TaskBucket {
+            id: "b1".into(),
+            name: "Inbox".into(),
+            tasks: vec![base_task.clone()],
+            created_at_ms: base_ts,
+            updated_at_ms: base_ts,
+            name_updated_at_ms: base_ts,
+        };
+        let b2 = TaskBucket {
+            id: "b2".into(),
+            name: "Deep Work".into(),
+            tasks: vec![],
+            created_at_ms: base_ts + 5,
+            updated_at_ms: base_ts,
+            name_updated_at_ms: base_ts,
+        };
+
+        // Device A offline: edits description at 20_000, checks s1 at 21_000, deletes s2 at 22_000,
+        // and renames b1 to "Inbox Renamed" at 20_000.
+        let mut s1_checked = base_sub1.clone();
+        s1_checked.done = true;
+        s1_checked.done_updated_at_ms = 21_000;
+        s1_checked.updated_at_ms = 21_000;
+        let task_a = TaskNote::from_edit(
+            Some(&base_task),
+            "t1".into(),
+            "Original Title".into(),
+            "Updated Desc from A".into(),
+            25,
+            false,
+            base_ts + 500_000,
+            false,
+            vec![s1_checked],
+            22_000,
+        );
+        let mut dev_a = HotState::default();
+        dev_a.buckets = vec![
+            TaskBucket {
+                id: "b1".into(),
+                name: "Inbox Renamed".into(),
+                tasks: vec![task_a],
+                created_at_ms: base_ts,
+                updated_at_ms: 22_000,
+                name_updated_at_ms: 20_000,
+            },
+            b2.clone(),
+        ];
+        dev_a.timer = dev_a.timer.start(23_000);
+
+        // Device B offline: edits title at 19_000, edits deadline at 24_000, adds s3 at 20_500,
+        // moves t1 to b2 at 25_000, and adds another task to b1 at 25_000 (without touching b1 name).
+        let sub3 = SubTask {
+            id: "s3".into(),
+            title: "Sub 3 from B".into(),
+            take_time_minutes: 10,
+            done: false,
+            created_at_ms: 20_500,
+            updated_at_ms: 20_500,
+            title_updated_at_ms: 20_500,
+            take_time_updated_at_ms: 20_500,
+            done_updated_at_ms: 20_500,
+        };
+        let task_b = TaskNote::from_edit(
+            Some(&base_task),
+            "t1".into(),
+            "New Title from B".into(),
+            "Original Desc".into(),
+            25,
+            false,
+            base_ts + 900_000,
+            true,
+            vec![base_sub1, base_sub2, sub3],
+            25_000,
+        );
+        let mut dev_b = HotState::default();
+        dev_b.buckets = vec![
+            TaskBucket {
+                id: "b1".into(),
+                name: "Inbox".into(),
+                tasks: vec![sample_task("t2", "Extra B1", 15, now + 100_000)],
+                created_at_ms: base_ts,
+                updated_at_ms: 25_000,
+                name_updated_at_ms: base_ts,
+            },
+            TaskBucket {
+                id: "b2".into(),
+                name: "Deep Work".into(),
+                tasks: vec![task_b],
+                created_at_ms: base_ts + 5,
+                updated_at_ms: 25_000,
+                name_updated_at_ms: base_ts,
+            },
+        ];
+        dev_b.timer = dev_b.timer.reset_at(Some(45), 18_000);
+
+        let ab = dev_a.merge_with(&dev_b, now);
+        let ba = dev_b.merge_with(&dev_a, now);
+        assert_eq!(ab, ba, "CRDT merge must be strictly commutative");
+
+        let merged_b1 = ab.buckets.iter().find(|b| b.id == "b1").unwrap();
+        assert_eq!(merged_b1.name, "Inbox Renamed");
+        assert_eq!(merged_b1.tasks.len(), 1);
+        assert_eq!(merged_b1.tasks[0].id, "t2");
+
+        let merged_b2 = ab.buckets.iter().find(|b| b.id == "b2").unwrap();
+        assert_eq!(merged_b2.tasks.len(), 1);
+        let merged_t1 = &merged_b2.tasks[0];
+        assert_eq!(merged_t1.title, "New Title from B");
+        assert_eq!(merged_t1.description, "Updated Desc from A");
+        assert_eq!(merged_t1.deadline_at_ms, base_ts + 900_000);
+
+        let sub_ids: Vec<&str> = merged_t1.subtasks.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(sub_ids, vec!["s1", "s3"]);
+        assert!(merged_t1.subtasks.iter().find(|s| s.id == "s1").unwrap().done);
+        assert_eq!(merged_t1.deleted_subtasks.len(), 1);
+        assert_eq!(merged_t1.deleted_subtasks[0].id, "s2");
+        assert_eq!(ab.timer.updated_at_ms, 23_000);
+        assert!(ab.timer.is_running);
     }
 }

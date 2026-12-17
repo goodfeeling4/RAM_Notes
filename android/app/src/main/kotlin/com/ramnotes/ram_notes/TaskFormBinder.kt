@@ -29,6 +29,7 @@ data class TaskFormData(
     val title: String,
     val description: String,
     val takeTimeMinutes: Int,
+    val manualTakeTime: Boolean,
     val deadlineAtMs: Long,
     val subtasks: List<SubTask>,
     val bucketId: String?
@@ -114,7 +115,7 @@ class TaskFormBinder(
             titleInput.setText(existing.title)
             descInput.setText(existing.description)
             subtasksDraft.addAll(existing.orderedSubTasks)
-            isMainTimeManuallySet = if (existing.subtasks.isEmpty()) {
+            isMainTimeManuallySet = existing.manualTakeTime || if (existing.subtasks.isEmpty()) {
                 existing.takeTimeMinutes != TaskNote.DEFAULT_TAKE_TIME_MINUTES
             } else {
                 existing.takeTimeMinutes > existing.totalSubTasksMinutes
@@ -489,6 +490,7 @@ class TaskFormBinder(
             title = title,
             description = descInput.text?.toString()?.trim().orEmpty(),
             takeTimeMinutes = selectedMainMinutes(),
+            manualTakeTime = isMainTimeManuallySet,
             deadlineAtMs = deadlineCal.timeInMillis,
             subtasks = subtasksDraft.toList(),
             bucketId = selectedBucketId()

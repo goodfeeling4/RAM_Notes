@@ -1,6 +1,6 @@
 use crate::models::{
-    now_ms, DeletedBucketTombstone, DeletedTaskEntry, HotState, PurgedTaskTombstone,
-    RunwayTimerState, SubTask, TaskBucket, TaskNote, ThemePreference,
+    now_ms, DeletedBucketTombstone, DeletedSubTaskTombstone, DeletedTaskEntry, HotState,
+    PurgedTaskTombstone, RunwayTimerState, SubTask, TaskBucket, TaskNote, ThemePreference,
 };
 use rusqlite::{params, Connection};
 use std::collections::BTreeMap;
@@ -54,7 +54,8 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
             created_at_ms INTEGER NOT NULL DEFAULT 0,
-            updated_at_ms INTEGER NOT NULL DEFAULT 0
+            updated_at_ms INTEGER NOT NULL DEFAULT 0,
+            name_updated_at_ms INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS tasks (
             id TEXT PRIMARY KEY,
@@ -66,6 +67,11 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             deadline_at_ms INTEGER NOT NULL,
             created_at_ms INTEGER NOT NULL,
             updated_at_ms INTEGER NOT NULL,
+            title_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+            description_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+            take_time_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+            deadline_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+            bucket_updated_at_ms INTEGER NOT NULL DEFAULT 0,
             is_sub_notes_visible INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS subtasks (
@@ -74,7 +80,17 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             title TEXT NOT NULL,
             take_time_minutes INTEGER NOT NULL DEFAULT 10,
             done INTEGER NOT NULL DEFAULT 0,
-            created_at_ms INTEGER NOT NULL DEFAULT 0
+            created_at_ms INTEGER NOT NULL DEFAULT 0,
+            updated_at_ms INTEGER NOT NULL DEFAULT 0,
+            title_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+            take_time_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+            done_updated_at_ms INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS deleted_subtasks (
+            task_id TEXT NOT NULL,
+            subtask_id TEXT NOT NULL,
+            deleted_at_ms INTEGER NOT NULL,
+            PRIMARY KEY (task_id, subtask_id)
         );
         CREATE TABLE IF NOT EXISTS deleted_history (
             task_id TEXT NOT NULL,
@@ -108,14 +124,22 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             value TEXT NOT NULL
         );",
     )?;
-    let _ = conn.execute(
+    for stmt in [
         "ALTER TABLE buckets ADD COLUMN updated_at_ms INTEGER NOT NULL DEFAULT 0",
-        [],
-    );
-    let _ = conn.execute(
+        "ALTER TABLE buckets ADD COLUMN name_updated_at_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE tasks ADD COLUMN title_updated_at_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE tasks ADD COLUMN description_updated_at_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE tasks ADD COLUMN take_time_updated_at_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE tasks ADD COLUMN deadline_updated_at_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE tasks ADD COLUMN bucket_updated_at_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE subtasks ADD COLUMN updated_at_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE subtasks ADD COLUMN title_updated_at_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE subtasks ADD COLUMN take_time_updated_at_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE subtasks ADD COLUMN done_updated_at_ms INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE trusted_peers ADD COLUMN shared_key_b64 TEXT NOT NULL DEFAULT ''",
-        [],
-    );
+    ] {
+        let _ = conn.execute(stmt, []);
+    }
     Ok(())
 }
 
@@ -324,7 +348,9 @@ fn read_state_conn(conn: &Connection) -> rusqlite::Result<HotState> {
     let mut subtasks_by_task = std::collections::HashMap::<String, Vec<SubTask>>::new();
     {
         let mut stmt = conn.prepare(
-            "SELECT id, task_id, title, take_time_minutes, done, created_at_ms FROM subtasks",
+            "SELECT id, task_id, title, take_time_minutes, done, created_at_ms,
+                    updated_at_ms, title_updated_at_ms, take_time_updated_at_ms, done_updated_at_ms
+             FROM subtasks",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok((
@@ -335,6 +361,10 @@ fn read_state_conn(conn: &Connection) -> rusqlite::Result<HotState> {
                     take_time_minutes: r.get::<_, u32>(3)?.max(1),
                     done: r.get::<_, i64>(4)? != 0,
                     created_at_ms: r.get(5)?,
+                    updated_at_ms: r.get(6)?,
+                    title_updated_at_ms: r.get(7)?,
+                    take_time_updated_at_ms: r.get(8)?,
+                    done_updated_at_ms: r.get(9)?,
                 },
             ))
         })?;
@@ -343,17 +373,39 @@ fn read_state_conn(conn: &Connection) -> rusqlite::Result<HotState> {
         }
     }
 
+    let mut del_subs_by_task =
+        std::collections::HashMap::<String, Vec<DeletedSubTaskTombstone>>::new();
+    {
+        let mut stmt =
+            conn.prepare("SELECT task_id, subtask_id, deleted_at_ms FROM deleted_subtasks")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                DeletedSubTaskTombstone {
+                    id: r.get(1)?,
+                    deleted_at_ms: r.get(2)?,
+                },
+            ))
+        })?;
+        for row in rows.flatten() {
+            del_subs_by_task.entry(row.0).or_default().push(row.1);
+        }
+    }
+
     let mut tasks_by_bucket = std::collections::HashMap::<String, Vec<TaskNote>>::new();
     {
         let mut stmt = conn.prepare(
             "SELECT id, bucket_id, title, description, take_time_minutes, manual_take_time,
-                    deadline_at_ms, created_at_ms, updated_at_ms, is_sub_notes_visible
+                    deadline_at_ms, created_at_ms, updated_at_ms, is_sub_notes_visible,
+                    title_updated_at_ms, description_updated_at_ms, take_time_updated_at_ms,
+                    deadline_updated_at_ms, bucket_updated_at_ms
              FROM tasks",
         )?;
         let rows = stmt.query_map([], |r| {
             let id: String = r.get(0)?;
             let bucket_id: String = r.get(1)?;
             let subs = subtasks_by_task.remove(&id).unwrap_or_default();
+            let del_subs = del_subs_by_task.remove(&id).unwrap_or_default();
             Ok((
                 bucket_id,
                 TaskNote {
@@ -366,7 +418,13 @@ fn read_state_conn(conn: &Connection) -> rusqlite::Result<HotState> {
                     created_at_ms: r.get(7)?,
                     updated_at_ms: r.get(8)?,
                     is_sub_notes_visible: r.get::<_, i64>(9)? != 0,
+                    title_updated_at_ms: r.get(10)?,
+                    description_updated_at_ms: r.get(11)?,
+                    take_time_updated_at_ms: r.get(12)?,
+                    deadline_updated_at_ms: r.get(13)?,
+                    bucket_updated_at_ms: r.get(14)?,
                     subtasks: subs,
+                    deleted_subtasks: del_subs,
                 },
             ))
         })?;
@@ -378,7 +436,7 @@ fn read_state_conn(conn: &Connection) -> rusqlite::Result<HotState> {
     let mut buckets = Vec::new();
     {
         let mut stmt = conn.prepare(
-            "SELECT id, name, created_at_ms, updated_at_ms FROM buckets ORDER BY rowid ASC",
+            "SELECT id, name, created_at_ms, updated_at_ms, name_updated_at_ms FROM buckets ORDER BY rowid ASC",
         )?;
         let rows = stmt.query_map([], |r| {
             let id: String = r.get(0)?;
@@ -389,6 +447,7 @@ fn read_state_conn(conn: &Connection) -> rusqlite::Result<HotState> {
                 tasks,
                 created_at_ms: r.get(2)?,
                 updated_at_ms: r.get(3)?,
+                name_updated_at_ms: r.get(4)?,
             })
         })?;
         for row in rows.flatten() {
@@ -459,6 +518,7 @@ fn read_state_conn(conn: &Connection) -> rusqlite::Result<HotState> {
 
 fn write_state_conn(conn: &mut Connection, state: &HotState) -> rusqlite::Result<()> {
     let tx = conn.transaction()?;
+    tx.execute("DELETE FROM deleted_subtasks", [])?;
     tx.execute("DELETE FROM subtasks", [])?;
     tx.execute("DELETE FROM tasks", [])?;
     tx.execute("DELETE FROM buckets", [])?;
@@ -468,15 +528,17 @@ fn write_state_conn(conn: &mut Connection, state: &HotState) -> rusqlite::Result
 
     for b in &state.buckets {
         tx.execute(
-            "INSERT INTO buckets(id, name, created_at_ms, updated_at_ms) VALUES(?1, ?2, ?3, ?4)",
-            params![b.id, b.name, b.created_at_ms, b.updated_at_ms],
+            "INSERT INTO buckets(id, name, created_at_ms, updated_at_ms, name_updated_at_ms) VALUES(?1, ?2, ?3, ?4, ?5)",
+            params![b.id, b.name, b.created_at_ms, b.updated_at_ms, b.name_updated_at_ms],
         )?;
         for t in &b.tasks {
             tx.execute(
                 "INSERT INTO tasks(
                     id, bucket_id, title, description, take_time_minutes, manual_take_time,
-                    deadline_at_ms, created_at_ms, updated_at_ms, is_sub_notes_visible
-                 ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    deadline_at_ms, created_at_ms, updated_at_ms, is_sub_notes_visible,
+                    title_updated_at_ms, description_updated_at_ms, take_time_updated_at_ms,
+                    deadline_updated_at_ms, bucket_updated_at_ms
+                 ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                 params![
                     t.id,
                     b.id,
@@ -487,21 +549,39 @@ fn write_state_conn(conn: &mut Connection, state: &HotState) -> rusqlite::Result
                     t.deadline_at_ms,
                     t.created_at_ms,
                     t.updated_at_ms,
-                    if t.is_sub_notes_visible { 1 } else { 0 }
+                    if t.is_sub_notes_visible { 1 } else { 0 },
+                    t.title_updated_at_ms,
+                    t.description_updated_at_ms,
+                    t.take_time_updated_at_ms,
+                    t.deadline_updated_at_ms,
+                    t.bucket_updated_at_ms
                 ],
             )?;
             for s in &t.subtasks {
                 tx.execute(
-                    "INSERT INTO subtasks(id, task_id, title, take_time_minutes, done, created_at_ms)
-                     VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                    "INSERT INTO subtasks(
+                        id, task_id, title, take_time_minutes, done, created_at_ms,
+                        updated_at_ms, title_updated_at_ms, take_time_updated_at_ms, done_updated_at_ms
+                     ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                     params![
                         s.id,
                         t.id,
                         s.title,
                         s.take_time_minutes,
                         if s.done { 1 } else { 0 },
-                        s.created_at_ms
+                        s.created_at_ms,
+                        s.updated_at_ms,
+                        s.title_updated_at_ms,
+                        s.take_time_updated_at_ms,
+                        s.done_updated_at_ms
                     ],
+                )?;
+            }
+            for ds in &t.deleted_subtasks {
+                tx.execute(
+                    "INSERT OR REPLACE INTO deleted_subtasks(task_id, subtask_id, deleted_at_ms)
+                     VALUES(?1, ?2, ?3)",
+                    params![t.id, ds.id, ds.deleted_at_ms],
                 )?;
             }
         }

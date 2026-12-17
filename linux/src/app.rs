@@ -137,6 +137,7 @@ pub fn run(start_timer_only: bool) {
                         tasks: Vec::new(),
                         created_at_ms: ts,
                         updated_at_ms: ts,
+                        name_updated_at_ms: ts,
                     });
                     let _ = save_state(&ctx.data_dir, &st);
                 }
@@ -353,7 +354,10 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
                     Rc::new(move |target_bucket_id, note| {
                         {
                             let mut st = ctx_save.state.borrow_mut();
+                            let ts = now_ms().max(note.updated_at_ms);
+                            st.deleted_buckets.retain(|db| db.id != target_bucket_id);
                             if let Some(b) = st.buckets.iter_mut().find(|b| b.id == target_bucket_id) {
+                                b.updated_at_ms = b.updated_at_ms.max(ts);
                                 b.tasks.push(note);
                             }
                             let _ = save_state(&ctx_save.data_dir, &st);
@@ -472,8 +476,11 @@ fn build_task_card(
                 Rc::new(move |target_bucket_id, updated| {
                     {
                         let mut st = ctx_save.state.borrow_mut();
+                        let ts = now_ms().max(updated.updated_at_ms);
+                        st.deleted_buckets.retain(|db| db.id != target_bucket_id);
                         if target_bucket_id == b_id_save {
                             if let Some(b) = st.buckets.iter_mut().find(|b| b.id == b_id_save) {
+                                b.updated_at_ms = b.updated_at_ms.max(ts);
                                 if let Some(t) = b.tasks.iter_mut().find(|t| t.id == t_id_save) {
                                     *t = updated;
                                 }
@@ -485,6 +492,7 @@ fn build_task_card(
                             if let Some(new_b) =
                                 st.buckets.iter_mut().find(|b| b.id == target_bucket_id)
                             {
+                                new_b.updated_at_ms = new_b.updated_at_ms.max(ts);
                                 new_b.tasks.push(updated);
                             }
                         }
@@ -560,10 +568,16 @@ fn build_task_card(
                 let checked = c.is_active();
                 {
                     let mut st = ctx_c.state.borrow_mut();
+                    let ts = now_ms();
+                    st.deleted_buckets.retain(|db| db.id != b_id);
                     if let Some(b) = st.buckets.iter_mut().find(|b| b.id == b_id) {
+                        b.updated_at_ms = b.updated_at_ms.max(ts);
                         if let Some(t) = b.tasks.iter_mut().find(|t| t.id == t_id) {
+                            t.updated_at_ms = t.updated_at_ms.max(ts);
                             if let Some(s) = t.subtasks.iter_mut().find(|s| s.id == s_id) {
                                 s.done = checked;
+                                s.done_updated_at_ms = ts;
+                                s.updated_at_ms = s.updated_at_ms.max(ts);
                             }
                             sort_subtasks_in_place(&mut t.subtasks);
                         }
@@ -715,8 +729,10 @@ fn save_bucket_name(ctx: &Rc<AppCtx>, bucket_id: &str, raw_name: &str) {
     let mut st = ctx.state.borrow_mut();
     if let Some(b) = st.buckets.iter_mut().find(|b| b.id == bucket_id) {
         if b.name != trimmed {
+            let ts = now_ms();
             b.name = trimmed.to_string();
-            b.updated_at_ms = now_ms();
+            b.name_updated_at_ms = ts;
+            b.updated_at_ms = b.updated_at_ms.max(ts);
             let _ = save_state(&ctx.data_dir, &st);
         }
     }

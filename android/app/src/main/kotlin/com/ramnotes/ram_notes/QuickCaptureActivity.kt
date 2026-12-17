@@ -68,6 +68,7 @@ class QuickCaptureActivity : Activity() {
             title = form.title,
             description = form.description,
             takeTimeMinutes = form.takeTimeMinutes,
+            manualTakeTime = form.manualTakeTime,
             deadlineAtMs = form.deadlineAtMs,
             subtasks = form.subtasks,
             bucketId = form.bucketId

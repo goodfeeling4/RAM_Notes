@@ -26,7 +26,8 @@ class RamNotesDbHelper(context: Context) :
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
                 created_at_ms INTEGER NOT NULL DEFAULT 0,
-                updated_at_ms INTEGER NOT NULL DEFAULT 0
+                updated_at_ms INTEGER NOT NULL DEFAULT 0,
+                name_updated_at_ms INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -42,6 +43,11 @@ class RamNotesDbHelper(context: Context) :
                 deadline_at_ms INTEGER NOT NULL,
                 created_at_ms INTEGER NOT NULL,
                 updated_at_ms INTEGER NOT NULL,
+                title_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+                description_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+                take_time_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+                deadline_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+                bucket_updated_at_ms INTEGER NOT NULL DEFAULT 0,
                 is_sub_notes_visible INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
@@ -54,7 +60,21 @@ class RamNotesDbHelper(context: Context) :
                 title TEXT NOT NULL,
                 take_time_minutes INTEGER NOT NULL DEFAULT 10,
                 done INTEGER NOT NULL DEFAULT 0,
-                created_at_ms INTEGER NOT NULL DEFAULT 0
+                created_at_ms INTEGER NOT NULL DEFAULT 0,
+                updated_at_ms INTEGER NOT NULL DEFAULT 0,
+                title_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+                take_time_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+                done_updated_at_ms INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS deleted_subtasks (
+                task_id TEXT NOT NULL,
+                subtask_id TEXT NOT NULL,
+                deleted_at_ms INTEGER NOT NULL,
+                PRIMARY KEY (task_id, subtask_id)
             )
             """.trimIndent()
         )
@@ -117,13 +137,38 @@ class RamNotesDbHelper(context: Context) :
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         onCreate(db)
-        try {
-            db.execSQL("ALTER TABLE buckets ADD COLUMN updated_at_ms INTEGER NOT NULL DEFAULT 0")
-        } catch (_: Exception) {
+        val alters = listOf(
+            "ALTER TABLE buckets ADD COLUMN updated_at_ms INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE buckets ADD COLUMN name_updated_at_ms INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE tasks ADD COLUMN title_updated_at_ms INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE tasks ADD COLUMN description_updated_at_ms INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE tasks ADD COLUMN take_time_updated_at_ms INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE tasks ADD COLUMN deadline_updated_at_ms INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE tasks ADD COLUMN bucket_updated_at_ms INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE subtasks ADD COLUMN updated_at_ms INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE subtasks ADD COLUMN title_updated_at_ms INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE subtasks ADD COLUMN take_time_updated_at_ms INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE subtasks ADD COLUMN done_updated_at_ms INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE trusted_peers ADD COLUMN shared_key_b64 TEXT NOT NULL DEFAULT ''"
+        )
+        for (sql in alters) {
+            try {
+                db.execSQL(sql)
+            } catch (_: Exception) {
+            }
         }
-        try {
-            db.execSQL("ALTER TABLE trusted_peers ADD COLUMN shared_key_b64 TEXT NOT NULL DEFAULT ''")
+    }
+
+    override fun onDowngrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        onUpgrade(db, oldVersion, newVersion)
+    }
+
+    private fun unwrapIfNeeded(raw: String): String {
+        if (!raw.startsWith("ks1:")) return raw
+        return try {
+            SyncCipher.unwrapKeyFromStorage(raw)
         } catch (_: Exception) {
+            raw
         }
     }
 
@@ -265,27 +310,46 @@ class RamNotesDbHelper(context: Context) :
 
         val subtasksByTask = mutableMapOf<String, MutableList<SubTask>>()
         db.rawQuery(
-            "SELECT id, task_id, title, take_time_minutes, done, created_at_ms FROM subtasks",
+            """
+            SELECT id, task_id, title, take_time_minutes, done, created_at_ms,
+                   updated_at_ms, title_updated_at_ms, take_time_updated_at_ms, done_updated_at_ms
+            FROM subtasks
+            """.trimIndent(),
             null
         ).use { c ->
             while (c.moveToNext()) {
                 val taskId = c.getString(1)
                 val sub = SubTask(
                     id = c.getString(0),
-                    title = c.getString(2),
+                    title = unwrapIfNeeded(c.getString(2)),
                     takeTimeMinutes = c.getInt(3).coerceAtLeast(1),
                     done = c.getInt(4) != 0,
-                    createdAtMs = c.getLong(5)
+                    createdAtMs = c.getLong(5),
+                    updatedAtMs = c.getLong(6),
+                    titleUpdatedAtMs = c.getLong(7),
+                    takeTimeUpdatedAtMs = c.getLong(8),
+                    doneUpdatedAtMs = c.getLong(9)
                 )
                 subtasksByTask.getOrPut(taskId) { mutableListOf() }.add(sub)
+            }
+        }
+
+        val delSubsByTask = mutableMapOf<String, MutableList<DeletedSubTaskTombstone>>()
+        db.rawQuery("SELECT task_id, subtask_id, deleted_at_ms FROM deleted_subtasks", null).use { c ->
+            while (c.moveToNext()) {
+                val taskId = c.getString(0)
+                delSubsByTask.getOrPut(taskId) { mutableListOf() }
+                    .add(DeletedSubTaskTombstone(c.getString(1), c.getLong(2)))
             }
         }
 
         val tasksByBucket = mutableMapOf<String, MutableList<TaskNote>>()
         db.rawQuery(
             """
-            SELECT id, bucket_id, title, description, take_time_minutes,
-                   deadline_at_ms, created_at_ms, updated_at_ms, is_sub_notes_visible
+            SELECT id, bucket_id, title, description, take_time_minutes, manual_take_time,
+                   deadline_at_ms, created_at_ms, updated_at_ms, is_sub_notes_visible,
+                   title_updated_at_ms, description_updated_at_ms, take_time_updated_at_ms,
+                   deadline_updated_at_ms, bucket_updated_at_ms
             FROM tasks
             """.trimIndent(),
             null
@@ -295,30 +359,38 @@ class RamNotesDbHelper(context: Context) :
                 val bucketId = c.getString(1)
                 val task = TaskNote(
                     id = id,
-                    title = c.getString(2),
-                    description = c.getString(3),
+                    title = unwrapIfNeeded(c.getString(2)),
+                    description = unwrapIfNeeded(c.getString(3)),
                     takeTimeMinutes = c.getInt(4).coerceAtLeast(1),
-                    deadlineAtMs = c.getLong(5),
-                    createdAtMs = c.getLong(6),
-                    updatedAtMs = c.getLong(7),
-                    isSubNotesVisible = c.getInt(8) != 0,
-                    subtasks = subtasksByTask.remove(id).orEmpty()
+                    manualTakeTime = c.getInt(5) != 0,
+                    deadlineAtMs = c.getLong(6),
+                    createdAtMs = c.getLong(7),
+                    updatedAtMs = c.getLong(8),
+                    isSubNotesVisible = c.getInt(9) != 0,
+                    titleUpdatedAtMs = c.getLong(10),
+                    descriptionUpdatedAtMs = c.getLong(11),
+                    takeTimeUpdatedAtMs = c.getLong(12),
+                    deadlineUpdatedAtMs = c.getLong(13),
+                    bucketUpdatedAtMs = c.getLong(14),
+                    subtasks = subtasksByTask.remove(id).orEmpty(),
+                    deletedSubtasks = delSubsByTask.remove(id).orEmpty()
                 )
                 tasksByBucket.getOrPut(bucketId) { mutableListOf() }.add(task)
             }
         }
 
         val buckets = mutableListOf<TaskBucket>()
-        db.rawQuery("SELECT id, name, created_at_ms, updated_at_ms FROM buckets ORDER BY rowid ASC", null).use { c ->
+        db.rawQuery("SELECT id, name, created_at_ms, updated_at_ms, name_updated_at_ms FROM buckets ORDER BY rowid ASC", null).use { c ->
             while (c.moveToNext()) {
                 val id = c.getString(0)
                 buckets.add(
                     TaskBucket(
                         id = id,
-                        name = c.getString(1),
+                        name = unwrapIfNeeded(c.getString(1)),
                         tasks = tasksByBucket.remove(id).orEmpty(),
                         createdAtMs = c.getLong(2),
-                        updatedAtMs = c.getLong(3)
+                        updatedAtMs = c.getLong(3),
+                        nameUpdatedAtMs = c.getLong(4)
                     )
                 )
             }
@@ -334,7 +406,7 @@ class RamNotesDbHelper(context: Context) :
         ).use { c ->
             while (c.moveToNext()) {
                 val task = try {
-                    TaskNote.fromJson(JSONObject(c.getString(2)))
+                    TaskNote.fromJson(JSONObject(unwrapIfNeeded(c.getString(2))))
                 } catch (_: Exception) {
                     null
                 } ?: continue
@@ -342,7 +414,7 @@ class RamNotesDbHelper(context: Context) :
                     DeletedTaskEntry(
                         task = task,
                         bucketId = c.getString(0),
-                        bucketName = c.getString(1),
+                        bucketName = unwrapIfNeeded(c.getString(1)),
                         deletedAtMs = c.getLong(3)
                     )
                 )
@@ -378,6 +450,7 @@ class RamNotesDbHelper(context: Context) :
         val db = writableDatabase
         db.beginTransaction()
         try {
+            db.delete("deleted_subtasks", null, null)
             db.delete("subtasks", null, null)
             db.delete("tasks", null, null)
             db.delete("buckets", null, null)
@@ -391,11 +464,14 @@ class RamNotesDbHelper(context: Context) :
                     put("name", b.name)
                     put("created_at_ms", b.createdAtMs)
                     put("updated_at_ms", b.updatedAtMs)
+                    put("name_updated_at_ms", b.nameUpdatedAtMs)
                 }
                 db.insert("buckets", null, bCv)
 
                 for (t in b.tasks) {
-                    val manual = if (t.subtasks.isEmpty()) {
+                    val manual = if (t.manualTakeTime) {
+                        1
+                    } else if (t.subtasks.isEmpty()) {
                         if (t.takeTimeMinutes != TaskNote.DEFAULT_TAKE_TIME_MINUTES) 1 else 0
                     } else {
                         if (t.takeTimeMinutes > t.totalSubTasksMinutes) 1 else 0
@@ -410,6 +486,11 @@ class RamNotesDbHelper(context: Context) :
                         put("deadline_at_ms", t.deadlineAtMs)
                         put("created_at_ms", t.createdAtMs)
                         put("updated_at_ms", t.updatedAtMs)
+                        put("title_updated_at_ms", t.titleUpdatedAtMs)
+                        put("description_updated_at_ms", t.descriptionUpdatedAtMs)
+                        put("take_time_updated_at_ms", t.takeTimeUpdatedAtMs)
+                        put("deadline_updated_at_ms", t.deadlineUpdatedAtMs)
+                        put("bucket_updated_at_ms", t.bucketUpdatedAtMs)
                         put("is_sub_notes_visible", if (t.isSubNotesVisible) 1 else 0)
                     }
                     db.insert("tasks", null, tCv)
@@ -422,8 +503,21 @@ class RamNotesDbHelper(context: Context) :
                             put("take_time_minutes", s.takeTimeMinutes)
                             put("done", if (s.done) 1 else 0)
                             put("created_at_ms", s.createdAtMs)
+                            put("updated_at_ms", s.updatedAtMs)
+                            put("title_updated_at_ms", s.titleUpdatedAtMs)
+                            put("take_time_updated_at_ms", s.takeTimeUpdatedAtMs)
+                            put("done_updated_at_ms", s.doneUpdatedAtMs)
                         }
                         db.insert("subtasks", null, sCv)
+                    }
+
+                    for (ds in t.deletedSubtasks) {
+                        val dsCv = ContentValues().apply {
+                            put("task_id", t.id)
+                            put("subtask_id", ds.id)
+                            put("deleted_at_ms", ds.deletedAtMs)
+                        }
+                        db.insertWithOnConflict("deleted_subtasks", null, dsCv, SQLiteDatabase.CONFLICT_REPLACE)
                     }
                 }
             }
@@ -480,6 +574,6 @@ class RamNotesDbHelper(context: Context) :
 
     companion object {
         const val DB_NAME = "ram_notes.db"
-        const val DB_VERSION = 5
+        const val DB_VERSION = 7
     }
 }
