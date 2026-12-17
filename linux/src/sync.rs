@@ -1,8 +1,8 @@
 use crate::models::{now_ms, HotState};
-use crate::storage::{load_state, save_state};
+use crate::storage::{get_meta, load_state, open_db, query_data_version, save_state, set_meta};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -135,6 +135,12 @@ fn handle_client(mut stream: TcpStream, data_dir: &PathBuf, on_merged: &(dyn Fn(
                 write_http_json(&mut stream, "500 Internal Server Error", r#"{"error":"save failed"}"#);
                 return;
             }
+            if let Ok(peer) = stream.peer_addr() {
+                let ip = peer.ip().to_string();
+                if !ip.starts_with("127.") {
+                    set_meta(data_dir, "last_sync_peer", &format!("{ip}:{DEFAULT_SYNC_PORT}"));
+                }
+            }
             on_merged();
             if let Ok(json) = serde_json::to_string(&merged) {
                 write_http_json(&mut stream, "200 OK", &json);
@@ -194,4 +200,54 @@ pub fn sync_with_peer(peer_addr: &str, local: &HotState) -> Result<HotState, Str
     let remote: HotState = serde_json::from_str(resp_body)
         .map_err(|e| format!("Failed to parse peer state: {e}"))?;
     Ok(local.merge_with(&remote, now_ms()))
+}
+
+pub fn is_local_daemon_running(port: u16) -> bool {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok()
+}
+
+/// Headless background sync daemon (`ram-notes --daemon`):
+/// - Listens on 0.0.0.0:47474 with 0% idle CPU.
+/// - Watches ram_notes.db via PRAGMA data_version for GUI edits and pushes one-shot POST /sync.
+pub fn run_daemon(data_dir: &Path) {
+    let listener = match TcpListener::bind(("0.0.0.0", DEFAULT_SYNC_PORT)) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("ram-notes daemon: failed to bind {DEFAULT_SYNC_PORT}: {e}");
+            std::process::exit(1);
+        }
+    };
+
+    // Watcher thread: detects writes from other processes (GUI) via PRAGMA data_version
+    let watch_dir = data_dir.to_path_buf();
+    std::thread::spawn(move || {
+        let Ok(conn) = open_db(&watch_dir) else {
+            return;
+        };
+        let mut last_ver = query_data_version(&conn);
+        loop {
+            std::thread::sleep(Duration::from_millis(500));
+            let ver = query_data_version(&conn);
+            if ver != last_ver {
+                last_ver = ver;
+                if let Some(peer) = get_meta(&watch_dir, "last_sync_peer") {
+                    if !peer.trim().is_empty() {
+                        let local = load_state(&watch_dir);
+                        if let Ok(merged) = sync_with_peer(&peer, &local) {
+                            let _ = save_state(&watch_dir, &merged);
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    for incoming in listener.incoming() {
+        let Ok(stream) = incoming else { continue };
+        let dir = data_dir.to_path_buf();
+        std::thread::spawn(move || {
+            handle_client(stream, &dir, &|| {});
+        });
+    }
 }

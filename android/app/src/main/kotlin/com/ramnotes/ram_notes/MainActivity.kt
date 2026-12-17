@@ -124,6 +124,7 @@ class MainActivity : Activity() {
         if (editingBucketId == null) {
             renderBuckets(currentState)
         }
+        LanSyncManager.triggerAutoPush(this, repo)
     }
 
     override fun onStop() {
@@ -649,32 +650,19 @@ class MainActivity : Activity() {
             gravity = android.view.Gravity.CENTER
             setOnClickListener {
                 if (LanSyncManager.isServerRunning()) {
-                    LanSyncManager.stopServer()
-                    refreshLabel()
+                    SyncForegroundService.stop(this@MainActivity)
+                    text = "Start Phone Sync Server"
                     statusTv.text = "Server stopped"
                 } else {
-                    LanSyncManager.startServer(
-                        repo = repo,
-                        port = port,
-                        onMerged = {
-                            mainHandler.post {
-                                if (!isDestroyed) {
-                                    currentState = repo.loadState()
-                                    renderBuckets(currentState)
-                                    statusTv.text = "Synced from laptop!"
-                                }
-                            }
-                        },
-                        onError = { msg ->
-                            mainHandler.post {
-                                if (!isDestroyed) {
-                                    statusTv.text = msg
-                                }
-                            }
-                        }
-                    )
-                    refreshLabel()
-                    statusTv.text = "Server listening on $localIp:$port"
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                        android.content.pm.PackageManager.PERMISSION_GRANTED
+                    ) {
+                        requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 402)
+                    }
+                    SyncForegroundService.start(this@MainActivity)
+                    text = "Stop Phone Sync Server"
+                    statusTv.text = "Background listener active on $localIp:$port"
                 }
             }
         }

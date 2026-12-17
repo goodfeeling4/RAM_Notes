@@ -1,5 +1,6 @@
 package com.ramnotes.ram_notes.data
 
+import android.content.Context
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
@@ -148,6 +149,16 @@ object LanSyncManager {
                     writeHttpJson(sock, "404 Not Found", """{"error":"not found"}""")
                 }
             }
+        }
+    }
+
+    fun triggerAutoPush(context: Context, repo: RamNotesRepository) {
+        val prefs = context.getSharedPreferences("ram_notes_sync", Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("auto_sync_enabled", true)) return
+        val peer = prefs.getString("last_peer", null)?.trim().orEmpty()
+        if (peer.isEmpty()) return
+        thread(isDaemon = true, name = "RamNotesAutoPush") {
+            syncWithPeer(peer, repo)
         }
     }
 

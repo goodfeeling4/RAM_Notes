@@ -1,6 +1,8 @@
 use crate::editor::open_task_editor;
 use crate::models::{new_id, now_ms, sort_subtasks_in_place, HotState, TaskBucket, ThemePreference};
-use crate::storage::{default_data_dir, load_state, save_state};
+use crate::storage::{
+    default_data_dir, get_meta, load_state, open_db, query_data_version, save_state, set_meta,
+};
 use crate::style::build_css;
 use crate::timer_window::{create_timer_window, TimerWindowHandle};
 use gtk4::prelude::*;
@@ -182,6 +184,32 @@ pub fn run(start_timer_only: bool) {
                     ThemePreference::Ink => "Paper",
                 });
                 ctx.timer_handle.refresh();
+            });
+        }
+
+        // Watch ram_notes.db via PRAGMA data_version for external daemon sync merges
+        {
+            let ctx = ctx.clone();
+            let win_weak = main_window.downgrade();
+            let watch_conn = open_db(&ctx.data_dir).ok();
+            let last_ver = Rc::new(RefCell::new(
+                watch_conn.as_ref().map(query_data_version).unwrap_or(0),
+            ));
+            gtk4::glib::timeout_add_local(std::time::Duration::from_millis(400), move || {
+                if win_weak.upgrade().is_none() {
+                    return gtk4::glib::ControlFlow::Break;
+                }
+                if let Some(conn) = &watch_conn {
+                    let ver = query_data_version(conn);
+                    let mut prev = last_ver.borrow_mut();
+                    if ver != *prev {
+                        *prev = ver;
+                        let reloaded = load_state(&ctx.data_dir);
+                        *ctx.state.borrow_mut() = reloaded;
+                        render(&ctx);
+                    }
+                }
+                gtk4::glib::ControlFlow::Continue
             });
         }
 
@@ -734,12 +762,26 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
     let qr_payload = format!("{local_ip}:{port}");
     let qr_box = build_qr_widget(&qr_payload);
 
+    let daemon_active = crate::sync::is_local_daemon_running(port);
     let server_handle: Rc<RefCell<Option<crate::sync::SyncServerHandle>>> =
         Rc::new(RefCell::new(None));
-    let server_btn = Button::with_label("Start Laptop Sync Server");
-    server_btn.add_css_class("pill-btn");
+    let server_btn = Button::with_label(if daemon_active {
+        "Background Daemon Active (47474)"
+    } else {
+        "Start Laptop Sync Server"
+    });
+    if daemon_active {
+        server_btn.add_css_class("pill-btn-active");
+        server_btn.set_sensitive(false);
+    } else {
+        server_btn.add_css_class("pill-btn");
+    }
 
-    let status_lbl = Label::new(Some("Idle"));
+    let status_lbl = Label::new(Some(if daemon_active {
+        "ram-notes --daemon is listening on port 47474"
+    } else {
+        "Idle"
+    }));
     status_lbl.set_halign(Align::Start);
     status_lbl.set_wrap(true);
     status_lbl.add_css_class("muted-label");
@@ -806,7 +848,10 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
 
     let peer_row = GtkBox::new(Orientation::Horizontal, 8);
     let peer_entry = Entry::new();
-    peer_entry.set_text(&format!("192.168.43.1:{port}"));
+    let saved_peer = get_meta(&ctx.data_dir, "last_sync_peer")
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("192.168.43.1:{port}"));
+    peer_entry.set_text(&saved_peer);
     peer_entry.set_hexpand(true);
 
     let sync_now_btn = Button::with_label("Sync Now");
@@ -829,6 +874,7 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
             btn.set_sensitive(false);
             status_lbl.set_text(&format!("Syncing with {addr}..."));
 
+            let addr_c = addr.clone();
             let (tx, rx) = std::sync::mpsc::channel::<Result<HotState, String>>();
             std::thread::spawn(move || {
                 let res = crate::sync::sync_with_peer(&addr, &local_snapshot);
@@ -845,6 +891,7 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
                 }
                 match rx.try_recv() {
                     Ok(Ok(merged)) => {
+                        set_meta(&ctx_done.data_dir, "last_sync_peer", &addr_c);
                         let _ = save_state(&ctx_done.data_dir, &merged);
                         *ctx_done.state.borrow_mut() = merged;
                         render(&ctx_done);

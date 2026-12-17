@@ -9,6 +9,7 @@ class RamNotesRepository(
     private val hotStore: HotStateStore,
     private val onTasksMutated: () -> Unit = {},
     private val onTimerMutated: () -> Unit = {},
+    private val onLocalAutoSync: () -> Unit = {},
     private val nowProvider: () -> Long = { System.currentTimeMillis() }
 ) {
     private val seq = AtomicInteger(0)
@@ -302,8 +303,13 @@ class RamNotesRepository(
         }
     }
 
-    fun mergeRemoteState(remote: HotState): HotState = mutate { state, nowMs ->
-        state.mergeWith(remote, nowMs)
+    fun mergeRemoteState(remote: HotState): HotState {
+        val updated = hotStore.update { state, nowMs ->
+            state.mergeWith(remote, nowMs)
+        }
+        onTasksMutated()
+        onTimerMutated()
+        return updated
     }
 
     fun toggleTaskSubNotes(taskId: String, bucketId: String? = null): HotState = mutate { state, _ ->
@@ -382,12 +388,14 @@ class RamNotesRepository(
     private fun mutate(transform: (HotState, Long) -> HotState): HotState {
         val updated = hotStore.update(transform = transform)
         onTasksMutated()
+        onLocalAutoSync()
         return updated
     }
 
     private fun mutateTimer(transform: (HotState, Long) -> HotState): HotState {
         val updated = hotStore.update(transform = transform)
         onTimerMutated()
+        onLocalAutoSync()
         return updated
     }
 
@@ -398,11 +406,17 @@ class RamNotesRepository(
         fun getInstance(context: Context): RamNotesRepository {
             val appCtx = context.applicationContext
             return instance ?: synchronized(this) {
-                instance ?: RamNotesRepository(
-                    hotStore = HotStateStore(appCtx.filesDir),
-                    onTasksMutated = { RamNotesWidgetProvider.updateTaskListWidgets(appCtx) },
-                    onTimerMutated = { TimerWidgetProvider.updateTimerWidgets(appCtx) }
-                ).also { instance = it }
+                instance ?: run {
+                    lateinit var repoRef: RamNotesRepository
+                    val dbHelper = RamNotesDbHelper(appCtx)
+                    repoRef = RamNotesRepository(
+                        hotStore = HotStateStore(appCtx.filesDir, dbHelper = dbHelper),
+                        onTasksMutated = { RamNotesWidgetProvider.updateTaskListWidgets(appCtx) },
+                        onTimerMutated = { TimerWidgetProvider.updateTimerWidgets(appCtx) },
+                        onLocalAutoSync = { LanSyncManager.triggerAutoPush(appCtx, repoRef) }
+                    )
+                    repoRef
+                }.also { instance = it }
             }
         }
     }
