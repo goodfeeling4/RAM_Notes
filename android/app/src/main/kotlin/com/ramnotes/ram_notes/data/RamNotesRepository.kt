@@ -7,6 +7,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class RamNotesRepository(
     private val hotStore: HotStateStore,
+    private val dbHelper: RamNotesDbHelper? = null,
     private val onTasksMutated: () -> Unit = {},
     private val onTimerMutated: () -> Unit = {},
     private val onLocalAutoSync: () -> Unit = {},
@@ -315,6 +316,37 @@ class RamNotesRepository(
         }
     }
 
+    fun getMeta(key: String): String? = dbHelper?.getMeta(key)
+
+    fun setMeta(key: String, value: String) {
+        dbHelper?.setMeta(key, value)
+    }
+
+    fun listTrustedPeers(): List<RamNotesDbHelper.TrustedPeer> =
+        dbHelper?.listTrustedPeers().orEmpty()
+
+    fun getTrustedPeerKeys(deviceId: String): Pair<String, String>? =
+        dbHelper?.getTrustedPeerKeys(deviceId)
+
+    fun getTrustedPeerPubKey(deviceId: String): String? =
+        dbHelper?.getTrustedPeerPubKey(deviceId)
+
+    fun upsertTrustedPeer(peer: RamNotesDbHelper.TrustedPeer) {
+        dbHelper?.upsertTrustedPeer(peer)
+    }
+
+    fun revokeTrustedPeer(deviceId: String) {
+        dbHelper?.revokeTrustedPeer(deviceId)
+    }
+
+    fun regenerateDeviceKeys() {
+        dbHelper?.clearTrustedPeers()
+        DeviceIdentity.regenerate()
+    }
+
+    fun checkAndRecordNonce(nonce: String, nowMs: Long, ttlMs: Long): Boolean =
+        dbHelper?.checkAndRecordNonce(nonce, nowMs, ttlMs) ?: true
+
     fun mergeRemoteState(remote: HotState): HotState {
         val updated = hotStore.update { state, nowMs ->
             state.mergeWith(remote, nowMs)
@@ -423,6 +455,7 @@ class RamNotesRepository(
                     val dbHelper = RamNotesDbHelper(appCtx)
                     repoRef = RamNotesRepository(
                         hotStore = HotStateStore(appCtx.filesDir, dbHelper = dbHelper),
+                        dbHelper = dbHelper,
                         onTasksMutated = { RamNotesWidgetProvider.updateTaskListWidgets(appCtx) },
                         onTimerMutated = { TimerWidgetProvider.updateTimerWidgets(appCtx) },
                         onLocalAutoSync = { LanSyncManager.triggerAutoPush(appCtx, repoRef) }

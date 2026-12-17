@@ -88,6 +88,25 @@ class RamNotesDbHelper(context: Context) :
         )
         db.execSQL(
             """
+            CREATE TABLE IF NOT EXISTS trusted_peers (
+                device_id TEXT PRIMARY KEY,
+                label TEXT NOT NULL,
+                public_key_b64 TEXT NOT NULL,
+                shared_key_b64 TEXT NOT NULL DEFAULT '',
+                paired_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS seen_nonces (
+                nonce TEXT PRIMARY KEY,
+                expires_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
             CREATE TABLE IF NOT EXISTS app_meta (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -100,6 +119,10 @@ class RamNotesDbHelper(context: Context) :
         onCreate(db)
         try {
             db.execSQL("ALTER TABLE buckets ADD COLUMN updated_at_ms INTEGER NOT NULL DEFAULT 0")
+        } catch (_: Exception) {
+        }
+        try {
+            db.execSQL("ALTER TABLE trusted_peers ADD COLUMN shared_key_b64 TEXT NOT NULL DEFAULT ''")
         } catch (_: Exception) {
         }
     }
@@ -125,6 +148,86 @@ class RamNotesDbHelper(context: Context) :
             put("value", value)
         }
         db.insertWithOnConflict("app_meta", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    data class TrustedPeer(
+        val deviceId: String,
+        val label: String,
+        val publicKeyB64: String,
+        val sharedKeyB64: String = "",
+        val pairedAtMs: Long
+    )
+
+    fun listTrustedPeers(): List<TrustedPeer> {
+        val db = readableDatabase
+        val out = mutableListOf<TrustedPeer>()
+        db.rawQuery(
+            "SELECT device_id, label, public_key_b64, shared_key_b64, paired_at_ms FROM trusted_peers ORDER BY paired_at_ms DESC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(
+                    TrustedPeer(
+                        deviceId = c.getString(0),
+                        label = c.getString(1),
+                        publicKeyB64 = c.getString(2),
+                        sharedKeyB64 = c.getString(3),
+                        pairedAtMs = c.getLong(4)
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun getTrustedPeerKeys(deviceId: String): Pair<String, String>? {
+        val db = readableDatabase
+        db.rawQuery(
+            "SELECT public_key_b64, shared_key_b64 FROM trusted_peers WHERE device_id = ?",
+            arrayOf(deviceId)
+        ).use { c ->
+            return if (c.moveToFirst()) (c.getString(0) to c.getString(1)) else null
+        }
+    }
+
+    fun getTrustedPeerPubKey(deviceId: String): String? = getTrustedPeerKeys(deviceId)?.first
+
+    fun upsertTrustedPeer(peer: TrustedPeer) {
+        val db = writableDatabase
+        val cv = ContentValues().apply {
+            put("device_id", peer.deviceId)
+            put("label", peer.label)
+            put("public_key_b64", peer.publicKeyB64)
+            put("shared_key_b64", peer.sharedKeyB64)
+            put("paired_at_ms", peer.pairedAtMs)
+        }
+        db.insertWithOnConflict("trusted_peers", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun revokeTrustedPeer(deviceId: String) {
+        writableDatabase.delete("trusted_peers", "device_id = ?", arrayOf(deviceId))
+    }
+
+    fun clearTrustedPeers() {
+        writableDatabase.delete("trusted_peers", null, null)
+        writableDatabase.delete("app_meta", "key = ?", arrayOf("last_sync_peer_id"))
+        writableDatabase.delete("app_meta", "key = ?", arrayOf("ecdh_priv_b64"))
+        writableDatabase.delete("app_meta", "key = ?", arrayOf("ecdh_pub_b64"))
+    }
+
+    @Synchronized
+    fun checkAndRecordNonce(nonce: String, nowMs: Long, ttlMs: Long): Boolean {
+        if (nonce.isBlank()) return false
+        val db = writableDatabase
+        db.delete("seen_nonces", "expires_at_ms < ?", arrayOf(nowMs.toString()))
+        db.rawQuery("SELECT COUNT(*) FROM seen_nonces WHERE nonce = ?", arrayOf(nonce)).use { c ->
+            if (c.moveToFirst() && c.getLong(0) > 0L) return false
+        }
+        val cv = ContentValues().apply {
+            put("nonce", nonce)
+            put("expires_at_ms", nowMs + ttlMs)
+        }
+        return db.insert("seen_nonces", null, cv) != -1L
     }
 
     fun readState(): HotState {
@@ -377,6 +480,6 @@ class RamNotesDbHelper(context: Context) :
 
     companion object {
         const val DB_NAME = "ram_notes.db"
-        const val DB_VERSION = 2
+        const val DB_VERSION = 5
     }
 }

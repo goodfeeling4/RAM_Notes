@@ -31,7 +31,13 @@ pub fn db_path(dir: &Path) -> PathBuf {
 
 pub fn open_db(dir: &Path) -> rusqlite::Result<Connection> {
     let _ = fs::create_dir_all(dir);
-    let conn = Connection::open(db_path(dir))?;
+    let path = db_path(dir);
+    let conn = Connection::open(&path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    }
     conn.execute_batch(
         "PRAGMA journal_mode=WAL;
          PRAGMA synchronous=NORMAL;
@@ -86,6 +92,17 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             task_id TEXT PRIMARY KEY,
             purged_at_ms INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS trusted_peers (
+            device_id TEXT PRIMARY KEY,
+            label TEXT NOT NULL,
+            public_key_b64 TEXT NOT NULL,
+            shared_key_b64 TEXT NOT NULL DEFAULT '',
+            paired_at_ms INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS seen_nonces (
+            nonce TEXT PRIMARY KEY,
+            expires_at_ms INTEGER NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS app_meta (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
@@ -93,6 +110,10 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     )?;
     let _ = conn.execute(
         "ALTER TABLE buckets ADD COLUMN updated_at_ms INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE trusted_peers ADD COLUMN shared_key_b64 TEXT NOT NULL DEFAULT ''",
         [],
     );
     Ok(())
@@ -121,6 +142,118 @@ pub fn set_meta(dir: &Path, key: &str, value: &str) {
             params![key, value],
         );
     }
+}
+
+pub fn delete_meta(dir: &Path, key: &str) {
+    if let Ok(conn) = open_db(dir) {
+        let _ = conn.execute("DELETE FROM app_meta WHERE key = ?1", params![key]);
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TrustedPeer {
+    pub device_id: String,
+    pub label: String,
+    pub public_key_b64: String,
+    pub shared_key_b64: String,
+    pub paired_at_ms: i64,
+}
+
+pub fn list_trusted_peers(dir: &Path) -> Vec<TrustedPeer> {
+    let Ok(conn) = open_db(dir) else {
+        return Vec::new();
+    };
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT device_id, label, public_key_b64, shared_key_b64, paired_at_ms FROM trusted_peers ORDER BY paired_at_ms DESC",
+    ) else {
+        return Vec::new();
+    };
+    let rows = stmt.query_map([], |r| {
+        Ok(TrustedPeer {
+            device_id: r.get(0)?,
+            label: r.get(1)?,
+            public_key_b64: r.get(2)?,
+            shared_key_b64: r.get(3)?,
+            paired_at_ms: r.get(4)?,
+        })
+    });
+    match rows {
+        Ok(iter) => iter.flatten().collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+pub fn get_trusted_peer_keys(dir: &Path, device_id: &str) -> Option<(String, String)> {
+    let conn = open_db(dir).ok()?;
+    conn.query_row(
+        "SELECT public_key_b64, shared_key_b64 FROM trusted_peers WHERE device_id = ?1",
+        params![device_id],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+    )
+    .ok()
+}
+
+pub fn get_trusted_peer_pubkey(dir: &Path, device_id: &str) -> Option<String> {
+    get_trusted_peer_keys(dir, device_id).map(|(pk, _)| pk)
+}
+
+pub fn upsert_trusted_peer(dir: &Path, peer: &TrustedPeer) {
+    if let Ok(conn) = open_db(dir) {
+        let _ = conn.execute(
+            "INSERT INTO trusted_peers(device_id, label, public_key_b64, shared_key_b64, paired_at_ms)
+             VALUES(?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(device_id) DO UPDATE SET
+               label = excluded.label,
+               public_key_b64 = excluded.public_key_b64,
+               shared_key_b64 = excluded.shared_key_b64,
+               paired_at_ms = excluded.paired_at_ms",
+            params![
+                peer.device_id,
+                peer.label,
+                peer.public_key_b64,
+                peer.shared_key_b64,
+                peer.paired_at_ms
+            ],
+        );
+    }
+}
+
+pub fn revoke_trusted_peer(dir: &Path, device_id: &str) {
+    if let Ok(conn) = open_db(dir) {
+        let _ = conn.execute("DELETE FROM trusted_peers WHERE device_id = ?1", params![device_id]);
+    }
+}
+
+pub fn clear_trusted_peers(dir: &Path) {
+    if let Ok(conn) = open_db(dir) {
+        let _ = conn.execute("DELETE FROM trusted_peers", []);
+        let _ = conn.execute("DELETE FROM app_meta WHERE key = 'last_sync_peer_id'", []);
+    }
+}
+
+pub fn check_and_record_nonce_db(dir: &Path, nonce: &str, now_ms: i64, ttl_ms: i64) -> bool {
+    if nonce.trim().is_empty() {
+        return false;
+    }
+    let Ok(conn) = open_db(dir) else {
+        return false;
+    };
+    let _ = conn.execute("DELETE FROM seen_nonces WHERE expires_at_ms < ?1", params![now_ms]);
+    let exists: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM seen_nonces WHERE nonce = ?1",
+            params![nonce],
+            |r| r.get(0),
+        )
+        .unwrap_or(1);
+    if exists > 0 {
+        return false;
+    }
+    conn.execute(
+        "INSERT INTO seen_nonces(nonce, expires_at_ms) VALUES(?1, ?2)",
+        params![nonce, now_ms + ttl_ms],
+    )
+    .is_ok()
 }
 
 pub fn load_state(dir: &Path) -> HotState {
