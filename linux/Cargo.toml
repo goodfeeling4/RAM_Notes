@@ -11,6 +11,10 @@ serde_json = "1.0"
 chrono = { version = "0.4", features = ["clock"] }
 qrcode = { version = "0.14", default-features = false }
 rusqlite = "0.32"
+p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
+sha2 = "0.10"
+base64 = "0.22"
+rand_core = { version = "0.6", features = ["getrandom"] }
 
 [profile.release]
 opt-level = "z"

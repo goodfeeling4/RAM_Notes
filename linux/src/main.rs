@@ -1,4 +1,5 @@
 mod app;
+mod crypto;
 mod editor;
 mod models;
 mod storage;

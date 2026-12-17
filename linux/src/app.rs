@@ -1,7 +1,8 @@
 use crate::editor::open_task_editor;
 use crate::models::{new_id, now_ms, sort_subtasks_in_place, HotState, TaskBucket, ThemePreference};
 use crate::storage::{
-    default_data_dir, get_meta, load_state, open_db, query_data_version, save_state, set_meta,
+    default_data_dir, get_meta, list_trusted_peers, load_state, open_db, query_data_version,
+    revoke_trusted_peer, save_state, set_meta,
 };
 use crate::style::build_css;
 use crate::timer_window::{create_timer_window, TimerWindowHandle};
@@ -747,8 +748,9 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
     info_lbl.set_wrap(true);
     info_lbl.add_css_class("muted-label");
 
-    let qr_payload = format!("{local_ip}:{port}");
-    let qr_box = build_qr_widget(&qr_payload);
+    let qr_payload = crate::sync::create_pairing_uri(&ctx.data_dir, &local_ip, port)
+        .unwrap_or_else(|_| format!("{local_ip}:{port}"));
+    let qr_box = build_qr_widget(&qr_payload, &format!("{local_ip}:{port} (2m one-time pair QR)"));
 
     let daemon_active = crate::sync::is_local_daemon_running(port);
     let server_handle: Rc<RefCell<Option<crate::sync::SyncServerHandle>>> =
@@ -863,9 +865,10 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
             status_lbl.set_text(&format!("Syncing with {addr}..."));
 
             let addr_c = addr.clone();
+            let dir_sync = ctx_c.data_dir.clone();
             let (tx, rx) = std::sync::mpsc::channel::<Result<HotState, String>>();
             std::thread::spawn(move || {
-                let res = crate::sync::sync_with_peer(&addr, &local_snapshot);
+                let res = crate::sync::sync_with_peer(&dir_sync, &addr, &local_snapshot);
                 let _ = tx.send(res);
             });
 
@@ -915,18 +918,55 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
         });
     }
 
+    let peers_lbl = Label::new(Some("Trusted Paired Devices:"));
+    peers_lbl.set_halign(Align::Start);
+    peers_lbl.add_css_class("muted-label");
+
+    let peers_box = GtkBox::new(Orientation::Vertical, 4);
+    let peers = list_trusted_peers(&ctx.data_dir);
+    if peers.is_empty() {
+        let none_lbl = Label::new(Some("No paired devices yet · Scan QR on phone"));
+        none_lbl.set_halign(Align::Start);
+        none_lbl.add_css_class("muted-label");
+        peers_box.append(&none_lbl);
+    } else {
+        for peer in peers {
+            let p_row = GtkBox::new(Orientation::Horizontal, 6);
+            let p_lbl = Label::new(Some(&format!("{} ({})", peer.label, peer.device_id)));
+            p_lbl.set_hexpand(true);
+            p_lbl.set_halign(Align::Start);
+            p_lbl.add_css_class("muted-label");
+
+            let revoke_btn = Button::with_label("Revoke");
+            revoke_btn.add_css_class("pill-btn");
+            revoke_btn.add_css_class("danger-btn");
+            let d_id = peer.device_id.clone();
+            let dir_r = ctx.data_dir.clone();
+            let row_ref = p_row.clone();
+            revoke_btn.connect_clicked(move |_| {
+                revoke_trusted_peer(&dir_r, &d_id);
+                row_ref.set_visible(false);
+            });
+            p_row.append(&p_lbl);
+            p_row.append(&revoke_btn);
+            peers_box.append(&p_row);
+        }
+    }
+
     root.append(&info_lbl);
     root.append(&qr_box);
     root.append(&server_btn);
     root.append(&peer_lbl);
     root.append(&peer_row);
+    root.append(&peers_lbl);
+    root.append(&peers_box);
     root.append(&status_lbl);
 
     win.set_child(Some(&root));
     win.present();
 }
 
-fn build_qr_widget(payload: &str) -> GtkBox {
+fn build_qr_widget(payload: &str, caption: &str) -> GtkBox {
     let container = GtkBox::new(Orientation::Vertical, 4);
     container.set_halign(Align::Center);
 
@@ -966,7 +1006,7 @@ fn build_qr_widget(payload: &str) -> GtkBox {
         container.append(&area);
     }
 
-    let hint = Label::new(Some(&format!("Scan on mobile: {payload}")));
+    let hint = Label::new(Some(caption));
     hint.add_css_class("muted-label");
     hint.set_halign(Align::Center);
     container.append(&hint);

@@ -86,6 +86,12 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             task_id TEXT PRIMARY KEY,
             purged_at_ms INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS trusted_peers (
+            device_id TEXT PRIMARY KEY,
+            label TEXT NOT NULL,
+            public_key_b64 TEXT NOT NULL,
+            paired_at_ms INTEGER NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS app_meta (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
@@ -120,6 +126,73 @@ pub fn set_meta(dir: &Path, key: &str, value: &str) {
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![key, value],
         );
+    }
+}
+
+pub fn delete_meta(dir: &Path, key: &str) {
+    if let Ok(conn) = open_db(dir) {
+        let _ = conn.execute("DELETE FROM app_meta WHERE key = ?1", params![key]);
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TrustedPeer {
+    pub device_id: String,
+    pub label: String,
+    pub public_key_b64: String,
+    pub paired_at_ms: i64,
+}
+
+pub fn list_trusted_peers(dir: &Path) -> Vec<TrustedPeer> {
+    let Ok(conn) = open_db(dir) else {
+        return Vec::new();
+    };
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT device_id, label, public_key_b64, paired_at_ms FROM trusted_peers ORDER BY paired_at_ms DESC",
+    ) else {
+        return Vec::new();
+    };
+    let rows = stmt.query_map([], |r| {
+        Ok(TrustedPeer {
+            device_id: r.get(0)?,
+            label: r.get(1)?,
+            public_key_b64: r.get(2)?,
+            paired_at_ms: r.get(3)?,
+        })
+    });
+    match rows {
+        Ok(iter) => iter.flatten().collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+pub fn get_trusted_peer_pubkey(dir: &Path, device_id: &str) -> Option<String> {
+    let conn = open_db(dir).ok()?;
+    conn.query_row(
+        "SELECT public_key_b64 FROM trusted_peers WHERE device_id = ?1",
+        params![device_id],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+}
+
+pub fn upsert_trusted_peer(dir: &Path, peer: &TrustedPeer) {
+    if let Ok(conn) = open_db(dir) {
+        let _ = conn.execute(
+            "INSERT INTO trusted_peers(device_id, label, public_key_b64, paired_at_ms)
+             VALUES(?1, ?2, ?3, ?4)
+             ON CONFLICT(device_id) DO UPDATE SET
+               label = excluded.label,
+               public_key_b64 = excluded.public_key_b64,
+               paired_at_ms = excluded.paired_at_ms",
+            params![peer.device_id, peer.label, peer.public_key_b64, peer.paired_at_ms],
+        );
+    }
+}
+
+pub fn revoke_trusted_peer(dir: &Path, device_id: &str) {
+    if let Ok(conn) = open_db(dir) {
+        let _ = conn.execute("DELETE FROM trusted_peers WHERE device_id = ?1", params![device_id]);
     }
 }
 

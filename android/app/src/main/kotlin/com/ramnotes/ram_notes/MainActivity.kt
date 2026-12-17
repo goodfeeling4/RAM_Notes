@@ -685,11 +685,58 @@ class MainActivity : Activity() {
             isSingleLine = true
         }
 
+        val peersHeader = TextView(this).apply {
+            text = "Trusted Paired Devices:"
+            setTextColor(getColor(R.color.text_secondary))
+            textSize = 12f
+            setPadding(0, (14 * dp).toInt(), 0, (4 * dp).toInt())
+        }
+        val peersContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val trustedPeers = repo.listTrustedPeers()
+        if (trustedPeers.isEmpty()) {
+            peersContainer.addView(TextView(this).apply {
+                text = "No paired devices · Tap Scan QR"
+                setTextColor(getColor(R.color.text_dimmed))
+                textSize = 12f
+            })
+        } else {
+            for (tp in trustedPeers) {
+                val pRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    setPadding(0, (4 * dp).toInt(), 0, (4 * dp).toInt())
+                }
+                val pTv = TextView(this).apply {
+                    text = "${tp.label} (${tp.deviceId})"
+                    setTextColor(getColor(R.color.text_primary))
+                    textSize = 12f
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                val revokeBtn = TextView(this).apply {
+                    text = "Revoke"
+                    setTextColor(getColor(R.color.accent))
+                    textSize = 12f
+                    setPadding((10 * dp).toInt(), (4 * dp).toInt(), (10 * dp).toInt(), (4 * dp).toInt())
+                    setOnClickListener {
+                        repo.revokeTrustedPeer(tp.deviceId)
+                        pRow.visibility = View.GONE
+                    }
+                }
+                pRow.addView(pTv)
+                pRow.addView(revokeBtn)
+                peersContainer.addView(pRow)
+            }
+        }
+
         container.addView(infoTv)
         container.addView(statusTv)
         container.addView(serverBtn)
         container.addView(peerLabel)
         container.addView(peerInput)
+        container.addView(peersHeader)
+        container.addView(peersContainer)
 
         val dialog = AlertDialog.Builder(this)
             .setTitle("Hotspot / LAN Sync")
@@ -736,19 +783,32 @@ class MainActivity : Activity() {
         if (requestCode == REQ_SCAN_QR && resultCode == RESULT_OK) {
             val scanned = data?.getStringExtra(QrScanActivity.EXTRA_QR_TEXT)?.trim().orEmpty()
             if (scanned.isNotEmpty()) {
-                getSharedPreferences("ram_notes_sync", Context.MODE_PRIVATE)
-                    .edit()
-                    .putString("last_peer", scanned)
-                    .apply()
-                Toast.makeText(this, "Syncing with $scanned...", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Pairing & syncing...", Toast.LENGTH_SHORT).show()
                 Thread {
-                    val res = LanSyncManager.syncWithPeer(scanned, repo)
+                    val peerAddr = if (scanned.startsWith("ramnotes://")) {
+                        val pairRes = LanSyncManager.pairWithQrUri(scanned, repo)
+                        if (pairRes.isFailure) {
+                            val errMsg = pairRes.exceptionOrNull()?.message ?: "Pairing failed"
+                            mainHandler.post {
+                                if (!isDestroyed) Toast.makeText(this, errMsg, Toast.LENGTH_LONG).show()
+                            }
+                            return@Thread
+                        }
+                        pairRes.getOrThrow()
+                    } else {
+                        scanned
+                    }
+                    getSharedPreferences("ram_notes_sync", Context.MODE_PRIVATE)
+                        .edit()
+                        .putString("last_peer", peerAddr)
+                        .apply()
+                    val res = LanSyncManager.syncWithPeer(peerAddr, repo)
                     mainHandler.post {
                         if (isDestroyed) return@post
                         res.onSuccess { merged ->
                             currentState = merged
                             renderBuckets(merged)
-                            Toast.makeText(this, "Synced with $scanned!", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(this, "Paired & synced with $peerAddr!", Toast.LENGTH_SHORT).show()
                         }.onFailure { err ->
                             Toast.makeText(this, err.message ?: "Sync failed", Toast.LENGTH_LONG).show()
                         }

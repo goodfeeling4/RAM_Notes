@@ -88,6 +88,16 @@ class RamNotesDbHelper(context: Context) :
         )
         db.execSQL(
             """
+            CREATE TABLE IF NOT EXISTS trusted_peers (
+                device_id TEXT PRIMARY KEY,
+                label TEXT NOT NULL,
+                public_key_b64 TEXT NOT NULL,
+                paired_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
             CREATE TABLE IF NOT EXISTS app_meta (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -125,6 +135,52 @@ class RamNotesDbHelper(context: Context) :
             put("value", value)
         }
         db.insertWithOnConflict("app_meta", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    data class TrustedPeer(
+        val deviceId: String,
+        val label: String,
+        val publicKeyB64: String,
+        val pairedAtMs: Long
+    )
+
+    fun listTrustedPeers(): List<TrustedPeer> {
+        val db = readableDatabase
+        val out = mutableListOf<TrustedPeer>()
+        db.rawQuery(
+            "SELECT device_id, label, public_key_b64, paired_at_ms FROM trusted_peers ORDER BY paired_at_ms DESC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(TrustedPeer(c.getString(0), c.getString(1), c.getString(2), c.getLong(3)))
+            }
+        }
+        return out
+    }
+
+    fun getTrustedPeerPubKey(deviceId: String): String? {
+        val db = readableDatabase
+        db.rawQuery(
+            "SELECT public_key_b64 FROM trusted_peers WHERE device_id = ?",
+            arrayOf(deviceId)
+        ).use { c ->
+            return if (c.moveToFirst()) c.getString(0) else null
+        }
+    }
+
+    fun upsertTrustedPeer(peer: TrustedPeer) {
+        val db = writableDatabase
+        val cv = ContentValues().apply {
+            put("device_id", peer.deviceId)
+            put("label", peer.label)
+            put("public_key_b64", peer.publicKeyB64)
+            put("paired_at_ms", peer.pairedAtMs)
+        }
+        db.insertWithOnConflict("trusted_peers", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun revokeTrustedPeer(deviceId: String) {
+        writableDatabase.delete("trusted_peers", "device_id = ?", arrayOf(deviceId))
     }
 
     fun readState(): HotState {
@@ -377,6 +433,6 @@ class RamNotesDbHelper(context: Context) :
 
     companion object {
         const val DB_NAME = "ram_notes.db"
-        const val DB_VERSION = 2
+        const val DB_VERSION = 3
     }
 }
