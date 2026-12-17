@@ -8,6 +8,7 @@ use crate::storage::{
     load_state, open_db, query_data_version, save_state, set_meta, upsert_trusted_peer,
     TrustedPeer,
 };
+use crate::wallpaper::WallpaperController;
 use base64::engine::general_purpose::STANDARD as B64_STD;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -612,7 +613,8 @@ pub fn is_local_daemon_running(port: u16) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok()
 }
 
-/// Headless background sync daemon (`ram-notes --daemon`).
+/// Headless background unified daemon (`ram-notes --daemon`):
+/// LAN sync server + SQLite watcher + native Rust wallpaper generator + D-Bus lock/logout privacy.
 pub fn run_daemon(data_dir: &Path) {
     let identity = match DeviceIdentity::load_or_create(data_dir) {
         Ok(id) => Arc::new(id),
@@ -630,9 +632,12 @@ pub fn run_daemon(data_dir: &Path) {
         }
     };
 
+    let wallpaper = WallpaperController::start(data_dir.to_path_buf());
+
     let skip_next_push = Arc::new(AtomicBool::new(false));
     let watch_dir = data_dir.to_path_buf();
     let skip_watch = skip_next_push.clone();
+    let wp_watch = wallpaper.clone();
     std::thread::spawn(move || {
         let Ok(conn) = open_db(&watch_dir) else {
             return;
@@ -643,6 +648,7 @@ pub fn run_daemon(data_dir: &Path) {
             let ver = query_data_version(&conn);
             if ver != last_ver {
                 last_ver = ver;
+                wp_watch.request_refresh(true);
                 if skip_watch.swap(false, Ordering::SeqCst) {
                     continue;
                 }
@@ -653,6 +659,7 @@ pub fn run_daemon(data_dir: &Path) {
                             if !merged.same_sync_content(&local) {
                                 skip_watch.store(true, Ordering::SeqCst);
                                 let _ = save_state(&watch_dir, &merged);
+                                wp_watch.request_refresh(true);
                             }
                         }
                     }
@@ -665,19 +672,35 @@ pub fn run_daemon(data_dir: &Path) {
         let Ok(stream) = incoming else { continue };
         let dir = data_dir.to_path_buf();
         let skip_flag = skip_next_push.clone();
+        let wp_sync = wallpaper.clone();
         let id = identity.clone();
         let nc = nonces.clone();
         std::thread::spawn(move || {
             handle_client(stream, &dir, &id, &nc, &move || {
                 skip_flag.store(true, Ordering::SeqCst);
+                wp_sync.request_refresh(true);
             });
         });
     }
 }
 
+pub const DAEMON_SERVICE: &str = "ram-notesd.service";
+
+fn systemctl_daemon_action(action: &str) -> Result<(), String> {
+    let out = std::process::Command::new("systemctl")
+        .args(["--user", action, DAEMON_SERVICE])
+        .output()
+        .map_err(|e| format!("Failed to run systemctl: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
 pub fn is_systemd_daemon_active() -> bool {
     std::process::Command::new("systemctl")
-        .args(["--user", "is-active", "--quiet", "ram-notes-sync.service"])
+        .args(["--user", "is-active", "--quiet", DAEMON_SERVICE])
         .status()
         .map(|s| s.success())
         .unwrap_or(false)
@@ -685,7 +708,7 @@ pub fn is_systemd_daemon_active() -> bool {
 
 pub fn systemd_daemon_unit_exists() -> bool {
     std::process::Command::new("systemctl")
-        .args(["--user", "cat", "ram-notes-sync.service"])
+        .args(["--user", "cat", DAEMON_SERVICE])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
@@ -694,25 +717,13 @@ pub fn systemd_daemon_unit_exists() -> bool {
 }
 
 pub fn start_systemd_daemon() -> Result<(), String> {
-    let out = std::process::Command::new("systemctl")
-        .args(["--user", "start", "ram-notes-sync.service"])
-        .output()
-        .map_err(|e| format!("Failed to run systemctl: {e}"))?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-    }
+    systemctl_daemon_action("start")
 }
 
 pub fn stop_systemd_daemon() -> Result<(), String> {
-    let out = std::process::Command::new("systemctl")
-        .args(["--user", "stop", "ram-notes-sync.service"])
-        .output()
-        .map_err(|e| format!("Failed to run systemctl: {e}"))?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-    }
+    systemctl_daemon_action("stop")
+}
+
+pub fn restart_systemd_daemon() -> Result<(), String> {
+    systemctl_daemon_action("restart")
 }

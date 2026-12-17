@@ -1001,9 +1001,7 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
             }
             clear_trusted_peers(&ctx_r.data_dir);
             if crate::sync::is_systemd_daemon_active() {
-                let _ = std::process::Command::new("systemctl")
-                    .args(["--user", "restart", "ram-notes-sync.service"])
-                    .status();
+                let _ = crate::sync::restart_systemd_daemon();
             }
             win_r.close();
             open_sync_dialog(&ctx_r);
