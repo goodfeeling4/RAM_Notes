@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>RAM-Notes — Calm, Native Working Memory for Android &amp; Linux</title>
-  <meta name="description" content="ADHD-friendly sticky task buckets, deadline-graded blue cards, and a full-card wash focus timer. Pure native Kotlin (~102 KB APK) and Rust + GTK4 for Linux with E2E encrypted LAN sync." />
+  <meta name="description" content="ADHD-friendly sticky task buckets, deadline-graded blue cards, and a full-card wash focus timer. Pure native Kotlin (~173 KB APK) and Rust + GTK4 for Linux with E2E encrypted LAN sync." />
   <style>
     :root {
       /* Exact Android Light Palette (values/colors.xml) */
@@ -1049,12 +1049,12 @@
 
           <div class="stats-row">
             <div>
-              <div class="stat-value">~102 KB</div>
+              <div class="stat-value">~173 KB</div>
               <div class="stat-label">Release Android APK</div>
             </div>
             <div>
-              <div class="stat-value">&lt; 4 KB</div>
-              <div class="stat-label">Atomic hot state</div>
+              <div class="stat-value">~1.3 MB</div>
+              <div class="stat-label">Linux x86_64 binary</div>
             </div>
             <div>
               <div class="stat-value">AES-256</div>
@@ -1148,7 +1148,7 @@
             <p class="dl-desc">
               Pure native Kotlin + classic Android Views with Task Bucket widget, Focus Timer wash notification, Quick Settings tile, and encrypted LAN sync.
             </p>
-            <div class="dl-meta" id="apkMeta">RAM-Notes-android.apk · Android 8.0+ (API 26–35) · ~102 KB</div>
+            <div class="dl-meta" id="apkMeta">RAM-Notes-android.apk · Android 8.0+ (API 26–35) · ~173 KB</div>
             <div class="dl-actions">
               <a class="btn btn-primary" id="apkDownloadBtn" href="https://github.com/goodfeeling4/RAM_Notes/releases/latest/download/RAM-Notes-android.apk" rel="noopener">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
@@ -1177,7 +1177,7 @@
             <p class="dl-desc">
               Native Rust + GTK4 binary with headless <code>--daemon</code> sync, wallpaper task rendering, and automatic D-Bus lock/logout privacy clearing.
             </p>
-            <div class="dl-meta" id="linuxMeta">ram-notes-linux-x86_64 · GTK 4.14+ · SQLite WAL</div>
+            <div class="dl-meta" id="linuxMeta">ram-notes-linux-x86_64 · GTK 4.14+ · SQLite WAL · ~1.3 MB</div>
             <div class="dl-actions">
               <a class="btn btn-primary" id="linuxDownloadBtn" href="https://github.com/goodfeeling4/RAM_Notes/releases/latest/download/ram-notes-linux-x86_64" rel="noopener">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
@@ -1263,7 +1263,7 @@
 
             <div style="margin-top:16px;display:flex;align-items:center;justify-content:space-between;gap:12px;">
               <div style="font-size:0.86rem;color:var(--text-secondary);">
-                Live wash progress fills from left to right as the session advances — zero polling while screen is off.
+                Live wash progress fills from left to right as the session advances.
               </div>
               <button type="button" class="btn btn-secondary" id="applyDurationBtn" style="white-space:nowrap;">Start Timer</button>
             </div>
@@ -1423,9 +1423,9 @@
             <ul class="spec-list">
               <li><span class="spec-key">UI Layer</span><span class="spec-val">android.app.Activity + android.widget.*</span></li>
               <li><span class="spec-key">SDK Range</span><span class="spec-val">minSdk 26 · targetSdk 35</span></li>
-              <li><span class="spec-key">Hot State</span><span class="spec-val">&lt; 4 KB atomic hot_state.json</span></li>
+              <li><span class="spec-key">Hot State</span><span class="spec-val">Atomic hot_state.json</span></li>
               <li><span class="spec-key">Storage</span><span class="spec-val">SQLiteOpenHelper (WAL)</span></li>
-              <li><span class="spec-key">Release Size</span><span class="spec-val">~102 KB (R8 full mode)</span></li>
+              <li><span class="spec-key">Release Size</span><span class="spec-val">~173 KB (v1.0.0 APK)</span></li>
             </ul>
             <div class="code-box">
               <button type="button" class="copy-btn" data-copy="cd android && ./gradlew :app:testDebugUnitTest && ./gradlew :app:assembleRelease">Copy</button>
