@@ -1,12 +1,22 @@
-# 02 — UI & ADHD-First Design Spec
+# 02 — UI & Platform Surfaces Spec
 
-Pure classic Android Views with warm Paper (`#F6F4EF` / `#FFFDF9`) and Ink (`#151715` / `#1E211E`) palettes, accent `#D96B27`/`#E88B52`, runway teal `#2E7D6B`/`#58B09C`, amber `#D9822B`/`#E5A44D`, keeper `#2B6F63`/`#65BAA7`.
+## Visual System
+- **Themes:** `Paper` (light) and `Ink` (dark).
+- **Accents:** Urgency/deadline blue (`#2563EB`), important red dot (`ic_important_dot`), timer zones (Green `>50%`, Amber `<=50%`, Red `<=20%` or completed).
 
-## Screens & Behavior
-- **Header (`MainActivity`):** `RAM-Notes`, quiet `X/5` pill (accent only at `5/5`), `Focus | Study` toggle, Search & Setup icons, dismissible OEM battery banner.
-- **Focus View (`view_focus.xml`):**
-  - **NOW Card:** `NOW` pill, contextual `Clear` (hidden when empty), inline goal `EditText`, silent Runway (`MM:SS` `tnum`, shrinking progress bar, preset chips hidden while running, amber exit cue in final 5m), max 3 step checkboxes, 1-line Resume Strip dialog.
-  - **Quick Capture:** Single-line input (`!`/`keep:` tints icon to `keeper_tint` + shows archive hint).
-  - **Parking Lot:** Max 4 visible cards (`+N queued` badge), quiet `"Parking lot clear"` empty state, 1-tap Promote / Keep / Dismiss.
-- **Study View (`view_study.xml`):** 1-Card Synthesis (topic + max 5 lines + Keep/Clear), Active Recall (max 2 tap-to-reveal Q/A cards), Understanding Gap Dump (max 4), Temporary Scaffold (max 1 active).
-- **Dialogs & Native Surfaces:** `SearchKeepersDialog` (lazy DB, search-only, Copy/Restore/Delete), `OemSetupDialog` (System/Paper/Ink theme + battery/MIUI autostart + widget status), `RamNotesWidgetProvider`, `QuickCaptureActivity` (translucent overlay), `QuickCaptureTileService`.
+## Android Surfaces
+- **`MainActivity`:** Bucket list, task cards (important red dot, take-time, deadline, expandable subtasks), `TaskFormBinder` editor, theme toggle, LAN QR Sync (`QrScanActivity` + `SyncForegroundService`), `DeletedHistoryActivity` (30-day restore/purge).
+- **Home Widgets:**
+  - `RamNotesWidgetProvider` + `RamNotesWidgetService` + `WidgetConfigureActivity` (per-widget bucket binding, scrollable tasks/subtasks).
+  - `TimerWidgetProvider` (runway timer + presets).
+- **Overlays & System:** `QuickCaptureActivity` (floating add-task), `TimerSetterActivity` (scrollable timer setter), `QuickCaptureTileService` (Quick Settings tile), `TimerNotificationHelper` (progressive color-wash notification).
+
+## Linux Surfaces & CLI (`ram-notes`)
+- **GTK4 GUI (`app.rs`, `editor.rs`, `timer_window.rs`):** Buckets, tasks, subtasks, task editor (important checkbox, take-time, deadline, subtasks), timer popup, 30-day deleted history, QR Sync dialog + `ram-notesd.service` daemon controls.
+- **CLI Flags:**
+  - `--timer`: Launch timer-only window.
+  - `--daemon`: Run headless LAN sync server on port `47474`.
+  - `--tbar [mins|stop]`: Start/update or stop the Wayland top-bar timer overlay.
+  - `--tbar-overlay`: Run the `zwlr_layer_shell_v1` click-through top-bar overlay process.
+  - `--render-wallpaper [path]`: Render active tasks onto desktop wallpaper.
+  - `--wallpaper-on` / `--wallpaper-off`: Enable or disable wallpaper rendering.

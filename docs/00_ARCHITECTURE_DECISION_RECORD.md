@@ -1,19 +1,16 @@
 # 00 — Architecture Decision Record
 
-**Status:** Accepted & Implemented (2026-12-17) · **Scope:** Android-only (`minSdk 26`, `targetSdk 35`)
+**Scope:** Android (`minSdk 26`, `targetSdk 35`) + Linux (GTK4 / Wayland)
 
-## Decision: Pure Kotlin + Classic Android View System
-- **Goals:** Fast cold start, minimal Private Dirty RSS, zero idle background RAM, reliable home widget & Quick Settings tile.
-- **Why Classic Views:** `android.app.Activity`, `android.widget.*`, HWUI, and system fonts are pre-loaded in Android's Zygote and shared via Copy-on-Write. R8 full-mode shrinking (`isMinifyEnabled = true`, `isShrinkResources = true`) yields a ~102 KB release APK.
-- **Rejected:** Flutter/Dart VM, WebView, GPU-canvas Rust UI, JNI `.so` overhead, Jetpack Compose/Glance, AppCompat/Material, Room/WorkManager/Coroutines.
+## Core Decisions
+- **Minimal RAM & Cold Start:** No Flutter/Dart VM, WebView, Electron, Compose/Glance, AppCompat/Material, Room, or Coroutines.
+- **Shared Data Model:** Android (`SQLiteOpenHelper`, `DB_VERSION = 8`) and Linux (`rusqlite`) share the same `ram_notes.db` WAL schema and field-level LWW merge semantics.
+- **0%-CPU Idle Sync:** Passive TCP listener on port `47474` (`SyncForegroundService` on Android; `ram-notes --daemon` / `ram-notesd.service` on Linux). Linux GUI/overlays detect cross-process writes via `PRAGMA data_version`.
 
-## Approved Stack & Rules
-| Layer | Choice |
-| :--- | :--- |
-| **UI** | `android.app.Activity` + `android.widget.*` + XML layouts + `Theme.DeviceDefault` + XML `VectorDrawable`s |
-| **Hot State** | `<4 KB` atomic `hot_state.json` (`NOW` card, timer, ≤4 Parking Lot, Study card/gaps/scaffolds) |
-| **Archive** | Lazy `SQLiteOpenHelper` (`archive.db`) — opened only on Search or Day-6/31 sweep |
-| **Timer** | `Handler(Looper.getMainLooper())` ticking only while `MainActivity` is foregrounded (`onStart..onStop`) |
-| **Widget / Overlay** | `RamNotesWidgetProvider` + `QuickCaptureActivity` + `QuickCaptureTileService` sharing `RamNotesRepository` |
-
-**Avoid:** Persistent background services, `WorkManager`, `mlock()`, AndroidX/Compose/Coroutines, loading archive at startup, folders/tags/rich-text/alarms.
+## Platform Stack
+| Layer | Android | Linux |
+| :--- | :--- | :--- |
+| **UI** | `Activity` + `android.widget.*` + XML | `gtk4` (`v4_14`) + Cairo/Pango |
+| **Storage** | `SQLiteOpenHelper` (`ram_notes.db`, WAL) | `rusqlite` (`ram_notes.db`, WAL, `0600`) |
+| **Overlay / Surface** | `AppWidgetProvider`, `TileService`, `TimerNotificationHelper` | `zwlr_layer_shell_v1` (`--tbar-overlay`), `--render-wallpaper` |
+| **Crypto / QR** | Android KeyStore + `com.google.zxing:core` | `p256`, `aes-gcm`, `hkdf`, `sha2`, `qrcode` |
