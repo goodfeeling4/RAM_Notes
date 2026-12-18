@@ -1,6 +1,7 @@
 use crate::models::{
     now_ms, DeletedBucketTombstone, DeletedSubTaskTombstone, DeletedTaskEntry, HotState,
     PurgedTaskTombstone, RunwayTimerState, SubTask, TaskBucket, TaskNote, ThemePreference,
+    TIMER_PRESETS_MINUTES,
 };
 use rusqlite::{params, Connection};
 use std::collections::BTreeMap;
@@ -176,6 +177,60 @@ pub fn delete_meta(dir: &Path, key: &str) {
     if let Ok(conn) = open_db(dir) {
         let _ = conn.execute("DELETE FROM app_meta WHERE key = ?1", params![key]);
     }
+}
+
+const META_TIMER_FREQ_JSON: &str = "timer_freq_json";
+
+pub fn record_timer_usage(dir: &Path, minutes: u32) {
+    let clean_minutes = minutes.max(1);
+    let mut map: BTreeMap<String, u64> = get_meta(dir, META_TIMER_FREQ_JSON)
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    let key = clean_minutes.to_string();
+    let prev = map.get(&key).copied().unwrap_or(0);
+    map.insert(key, prev + 1);
+    if let Ok(json) = serde_json::to_string(&map) {
+        set_meta(dir, META_TIMER_FREQ_JSON, &json);
+    }
+}
+
+pub fn get_frequent_timer_presets(dir: &Path, limit: usize) -> Vec<u32> {
+    let mut counts: Vec<(u32, u64)> = get_meta(dir, META_TIMER_FREQ_JSON)
+        .and_then(|raw| serde_json::from_str::<BTreeMap<String, u64>>(&raw).ok())
+        .map(|map| {
+            map.into_iter()
+                .filter_map(|(k, v)| {
+                    let mins = k.parse::<u32>().ok()?;
+                    if mins > 0 && v > 0 {
+                        Some((mins, v))
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let mut result: Vec<u32> = Vec::new();
+    for (mins, _) in counts {
+        if result.len() >= limit {
+            break;
+        }
+        if !result.contains(&mins) {
+            result.push(mins);
+        }
+    }
+    for &fallback in TIMER_PRESETS_MINUTES {
+        if result.len() >= limit {
+            break;
+        }
+        if !result.contains(&fallback) {
+            result.push(fallback);
+        }
+    }
+    result
 }
 
 #[derive(Debug, Clone)]

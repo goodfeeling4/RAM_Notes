@@ -35,6 +35,7 @@ pub fn run(start_timer_only: bool) {
     app.connect_activate(move |app| {
         let data_dir = default_data_dir();
         let initial_state = load_state(&data_dir);
+        crate::tbar::sync_tbar_process(&data_dir, &initial_state.timer);
         let state = Rc::new(RefCell::new(initial_state));
 
         let css_provider = CssProvider::new();
@@ -209,7 +210,9 @@ pub fn run(start_timer_only: bool) {
                     if ver != *prev {
                         *prev = ver;
                         let reloaded = load_state(&ctx.data_dir);
+                        crate::tbar::sync_tbar_process(&ctx.data_dir, &reloaded.timer);
                         *ctx.state.borrow_mut() = reloaded;
+                        ctx.timer_handle.refresh();
                         render(&ctx);
                     }
                 }
