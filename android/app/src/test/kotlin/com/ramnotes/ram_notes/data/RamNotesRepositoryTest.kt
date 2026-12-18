@@ -663,4 +663,47 @@ class RamNotesRepositoryTest {
         assertEquals(baseTs + 23_000L, ab.timer.updatedAtMs)
         assertTrue(ab.timer.isRunning)
     }
+
+    @Test
+    fun frequentTimerPresets_defaultAndTrackUsageFrequency() {
+        assertEquals(listOf(15, 25, 45, 60), repo.getFrequentTimerPresets(4))
+
+        repo.startTimerWithDuration(35)
+        repo.startTimerWithDuration(35)
+        repo.startTimerWithDuration(10)
+        repo.startTimerWithDuration(10)
+        repo.startTimerWithDuration(10)
+        repo.startTimerWithDuration(90)
+
+        // Top 3 used sorted by count desc (10:3, 35:2, 90:1), 4th filled from fallback (15)
+        assertEquals(listOf(10, 35, 90, 15), repo.getFrequentTimerPresets(4))
+
+        repo.startTimerWithDuration(50)
+        repo.startTimerWithDuration(50)
+        repo.startTimerWithDuration(50)
+        repo.startTimerWithDuration(50)
+        // Top 4: 50 (4), 10 (3), 35 (2), 90 (1)
+        assertEquals(listOf(50, 10, 35, 90), repo.getFrequentTimerPresets(4))
+    }
+
+    @Test
+    fun extendTimerMinutes_addsTimeToRunningAndCompletedTimers() {
+        val started = repo.startTimerWithDuration(10, recordUsage = false).timer
+        assertTrue(started.isRunning)
+        assertEquals(10, started.durationMinutes)
+        assertEquals(600, started.effectiveRemainingSeconds(nowMs))
+
+        advanceMinutes(6)
+        val extended = repo.extendTimerMinutes(5).timer
+        assertTrue(extended.isRunning)
+        assertEquals(15, extended.durationMinutes)
+        assertEquals(9 * 60, extended.effectiveRemainingSeconds(nowMs))
+
+        // Advance past completion and extend +5m
+        advanceMinutes(15)
+        assertTrue(extended.isCompleted(nowMs))
+        val revived = repo.extendTimerMinutes(5).timer
+        assertTrue(revived.isRunning)
+        assertEquals(5 * 60, revived.effectiveRemainingSeconds(nowMs))
+    }
 }

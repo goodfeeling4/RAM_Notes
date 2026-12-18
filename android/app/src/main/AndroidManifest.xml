@@ -55,6 +55,15 @@
             android:theme="@style/Theme.RamNotes.QuickCapture"
             android:windowSoftInputMode="stateAlwaysVisible|adjustResize" />
 
+        <!-- Translucent floating scrollable timer setter overlay (no AM/PM) -->
+        <activity
+            android:name=".TimerSetterActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.RamNotes.QuickCapture" />
+
         <!-- Per-widget bucket picker when placing or reconfiguring a task bucket widget -->
         <activity
             android:name=".WidgetConfigureActivity"
@@ -92,7 +101,9 @@
                 <action android:name="com.ramnotes.ram_notes.ACTION_TIMER_PLAY_PAUSE" />
                 <action android:name="com.ramnotes.ram_notes.ACTION_TIMER_RESET" />
                 <action android:name="com.ramnotes.ram_notes.ACTION_TIMER_PRESET" />
+                <action android:name="com.ramnotes.ram_notes.ACTION_TIMER_EXTEND_5M" />
                 <action android:name="com.ramnotes.ram_notes.ACTION_TIMER_COMPLETE" />
+                <action android:name="com.ramnotes.ram_notes.ACTION_TIMER_TICK" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"

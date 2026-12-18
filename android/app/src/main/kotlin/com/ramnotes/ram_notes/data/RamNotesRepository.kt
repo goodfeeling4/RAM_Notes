@@ -3,6 +3,7 @@ package com.ramnotes.ram_notes.data
 import android.content.Context
 import com.ramnotes.ram_notes.RamNotesWidgetProvider
 import com.ramnotes.ram_notes.TimerWidgetProvider
+import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicInteger
 
 class RamNotesRepository(
@@ -14,6 +15,7 @@ class RamNotesRepository(
     private val nowProvider: () -> Long = { System.currentTimeMillis() }
 ) {
     private val seq = AtomicInteger(0)
+    private val fallbackMeta = mutableMapOf<String, String>()
 
     private fun nextId(prefix: String, nowMs: Long): String {
         val count = seq.incrementAndGet()
@@ -431,10 +433,14 @@ class RamNotesRepository(
         }
     }
 
-    fun getMeta(key: String): String? = dbHelper?.getMeta(key)
+    fun getMeta(key: String): String? = dbHelper?.getMeta(key) ?: synchronized(fallbackMeta) { fallbackMeta[key] }
 
     fun setMeta(key: String, value: String) {
-        dbHelper?.setMeta(key, value)
+        if (dbHelper != null) {
+            dbHelper.setMeta(key, value)
+        } else {
+            synchronized(fallbackMeta) { fallbackMeta[key] = value }
+        }
     }
 
     fun listTrustedPeers(): List<RamNotesDbHelper.TrustedPeer> =
@@ -533,12 +539,79 @@ class RamNotesRepository(
         )
     }
 
-    fun setTimerPreset(minutes: Int): HotState = mutateTimer { state, nowMs ->
-        state.copy(timer = state.timer.reset(newDurationMinutes = minutes, nowMs = nowMs))
+    fun setTimerPreset(minutes: Int, recordUsage: Boolean = false): HotState {
+        val cleanMinutes = minutes.coerceAtLeast(1)
+        if (recordUsage) {
+            recordTimerUsage(cleanMinutes)
+        }
+        return mutateTimer { state, nowMs ->
+            state.copy(timer = state.timer.reset(newDurationMinutes = cleanMinutes, nowMs = nowMs))
+        }
     }
 
-    fun startTimerWithDuration(minutes: Int): HotState = mutateTimer { state, nowMs ->
-        state.copy(timer = RunwayTimerState.initial(minutes.coerceAtLeast(1)).start(nowMs))
+    fun startTimerWithDuration(minutes: Int, recordUsage: Boolean = true): HotState {
+        val cleanMinutes = minutes.coerceAtLeast(1)
+        if (recordUsage) {
+            recordTimerUsage(cleanMinutes)
+        }
+        return mutateTimer { state, nowMs ->
+            state.copy(timer = RunwayTimerState.initial(cleanMinutes).start(nowMs))
+        }
+    }
+
+    fun extendTimerMinutes(extraMinutes: Int = 5): HotState = mutateTimer { state, nowMs ->
+        state.copy(timer = state.timer.extendByMinutes(extraMinutes, nowMs))
+    }
+
+    fun recordTimerUsage(minutes: Int) {
+        val cleanMinutes = minutes.coerceAtLeast(1)
+        val raw = getMeta(META_TIMER_FREQ_JSON)
+        val obj = try {
+            if (raw.isNullOrBlank()) JSONObject() else JSONObject(raw)
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        val key = cleanMinutes.toString()
+        val prevCount = obj.optInt(key, 0)
+        obj.put(key, prevCount + 1)
+        setMeta(META_TIMER_FREQ_JSON, obj.toString())
+    }
+
+    /**
+     * Returns the top [limit] most frequently used timer durations (in minutes),
+     * falling back to [RunwayTimerState.PRESETS_MINUTES] to fill remaining slots.
+     */
+    fun getFrequentTimerPresets(limit: Int = 4): List<Int> {
+        val counts = mutableListOf<Pair<Int, Int>>()
+        val raw = getMeta(META_TIMER_FREQ_JSON)
+        if (!raw.isNullOrBlank()) {
+            try {
+                val obj = JSONObject(raw)
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val mins = k.toIntOrNull() ?: continue
+                    val count = obj.optInt(k, 0)
+                    if (mins > 0 && count > 0) {
+                        counts.add(mins to count)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        val result = counts
+            .sortedWith(compareByDescending<Pair<Int, Int>> { it.second }.thenBy { it.first })
+            .map { it.first }
+            .distinct()
+            .take(limit)
+            .toMutableList()
+        for (fallback in RunwayTimerState.PRESETS_MINUTES) {
+            if (result.size >= limit) break
+            if (fallback !in result) {
+                result.add(fallback)
+            }
+        }
+        return result.take(limit)
     }
 
     fun toggleTimerRunning(): HotState = mutateTimer { state, nowMs ->
@@ -578,6 +651,8 @@ class RamNotesRepository(
     }
 
     companion object {
+        private const val META_TIMER_FREQ_JSON = "timer_freq_json"
+
         @Volatile
         private var instance: RamNotesRepository? = null
 

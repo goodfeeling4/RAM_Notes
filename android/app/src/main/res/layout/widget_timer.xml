@@ -17,15 +17,36 @@
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
-        <Chronometer
-            android:id="@+id/widget_timer_chronometer"
+        <LinearLayout
+            android:id="@+id/widget_timer_setter_btn"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:fontFeatureSettings="tnum"
-            android:minWidth="62dp"
-            android:textColor="@color/widget_text_primary"
-            android:textSize="22sp"
-            android:textStyle="bold" />
+            android:background="@drawable/widget_pill_muted"
+            android:foreground="?android:attr/selectableItemBackgroundBorderless"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="10dp"
+            android:paddingTop="5dp"
+            android:paddingEnd="8dp"
+            android:paddingBottom="5dp">
+
+            <TextView
+                android:id="@+id/widget_timer_duration_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFeatureSettings="tnum"
+                android:text="25m"
+                android:textColor="@color/widget_text_primary"
+                android:textSize="17sp"
+                android:textStyle="bold" />
+
+            <ImageView
+                android:layout_width="16dp"
+                android:layout_height="16dp"
+                android:layout_marginStart="4dp"
+                android:contentDescription="Open time setter"
+                android:src="@drawable/ic_chevron_down" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/widget_timer_cue"
@@ -34,7 +55,7 @@
             android:layout_marginStart="6dp"
             android:background="@drawable/widget_pill_accent"
             android:gravity="center"
-            android:minWidth="56dp"
+            android:minWidth="48dp"
             android:paddingStart="7dp"
             android:paddingTop="2dp"
             android:paddingEnd="7dp"
@@ -76,11 +97,11 @@
         android:id="@+id/widget_timer_presets_row"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="7dp"
         android:orientation="horizontal">
 
         <TextView
-            android:id="@+id/widget_preset_15"
+            android:id="@+id/widget_preset_slot_0"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginEnd="6dp"
@@ -96,23 +117,23 @@
             android:textStyle="bold" />
 
         <TextView
-            android:id="@+id/widget_preset_25"
+            android:id="@+id/widget_preset_slot_1"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginEnd="6dp"
-            android:background="@drawable/widget_pill_accent"
+            android:background="@drawable/widget_pill_muted"
             android:foreground="?android:attr/selectableItemBackgroundBorderless"
             android:paddingStart="9dp"
             android:paddingTop="3dp"
             android:paddingEnd="9dp"
             android:paddingBottom="3dp"
             android:text="25m"
-            android:textColor="@color/widget_accent"
+            android:textColor="@color/widget_text_secondary"
             android:textSize="11sp"
             android:textStyle="bold" />
 
         <TextView
-            android:id="@+id/widget_preset_45"
+            android:id="@+id/widget_preset_slot_2"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginEnd="6dp"
@@ -128,7 +149,7 @@
             android:textStyle="bold" />
 
         <TextView
-            android:id="@+id/widget_preset_60"
+            android:id="@+id/widget_preset_slot_3"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:background="@drawable/widget_pill_muted"
@@ -137,7 +158,7 @@
             android:paddingTop="3dp"
             android:paddingEnd="9dp"
             android:paddingBottom="3dp"
-            android:text="60m"
+            android:text="1h"
             android:textColor="@color/widget_text_secondary"
             android:textSize="11sp"
             android:textStyle="bold" />

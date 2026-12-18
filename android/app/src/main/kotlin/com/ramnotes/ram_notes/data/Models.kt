@@ -112,6 +112,33 @@ data class RunwayTimerState(
         )
     }
 
+    fun extendByMinutes(extraMinutes: Int, nowMs: Long): RunwayTimerState {
+        val addMins = extraMinutes.coerceAtLeast(1)
+        val addSecs = addMins * 60
+        val currentRemaining = effectiveRemainingSeconds(nowMs)
+        val nextRemaining = currentRemaining + addSecs
+        val nextDuration = maxOf(durationMinutes + addMins, (nextRemaining + 59) / 60)
+        return if (isRunning) {
+            RunwayTimerState(
+                durationMinutes = nextDuration,
+                remainingSeconds = nextRemaining,
+                isRunning = true,
+                endsAtMs = nowMs + nextRemaining * 1000L,
+                hasStarted = true,
+                updatedAtMs = nowMs
+            )
+        } else {
+            RunwayTimerState(
+                durationMinutes = nextDuration,
+                remainingSeconds = nextRemaining,
+                isRunning = false,
+                endsAtMs = null,
+                hasStarted = hasStarted,
+                updatedAtMs = nowMs
+            )
+        }
+    }
+
     fun mergeWith(other: RunwayTimerState): RunwayTimerState {
         val pickSelf = when {
             updatedAtMs > other.updatedAtMs -> true

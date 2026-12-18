@@ -3,6 +3,6 @@
     <string name="notes_widget_label">Task Bucket</string>
     <string name="widget_description">Ordered task bucket sorted by task time, deadline-graded blue cards, and expandable sub-notes.</string>
     <string name="timer_widget_label">Focus Timer</string>
-    <string name="timer_widget_description">Standalone countdown focus timer with quick presets.</string>
+    <string name="timer_widget_description">Scrollable focus time setter with 4 most frequently used durations and full-card wash notification.</string>
     <string name="qs_tile_label">Add Task</string>
 </resources>

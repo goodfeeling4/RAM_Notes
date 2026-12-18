@@ -8,14 +8,17 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import android.os.SystemClock
 import android.view.View
 import android.widget.RemoteViews
 import com.ramnotes.ram_notes.data.RamNotesRepository
 import com.ramnotes.ram_notes.data.RunwayTimerState
+import com.ramnotes.ram_notes.data.formatMinutesLabel
 
 /**
- * Standalone home-screen countdown timer widget detached from the task-notes widget.
+ * Standalone home-screen time-setter widget.
+ * Launches the scrollable no-AM/PM TimerSetterActivity overlay and displays
+ * the 4 most frequently used durations. Active countdown feedback is shown
+ * as a digit-free Full-Card Background Wash Android notification.
  */
 class TimerWidgetProvider : AppWidgetProvider() {
 
@@ -25,9 +28,12 @@ class TimerWidgetProvider : AppWidgetProvider() {
         appWidgetIds: IntArray
     ) {
         if (appWidgetIds.isEmpty()) return
-        val (timer, nowMs) = resolveTimerState(context)
+        val repo = RamNotesRepository.getInstance(context)
+        val (timer, nowMs) = resolveTimerState(repo)
+        val frequentPresets = repo.getFrequentTimerPresets(PRESET_SLOT_IDS.size)
         syncTimerAlarm(context, timer)
-        val views = buildTimerViews(context, timer, nowMs)
+        TimerNotificationHelper.syncNotification(context, timer, nowMs)
+        val views = buildTimerViews(context, timer, frequentPresets, nowMs)
         for (appWidgetId in appWidgetIds) {
             appWidgetManager.updateAppWidget(appWidgetId, views)
         }
@@ -45,11 +51,20 @@ class TimerWidgetProvider : AppWidgetProvider() {
         when (intent.action) {
             ACTION_TIMER_PLAY_PAUSE -> repo.toggleTimerRunning()
             ACTION_TIMER_RESET -> repo.resetTimer()
+            ACTION_TIMER_EXTEND_5M -> repo.extendTimerMinutes(5)
             ACTION_TIMER_PRESET -> {
                 val minutes = intent.getIntExtra(EXTRA_PRESET_MINUTES, 25)
-                repo.setTimerPreset(minutes)
+                repo.startTimerWithDuration(minutes, recordUsage = true)
             }
             ACTION_TIMER_COMPLETE -> repo.completeTimerIfExpired()
+            ACTION_TIMER_TICK -> {
+                val (timer, nowMs) = resolveTimerState(repo)
+                if (timer.isRunning && timer.isCompleted(nowMs)) {
+                    repo.completeTimerIfExpired()
+                } else {
+                    TimerNotificationHelper.syncNotification(context, timer, nowMs)
+                }
+            }
         }
     }
 
@@ -57,33 +72,38 @@ class TimerWidgetProvider : AppWidgetProvider() {
         const val ACTION_TIMER_PLAY_PAUSE = "com.ramnotes.ram_notes.ACTION_TIMER_PLAY_PAUSE"
         const val ACTION_TIMER_RESET = "com.ramnotes.ram_notes.ACTION_TIMER_RESET"
         const val ACTION_TIMER_PRESET = "com.ramnotes.ram_notes.ACTION_TIMER_PRESET"
+        const val ACTION_TIMER_EXTEND_5M = "com.ramnotes.ram_notes.ACTION_TIMER_EXTEND_5M"
         const val ACTION_TIMER_COMPLETE = "com.ramnotes.ram_notes.ACTION_TIMER_COMPLETE"
+        const val ACTION_TIMER_TICK = "com.ramnotes.ram_notes.ACTION_TIMER_TICK"
 
         const val EXTRA_PRESET_MINUTES = "extra_preset_minutes"
 
-        private val PRESET_VIEW_IDS = mapOf(
-            15 to R.id.widget_preset_15,
-            25 to R.id.widget_preset_25,
-            45 to R.id.widget_preset_45,
-            60 to R.id.widget_preset_60
+        private val PRESET_SLOT_IDS = listOf(
+            R.id.widget_preset_slot_0,
+            R.id.widget_preset_slot_1,
+            R.id.widget_preset_slot_2,
+            R.id.widget_preset_slot_3
         )
 
         fun updateTimerWidgets(context: Context) {
+            val repo = RamNotesRepository.getInstance(context)
             val manager = AppWidgetManager.getInstance(context)
             val component = ComponentName(context, TimerWidgetProvider::class.java)
             val ids = manager.getAppWidgetIds(component)
-            val (timer, nowMs) = resolveTimerState(context)
+            val (timer, nowMs) = resolveTimerState(repo)
+            val frequentPresets = repo.getFrequentTimerPresets(PRESET_SLOT_IDS.size)
             syncTimerAlarm(context, timer)
+            TimerNotificationHelper.syncNotification(context, timer, nowMs)
             if (ids.isNotEmpty()) {
-                val views = buildTimerViews(context, timer, nowMs)
+                val views = buildTimerViews(context, timer, frequentPresets, nowMs)
                 for (id in ids) {
                     manager.updateAppWidget(id, views)
                 }
             }
         }
 
-        private fun resolveTimerState(context: Context): Pair<RunwayTimerState, Long> {
-            var state = RamNotesRepository.getInstance(context).loadState()
+        private fun resolveTimerState(repo: RamNotesRepository): Pair<RunwayTimerState, Long> {
+            var state = repo.loadState()
             val nowMs = System.currentTimeMillis()
             if (state.timer.isRunning && state.timer.isCompleted(nowMs)) {
                 state = state.copy(timer = state.timer.pause(nowMs))
@@ -94,19 +114,15 @@ class TimerWidgetProvider : AppWidgetProvider() {
         private fun buildTimerViews(
             context: Context,
             timer: RunwayTimerState,
+            frequentPresets: List<Int>,
             nowMs: Long
         ): RemoteViews {
             val views = RemoteViews(context.packageName, R.layout.widget_timer)
-            val remainingSeconds = timer.effectiveRemainingSeconds(nowMs)
-            val remainingMs = if (timer.isRunning && timer.endsAtMs != null) {
-                (timer.endsAtMs - nowMs).coerceAtLeast(0L)
-            } else {
-                remainingSeconds * 1000L
-            }
-            val baseElapsed = SystemClock.elapsedRealtime() + remainingMs
 
-            views.setChronometerCountDown(R.id.widget_timer_chronometer, true)
-            views.setChronometer(R.id.widget_timer_chronometer, baseElapsed, null, timer.isRunning)
+            views.setTextViewText(
+                R.id.widget_timer_duration_label,
+                formatMinutesLabel(timer.durationMinutes)
+            )
 
             views.setImageViewResource(
                 R.id.widget_btn_timer_play_pause,
@@ -118,14 +134,28 @@ class TimerWidgetProvider : AppWidgetProvider() {
                     views.setTextViewText(R.id.widget_timer_cue, "Done")
                     views.setViewVisibility(R.id.widget_timer_cue, View.VISIBLE)
                 }
-                timer.isFinalFiveMinutes(nowMs) -> {
-                    views.setTextViewText(R.id.widget_timer_cue, "Final 5m")
+                timer.isRunning -> {
+                    views.setTextViewText(R.id.widget_timer_cue, "Running")
+                    views.setViewVisibility(R.id.widget_timer_cue, View.VISIBLE)
+                }
+                timer.hasStarted -> {
+                    views.setTextViewText(R.id.widget_timer_cue, "Paused")
                     views.setViewVisibility(R.id.widget_timer_cue, View.VISIBLE)
                 }
                 else -> {
                     views.setViewVisibility(R.id.widget_timer_cue, View.INVISIBLE)
                 }
             }
+
+            val openSetterIntent = PendingIntent.getActivity(
+                context,
+                200,
+                Intent(context, TimerSetterActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            views.setOnClickPendingIntent(R.id.widget_timer_setter_btn, openSetterIntent)
 
             views.setOnClickPendingIntent(
                 R.id.widget_btn_timer_play_pause,
@@ -136,7 +166,14 @@ class TimerWidgetProvider : AppWidgetProvider() {
                 broadcastPendingIntent(context, 202, ACTION_TIMER_RESET)
             )
 
-            for ((minutes, viewId) in PRESET_VIEW_IDS) {
+            for ((index, viewId) in PRESET_SLOT_IDS.withIndex()) {
+                val minutes = frequentPresets.getOrNull(index)
+                if (minutes == null) {
+                    views.setViewVisibility(viewId, View.GONE)
+                    continue
+                }
+                views.setViewVisibility(viewId, View.VISIBLE)
+                views.setTextViewText(viewId, formatMinutesLabel(minutes))
                 val selected = timer.durationMinutes == minutes
                 views.setInt(
                     viewId,
@@ -151,7 +188,7 @@ class TimerWidgetProvider : AppWidgetProvider() {
                 )
                 views.setOnClickPendingIntent(
                     viewId,
-                    broadcastPendingIntent(context, 210 + minutes, ACTION_TIMER_PRESET) {
+                    broadcastPendingIntent(context, 210 + index, ACTION_TIMER_PRESET) {
                         putExtra(EXTRA_PRESET_MINUTES, minutes)
                     }
                 )
