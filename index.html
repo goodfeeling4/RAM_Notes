@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>RAM-Notes — Calm, Native Working Memory for Android &amp; Linux</title>
-  <meta name="description" content="ADHD-friendly sticky task buckets, deadline-graded blue cards, and a full-card wash focus timer. Pure native Kotlin (~173 KB APK) and Rust + GTK4 for Linux with E2E encrypted LAN sync." />
+  <title>RAM-Notes — Calm Sticky Notes &amp; Focus Timer for Phone and Computer</title>
+  <meta name="description" content="A simple, quiet sticky-notes and focus timer app made for busy minds. See what matters most at a glance on your Android phone and Linux computer." />
   <style>
     :root {
       /* Exact Android Light Palette (values/colors.xml) */
@@ -1011,10 +1011,10 @@
 
       <nav class="nav-links" aria-label="Primary">
         <a href="#download">Download</a>
-        <a href="#demo">Live Demo</a>
+        <a href="#demo">Try It</a>
         <a href="#features">Features</a>
-        <a href="#desktop">Linux Desktop</a>
-        <a href="#architecture">Stack &amp; Build</a>
+        <a href="#desktop">Desktop</a>
+        <a href="#developers">Developers</a>
       </nav>
 
       <button type="button" class="theme-btn" id="themeToggle" aria-label="Toggle color theme">
@@ -1033,32 +1033,31 @@
         <div>
           <div class="eyebrow">
             <span class="eyebrow-dot"></span>
-            Pure Native · Android + Linux · Zero Bloat
+            Free · Private · Android &amp; Linux
           </div>
-          <h1>Working memory, kept <span class="accent-word">quiet</span> and visible.</h1>
+          <h1>Keep your tasks <span class="accent-word">calm</span> and right in front of you.</h1>
           <p class="hero-lead">
-            An ADHD-friendly sticky task bucket and focus timer built to stay out of your way.
-            Deadline-graded blue cards show urgency at a glance, while a full-card wash notification
-            turns time into a calm visual bar.
+            Made for busy minds and ADHD focus. Important tasks softly turn a deeper blue as their time gets closer,
+            and your focus timer shows time passing as a gentle moving bar — no loud alarms or clutter.
           </p>
 
           <div class="hero-actions">
-            <a href="#download" class="btn btn-primary">Download Apps</a>
-            <a href="#demo" class="btn btn-secondary">Try Live Widget</a>
+            <a href="#download" class="btn btn-primary">Download Free</a>
+            <a href="#demo" class="btn btn-secondary">Try It Right Here</a>
           </div>
 
           <div class="stats-row">
             <div>
-              <div class="stat-value">~173 KB</div>
-              <div class="stat-label">Release Android APK</div>
+              <div class="stat-value">Tiny</div>
+              <div class="stat-label">Fast to download &amp; open</div>
             </div>
             <div>
-              <div class="stat-value">~1.3 MB</div>
-              <div class="stat-label">Linux x86_64 binary</div>
+              <div class="stat-value">No Account</div>
+              <div class="stat-label">No sign-up or ads</div>
             </div>
             <div>
-              <div class="stat-value">AES-256</div>
-              <div class="stat-label">GCM LAN sync</div>
+              <div class="stat-value">Private</div>
+              <div class="stat-label">Stays on your devices</div>
             </div>
           </div>
         </div>
@@ -1124,10 +1123,10 @@
     <section class="section" id="download">
       <div class="container">
         <div class="section-head">
-          <div class="section-kicker">GitHub Releases</div>
-          <h2>Download RAM-Notes</h2>
+          <div class="section-kicker">Get the App</div>
+          <h2>Download RAM-Notes for free</h2>
           <p class="section-desc">
-            Grab the latest prebuilt Android APK and native Linux binary directly from GitHub Releases — no app store or package bloat required.
+            No account, no subscription, and no ads. Choose your phone or computer below to get started.
           </p>
         </div>
 
@@ -1141,14 +1140,14 @@
                     <path d="M11 18h2"/>
                   </svg>
                 </span>
-                Android APK
+                Android Phone
               </div>
               <span class="dl-badge" id="apkVersionBadge">Latest</span>
             </div>
             <p class="dl-desc">
-              Pure native Kotlin + classic Android Views with Task Bucket widget, Focus Timer wash notification, Quick Settings tile, and encrypted LAN sync.
+              Pin your tasks right on your home screen, start a gentle focus timer from your notification shade, and jot down quick thoughts in a tap.
             </p>
-            <div class="dl-meta" id="apkMeta">RAM-Notes-android.apk · Android 8.0+ (API 26–35) · ~173 KB</div>
+            <div class="dl-meta" id="apkMeta">Works on Android 8.0 and newer · Tiny download (~173 KB)</div>
             <div class="dl-actions">
               <a class="btn btn-primary" id="apkDownloadBtn" href="https://github.com/goodfeeling4/RAM_Notes/releases/latest/download/RAM-Notes-android.apk" rel="noopener">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
@@ -1156,7 +1155,7 @@
                   <polyline points="7 10 12 15 17 10"/>
                   <line x1="12" y1="15" x2="12" y2="3"/>
                 </svg>
-                Download APK
+                Download for Android
               </a>
             </div>
           </article>
@@ -1170,14 +1169,14 @@
                     <path d="M8 21h8M12 17v4"/>
                   </svg>
                 </span>
-                Linux Binary (x86_64)
+                Linux Computer
               </div>
               <span class="dl-badge" id="linuxVersionBadge">Latest</span>
             </div>
             <p class="dl-desc">
-              Native Rust + GTK4 binary with headless <code>--daemon</code> sync, wallpaper task rendering, and automatic D-Bus lock/logout privacy clearing.
+              Keep your daily tasks softly visible on your desktop wallpaper and automatically keep them in sync with your phone over home Wi-Fi.
             </p>
-            <div class="dl-meta" id="linuxMeta">ram-notes-linux-x86_64 · GTK 4.14+ · SQLite WAL · ~1.3 MB</div>
+            <div class="dl-meta" id="linuxMeta">For 64-bit Linux desktops · Lightweight (~1.3 MB)</div>
             <div class="dl-actions">
               <a class="btn btn-primary" id="linuxDownloadBtn" href="https://github.com/goodfeeling4/RAM_Notes/releases/latest/download/ram-notes-linux-x86_64" rel="noopener">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
@@ -1185,16 +1184,15 @@
                   <polyline points="7 10 12 15 17 10"/>
                   <line x1="12" y1="15" x2="12" y2="3"/>
                 </svg>
-                Download Binary
+                Download for Linux
               </a>
-              <button type="button" class="btn btn-secondary" data-copy-btn="chmod +x ram-notes-linux-x86_64 && ./ram-notes-linux-x86_64">Copy run cmd</button>
             </div>
           </article>
         </div>
 
         <div class="dl-note">
-          <span id="releaseStatusText">Downloads are served directly from GitHub Releases (<code>goodfeeling4/RAM_Notes</code>).</span>
-          <a href="https://github.com/goodfeeling4/RAM_Notes/releases" target="_blank" rel="noopener">View all releases &rarr;</a>
+          <span id="releaseStatusText">Free downloads hosted safely on GitHub Releases.</span>
+          <a href="https://github.com/goodfeeling4/RAM_Notes/releases" target="_blank" rel="noopener">All versions &rarr;</a>
         </div>
       </div>
     </section>
@@ -1203,50 +1201,49 @@
     <section class="section" id="demo">
       <div class="container">
         <div class="section-head">
-          <div class="section-kicker">Interactive Preview</div>
-          <h2>Feel the blue urgency ramp and wash timer</h2>
+          <div class="section-kicker">Try It Out</div>
+          <h2>See urgency at a glance — without stress</h2>
           <p class="section-desc">
-            Instead of flashing red badges or nagging alarms, RAM-Notes uses 11 calibrated steps of
-            <code>#2563EB</code> opacity (<code>0%</code> to <code>100%</code>) and a smooth wash notification bar.
+            Instead of flashing red alerts or nagging pop-ups, RAM-Notes gently fills each note with blue as its deadline gets closer.
           </p>
         </div>
 
         <div class="demo-grid">
           <!-- Urgency Card Composer -->
           <div class="panel">
-            <h3>Deadline-graded task card</h3>
-            <p class="panel-sub">Pick an urgency step from 0% (relaxed) to 100% (due now) and add it directly to the widget preview above.</p>
+            <h3>Try the color fade</h3>
+            <p class="panel-sub">Tap a shade from light (plenty of time) to deep blue (due right now) and add a note to the phone preview above.</p>
 
-            <div class="ramp-strip" id="rampStrip" role="group" aria-label="Blue urgency level"></div>
+            <div class="ramp-strip" id="rampStrip" role="group" aria-label="Task urgency color"></div>
             <div class="ramp-labels">
-              <span>widget_blue_00 (0%)</span>
-              <span id="rampReadout">60% · widget_blue_06</span>
-              <span>widget_blue_10 (100%)</span>
+              <span>Relaxed</span>
+              <span id="rampReadout">60% · Due soon</span>
+              <span>Due now</span>
             </div>
 
             <div class="task-card" id="previewComposerCard">
               <div class="task-row">
                 <span class="task-check" aria-hidden="true"></span>
                 <div class="task-main">
-                  <div class="task-title" id="previewCardTitle">Ship landing page draft</div>
+                  <div class="task-title" id="previewCardTitle">Finish weekend grocery list</div>
                   <div class="task-meta">
                     <span id="previewCardTime">Due in 2h</span>
-                    <span id="previewCardHex">#992563EB</span>
+                    <span id="previewCardHex">60%</span>
                   </div>
                 </div>
               </div>
             </div>
 
             <form class="composer" id="addTaskForm">
-              <input type="text" id="newTaskInput" placeholder="Add a task to the widget…" maxlength="64" required />
+              <input type="text" id="newTaskInput" placeholder="Write a quick task…" maxlength="64" required />
               <button type="submit" class="btn btn-primary" style="padding:10px 16px;">Add</button>
             </form>
           </div>
 
           <!-- Single-row Time Setter -->
           <div class="panel">
-            <h3>Single-row Focus Timer setter</h3>
-            <p class="panel-sub">Your 4 most frequently used durations sit one tap away. Choosing a duration immediately updates and drives the wash notification above.</p>
+            <h3>Pick a focus timer</h3>
+            <p class="panel-sub">Your 4 favorite lengths stay one tap away. Tap one to start the calm moving bar on the phone above.</p>
 
             <div class="preset-row" id="presetRow">
               <button type="button" class="preset-chip" data-mins="10">10m</button>
@@ -1263,7 +1260,7 @@
 
             <div style="margin-top:16px;display:flex;align-items:center;justify-content:space-between;gap:12px;">
               <div style="font-size:0.86rem;color:var(--text-secondary);">
-                Live wash progress fills from left to right as the session advances.
+                Watch time pass smoothly across the whole card — easy to notice without breaking your flow.
               </div>
               <button type="button" class="btn btn-secondary" id="applyDurationBtn" style="white-space:nowrap;">Start Timer</button>
             </div>
@@ -1276,10 +1273,10 @@
     <section class="section" id="features">
       <div class="container">
         <div class="section-head">
-          <div class="section-kicker">Core Features</div>
-          <h2>Built around how ADHD focus actually works</h2>
+          <div class="section-kicker">Why People Love It</div>
+          <h2>Simple tools that stay out of your way</h2>
           <p class="section-desc">
-            Every feature earns its place in RAM — no nested folders, no WebView bloat, and no subscription cloud required.
+            No complicated folders, no endless settings, and nothing distracting you from what you're doing right now.
           </p>
         </div>
 
@@ -1291,9 +1288,8 @@
                 <path d="M7 9h10M7 13h6"/>
               </svg>
             </div>
-            <h3>Ordered Task Buckets</h3>
-            <p>Tasks sort automatically by task time with deadline-graded blue cards and expandable inline sub-notes right on your home screen widget.</p>
-            <div class="feat-tag">AppWidgetProvider · RemoteViews</div>
+            <h3>Right on Your Home Screen</h3>
+            <p>Tasks stay neatly sorted by time with gentle color cues and optional checklists tucked inside each note.</p>
           </article>
 
           <article class="feat-card">
@@ -1303,9 +1299,8 @@
                 <path d="M12 9v4l2.5 2M9 2h6"/>
               </svg>
             </div>
-            <h3>Full-Card Wash Timer</h3>
-            <p>Single-row time setter widget tracks your 4 most frequently used durations and launches a calm full-card wash notification bar.</p>
-            <div class="feat-tag">TimerWidgetProvider · NotificationHelper</div>
+            <h3>Calm Visual Focus Timer</h3>
+            <p>Set your 4 favorite session lengths in one tap and follow progress as a smooth blue bar inside your notifications.</p>
           </article>
 
           <article class="feat-card">
@@ -1314,9 +1309,8 @@
                 <path d="M12 5v14M5 12h14"/>
               </svg>
             </div>
-            <h3>Instant Quick Capture</h3>
-            <p>A translucent overlay activity and Android Quick Settings tile let you dump a thought before your working memory drops it.</p>
-            <div class="feat-tag">QuickCaptureActivity · TileService</div>
+            <h3>Catch Thoughts Instantly</h3>
+            <p>Add a new note straight from your phone's quick-settings panel before an idea slips away.</p>
           </article>
 
           <article class="feat-card">
@@ -1328,9 +1322,8 @@
                 <path d="m7 21-3-3 3-3"/>
               </svg>
             </div>
-            <h3>CRDT / LWW Bucket Sync</h3>
-            <p>Fine-grained bidirectional sync between Android and Linux using last-write-wins merges, tombstones, and WAL SQLite history.</p>
-            <div class="feat-tag">LanSyncManager · WAL ram_notes.db</div>
+            <h3>Sync Phone &amp; Computer</h3>
+            <p>Scan one QR code to keep your tasks matched between your Android phone and Linux computer over your own Wi-Fi.</p>
           </article>
 
           <article class="feat-card">
@@ -1340,9 +1333,8 @@
                 <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
               </svg>
             </div>
-            <h3>End-to-End Encrypted</h3>
-            <p>One-time QR pairing, ECDSA P-256 device identity, ECDH P-256 + HKDF-SHA256 + AES-256-GCM encryption, KeyStore wrapping, and 0600 DB permissions.</p>
-            <div class="feat-tag">Zero cloud · Regenerate keys in 1 click</div>
+            <h3>Private by Default</h3>
+            <p>Your notes are never uploaded to a company server or account. Everything stays locked down between your own devices.</p>
           </article>
 
           <article class="feat-card">
@@ -1352,52 +1344,50 @@
                 <path d="M8 21h8M12 17v4"/>
               </svg>
             </div>
-            <h3>Native Linux Companion</h3>
-            <p>Written in Rust + GTK4 with a headless <code>--daemon</code> mode, wallpaper task rendering, and automatic lock/logout privacy clearing via D-Bus.</p>
-            <div class="feat-tag">ram-notes · ram-notesd</div>
+            <h3>Gentle Desktop Wallpaper</h3>
+            <p>On Linux, your active notes sit softly on your desktop background — and hide automatically whenever you lock your screen.</p>
           </article>
         </div>
       </div>
     </section>
 
-    <!-- Linux Wallpaper Showcase -->
+    <!-- Desktop Wallpaper Showcase -->
     <section class="section" id="desktop">
       <div class="container">
         <div class="section-head">
-          <div class="section-kicker">Linux Desktop · ram-notesd</div>
-          <h2>Your tasks on the wallpaper — cleared the second you lock</h2>
+          <div class="section-kicker">On Your Computer</div>
+          <h2>Visible when you work, hidden when you step away</h2>
           <p class="section-desc">
-            The native Rust wallpaper renderer paints active tasks onto your desktop background.
-            When D-Bus signals a lock or logout event, it automatically swaps back to a clean wallpaper for privacy.
+            Keep today's priorities calmly on your Linux desktop wallpaper. The moment you lock or log out, your screen clears back to a clean background for privacy.
           </p>
         </div>
 
         <div class="desktop-frame">
           <div class="desktop-bar">
-            <span>Activities · RAM-Notes Linux</span>
-            <span id="lockStatusText">Session Active · Notes Visible</span>
+            <span>RAM-Notes Desktop</span>
+            <span id="lockStatusText">Unlocked · Notes Visible</span>
           </div>
           <div class="desktop-body">
             <div>
-              <h3 style="margin:0 0 8px;font-size:1.35rem;letter-spacing:-0.02em;">Toggle lock-screen privacy</h3>
+              <h3 style="margin:0 0 8px;font-size:1.35rem;letter-spacing:-0.02em;">Try screen-lock privacy</h3>
               <p style="margin:0 0 18px;color:var(--text-secondary);max-width:46ch;">
-                Preview how <code>ram-notes --daemon</code> handles D-Bus lock/logout transitions: active tasks stay unobtrusively on your desktop while unlocked, then vanish instantly when you step away.
+                Click below to see how your desktop notes stay quietly visible while you're working and disappear the instant you lock your computer.
               </p>
-              <button type="button" class="btn btn-primary" id="lockToggleBtn">Simulate Screen Lock</button>
+              <button type="button" class="btn btn-primary" id="lockToggleBtn">Lock Screen</button>
             </div>
 
             <div class="wallpaper-notes unlocked" id="wallpaperNotes">
               <div class="wallpaper-card wallpaper-note-item">
                 <strong>NOW · 25m focus</strong><br/>
-                <span style="opacity:0.78;">Finish CRDT merge edge-case test</span>
+                <span style="opacity:0.78;">Call dentist before 4 PM</span>
               </div>
               <div class="wallpaper-card wallpaper-note-item">
                 <strong>Today · 17:30</strong><br/>
-                <span style="opacity:0.78;">Reply to design review thread</span>
+                <span style="opacity:0.78;">Pick up groceries on the way home</span>
               </div>
               <div class="wallpaper-card wallpaper-note-item">
                 <strong>Tomorrow · 09:00</strong><br/>
-                <span style="opacity:0.78;">Update Linux release build notes</span>
+                <span style="opacity:0.78;">Pack bag for morning trip</span>
               </div>
             </div>
           </div>
@@ -1405,49 +1395,23 @@
       </div>
     </section>
 
-    <!-- Architecture & Build -->
-    <section class="section" id="architecture">
+    <!-- For Developers (Simple Link Out) -->
+    <section class="section" id="developers">
       <div class="container">
-        <div class="section-head">
-          <div class="section-kicker">Architecture &amp; Build</div>
-          <h2>Zero-bloat native stacks on both platforms</h2>
-          <p class="section-desc">
-            No Flutter, no Electron, no WebView, and no Compose runtime overhead. Fast cold start, tiny binaries, and predictable low RAM.
-          </p>
-        </div>
-
-        <div class="stack-grid">
-          <div class="panel">
-            <h3>Android App</h3>
-            <p class="panel-sub">Pure Kotlin (JVM 17) + classic Android View system</p>
-            <ul class="spec-list">
-              <li><span class="spec-key">UI Layer</span><span class="spec-val">android.app.Activity + android.widget.*</span></li>
-              <li><span class="spec-key">SDK Range</span><span class="spec-val">minSdk 26 · targetSdk 35</span></li>
-              <li><span class="spec-key">Hot State</span><span class="spec-val">Atomic hot_state.json</span></li>
-              <li><span class="spec-key">Storage</span><span class="spec-val">SQLiteOpenHelper (WAL)</span></li>
-              <li><span class="spec-key">Release Size</span><span class="spec-val">~173 KB (v1.0.0 APK)</span></li>
-            </ul>
-            <div class="code-box">
-              <button type="button" class="copy-btn" data-copy="cd android && ./gradlew :app:testDebugUnitTest && ./gradlew :app:assembleRelease">Copy</button>
-              <code>cd android<br/>./gradlew :app:testDebugUnitTest<br/>./gradlew :app:assembleRelease</code>
-            </div>
+        <div class="panel" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:20px;">
+          <div style="max-width:56ch;">
+            <div class="section-kicker" style="margin-bottom:6px;">Open Source</div>
+            <h2 style="font-size:1.55rem;margin-bottom:6px;">Are you a developer?</h2>
+            <p class="section-desc" style="font-size:0.95rem;">
+              Want to read the source code, check how everything works under the hood, or build RAM-Notes yourself? It's all on GitHub.
+            </p>
           </div>
-
-          <div class="panel">
-            <h3>Linux Desktop &amp; Daemon</h3>
-            <p class="panel-sub">Rust (2021) + GTK4 + native crypto &amp; wallpaper</p>
-            <ul class="spec-list">
-              <li><span class="spec-key">UI Toolkit</span><span class="spec-val">gtk4 (v4_14)</span></li>
-              <li><span class="spec-key">Database</span><span class="spec-val">rusqlite (WAL, 0600 permissions)</span></li>
-              <li><span class="spec-key">Cryptography</span><span class="spec-val">p256 + hkdf + aes-gcm + sha2</span></li>
-              <li><span class="spec-key">Pairing</span><span class="spec-val">qrcode (one-time QR scan)</span></li>
-              <li><span class="spec-key">CLI Modes</span><span class="spec-val">--daemon · --timer · --wallpaper-on</span></li>
-            </ul>
-            <div class="code-box">
-              <button type="button" class="copy-btn" data-copy="cd linux && cargo build --release && ./target/release/ram-notes --daemon">Copy</button>
-              <code>cd linux<br/>cargo build --release<br/>./target/release/ram-notes --daemon</code>
-            </div>
-          </div>
+          <a class="btn btn-secondary" href="https://github.com/goodfeeling4/RAM_Notes" target="_blank" rel="noopener">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.55 0-.27-.01-1.17-.02-2.12-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.04 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.79 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.58.23 2.75.11 3.04.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.14 0 1.55-.01 2.8-.01 3.18 0 .31.21.67.8.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/>
+            </svg>
+            View on GitHub
+          </a>
         </div>
       </div>
     </section>
@@ -1455,12 +1419,11 @@
 
   <footer>
     <div class="container footer-inner">
-      <div><strong>RAM-Notes</strong> · Calm, low-RAM working memory for Android &amp; Linux.</div>
+      <div><strong>RAM-Notes</strong> · Calm sticky notes and a gentle focus timer for Android &amp; Linux.</div>
       <div class="footer-links">
-        <a href="docs/00_ARCHITECTURE_DECISION_RECORD.md">ADR</a>
-        <a href="docs/01_DATA_AND_STORAGE_SPEC.md">Data Spec</a>
-        <a href="docs/02_UI_AND_FEATURE_PARITY_SPEC.md">UI Spec</a>
-        <a href="docs/03_SQLITE_SCHEMA_AND_QUERIES.md">SQLite Schema</a>
+        <a href="#download">Download</a>
+        <a href="#features">Features</a>
+        <a href="https://github.com/goodfeeling4/RAM_Notes" target="_blank" rel="noopener">GitHub (For Developers)</a>
       </div>
     </div>
   </footer>
@@ -1512,10 +1475,10 @@
 
       // Sample Tasks in Widget
       let tasks = [
-        { id: 1, title: 'Send sprint demo recap', time: 'Due in 25m', level: 9, done: false, expanded: false, notes: ['Attach release APK size note', 'Link Linux daemon PR'] },
-        { id: 2, title: 'Review CRDT tombstone merge', time: 'Due in 2h', level: 6, done: false, expanded: true, notes: ['Verify bidirectional delete sync', 'Run unit tests on JVM 17'] },
-        { id: 3, title: 'Refill water & stretch', time: 'Today · 16:00', level: 3, done: false, expanded: false, notes: ['5-minute away-from-screen break'] },
-        { id: 4, title: 'Archive old study cards', time: 'Tomorrow', level: 1, done: false, expanded: false, notes: [] }
+        { id: 1, title: 'Send message to Alex', time: 'Due in 25m', level: 9, done: false, expanded: false, notes: ['Share Friday dinner time', 'Ask if they need a ride'] },
+        { id: 2, title: 'Finish weekend grocery list', time: 'Due in 2h', level: 6, done: false, expanded: true, notes: ['Milk, coffee, fruit', 'Oat bread and eggs'] },
+        { id: 3, title: 'Drink water & stretch', time: 'Today · 16:00', level: 3, done: false, expanded: false, notes: ['5-minute break away from screen'] },
+        { id: 4, title: 'Tidy up desk drawer', time: 'Tomorrow', level: 1, done: false, expanded: false, notes: [] }
       ];
 
       const widgetTaskList = document.getElementById('widgetTaskList');
@@ -1611,7 +1574,7 @@
           btn.type = 'button';
           btn.className = `ramp-swatch${idx === selectedLevel ? ' active' : ''}`;
           btn.style.background = s.bg;
-          btn.title = `widget_blue_${String(idx).padStart(2, '0')} (${s.pct}%)`;
+          btn.title = `${urgencyTimeLabel(idx)} (${s.pct}%)`;
           btn.addEventListener('click', () => {
             selectedLevel = idx;
             document.querySelectorAll('.ramp-swatch').forEach((el, i) => {
@@ -1625,11 +1588,10 @@
 
       function updateComposerPreview() {
         const s = BLUE_RAMP[selectedLevel];
-        const padded = String(selectedLevel).padStart(2, '0');
-        rampReadout.textContent = `${s.pct}% · widget_blue_${padded}`;
-        previewCardTitle.textContent = newTaskInput.value.trim() || 'Ship landing page draft';
+        rampReadout.textContent = `${s.pct}% · ${urgencyTimeLabel(selectedLevel)}`;
+        previewCardTitle.textContent = newTaskInput.value.trim() || 'Finish weekend grocery list';
         previewCardTime.textContent = urgencyTimeLabel(selectedLevel);
-        previewCardHex.textContent = s.hex;
+        previewCardHex.textContent = `${s.pct}%`;
         applyCardColors(previewComposerCard, selectedLevel);
       }
 
@@ -1746,8 +1708,8 @@
         isLocked = !isLocked;
         wallpaperNotes.classList.toggle('locked', isLocked);
         wallpaperNotes.classList.toggle('unlocked', !isLocked);
-        lockStatusText.textContent = isLocked ? 'Locked · Clean Wallpaper Applied' : 'Session Active · Notes Visible';
-        lockToggleBtn.textContent = isLocked ? 'Simulate Unlock' : 'Simulate Screen Lock';
+        lockStatusText.textContent = isLocked ? 'Locked · Notes Hidden for Privacy' : 'Unlocked · Notes Visible';
+        lockToggleBtn.textContent = isLocked ? 'Unlock Screen' : 'Lock Screen';
       });
 
       // Copy Buttons
@@ -1803,7 +1765,7 @@
 
           const statusEl = document.getElementById('releaseStatusText');
           if (statusEl) {
-            statusEl.textContent = `Latest release: ${tag} · Served directly from GitHub Releases.`;
+            statusEl.textContent = `Latest version: ${tag} · Free download.`;
           }
 
           if (apk) {
@@ -1811,7 +1773,7 @@
             document.getElementById('apkDownloadBtn').href = apk.browser_download_url;
             const size = formatBytes(apk.size);
             document.getElementById('apkMeta').textContent =
-              `${apk.name} · Android 8.0+ (API 26–35)${size ? ' · ' + size : ''}`;
+              `Works on Android 8.0 and newer${size ? ' · ' + size : ''}`;
           }
 
           if (linux) {
@@ -1819,13 +1781,13 @@
             document.getElementById('linuxDownloadBtn').href = linux.browser_download_url;
             const size = formatBytes(linux.size);
             document.getElementById('linuxMeta').textContent =
-              `${linux.name} · GTK 4.14+ · SQLite WAL${size ? ' · ' + size : ''}`;
+              `For 64-bit Linux desktops${size ? ' · ' + size : ''}`;
           }
         })
         .catch(() => {
           const statusEl = document.getElementById('releaseStatusText');
           if (statusEl) {
-            statusEl.textContent = 'Links point to the latest GitHub Release once published (goodfeeling4/RAM_Notes).';
+            statusEl.textContent = 'Free downloads hosted safely on GitHub Releases.';
           }
         });
 
