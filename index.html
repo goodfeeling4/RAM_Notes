@@ -1,0 +1,1848 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RAM-Notes — Calm, Native Working Memory for Android &amp; Linux</title>
+  <meta name="description" content="ADHD-friendly sticky task buckets, deadline-graded blue cards, and a full-card wash focus timer. Pure native Kotlin (~102 KB APK) and Rust + GTK4 for Linux with E2E encrypted LAN sync." />
+  <style>
+    :root {
+      /* Exact Android Light Palette (values/colors.xml) */
+      --bg-screen: #F8FAFC;
+      --bg-now-card: #FFFFFF;
+      --bg-card: #EFF6FF;
+      --bg-card-muted: #E2E8F0;
+      --bg-surface: #EBF3FE;
+      --border-card: #BFDBFE;
+      --border-subtle: rgba(15, 23, 42, 0.08);
+      --text-primary: #0F172A;
+      --text-secondary: #475569;
+      --text-dimmed: #64748B;
+      --accent: #2563EB;
+      --accent-hover: #1D4ED8;
+      --accent-soft: #DBEAFE;
+      --on-accent: #FFFFFF;
+      --code-bg: #0F172A;
+      --code-fg: #E2E8F0;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 10px 30px -12px rgba(37, 99, 235, 0.16), 0 4px 12px -4px rgba(15, 23, 42, 0.06);
+      --shadow-lg: 0 24px 60px -20px rgba(37, 99, 235, 0.22), 0 10px 24px -10px rgba(15, 23, 42, 0.08);
+      --nav-bg: rgba(248, 250, 252, 0.84);
+      --hero-glow: radial-gradient(600px circle at 72% 28%, rgba(37, 99, 235, 0.14), transparent 65%);
+      --phone-frame: #0F172A;
+      --phone-screen: #EEF4FC;
+      --wallpaper-bg: linear-gradient(145deg, #DBEAFE 0%, #EFF6FF 45%, #F8FAFC 100%);
+    }
+
+    html[data-theme="dark"] {
+      /* Exact Android Dark Palette (values-night/colors.xml) */
+      --bg-screen: #0B1220;
+      --bg-now-card: #111B2E;
+      --bg-card: #162238;
+      --bg-card-muted: #1E293B;
+      --bg-surface: #162238;
+      --border-card: #1E3A8A;
+      --border-subtle: rgba(148, 163, 184, 0.14);
+      --text-primary: #F8FAFC;
+      --text-secondary: #94A3B8;
+      --text-dimmed: #64748B;
+      --accent: #60A5FA;
+      --accent-hover: #93C5FD;
+      --accent-soft: #1E3A8A;
+      --on-accent: #0B1220;
+      --code-bg: #070C17;
+      --code-fg: #E2E8F0;
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+      --shadow-md: 0 12px 32px -12px rgba(0, 0, 0, 0.55);
+      --shadow-lg: 0 28px 64px -20px rgba(0, 0, 0, 0.65);
+      --nav-bg: rgba(11, 18, 32, 0.84);
+      --hero-glow: radial-gradient(620px circle at 72% 28%, rgba(96, 165, 250, 0.14), transparent 65%);
+      --phone-frame: #050911;
+      --phone-screen: #0F172A;
+      --wallpaper-bg: linear-gradient(145deg, #0F172A 0%, #162238 55%, #0B1220 100%);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
+    html {
+      scroll-behavior: smooth;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", "Noto Sans", sans-serif;
+      background-color: var(--bg-screen);
+      color: var(--text-primary);
+      line-height: 1.55;
+      transition: background-color 0.25s ease, color 0.25s ease;
+    }
+
+    a { color: inherit; text-decoration: none; }
+    button, input { font-family: inherit; }
+
+    .container {
+      width: min(1120px, 100% - 40px);
+      margin-inline: auto;
+    }
+
+    /* Navigation */
+    .nav {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: var(--nav-bg);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .nav-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 64px;
+      gap: 16px;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 1.05rem;
+      letter-spacing: -0.02em;
+    }
+
+    .brand-icon {
+      width: 30px;
+      height: 30px;
+      border-radius: 9px;
+      background: #2563EB;
+      color: #FFFFFF;
+      display: grid;
+      place-items: center;
+      box-shadow: 0 4px 12px rgba(37, 99, 235, 0.35);
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      font-size: 0.92rem;
+      color: var(--text-secondary);
+      font-weight: 500;
+    }
+
+    .nav-links a:hover { color: var(--text-primary); }
+
+    .theme-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 7px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border-card);
+      background: var(--bg-now-card);
+      color: var(--text-primary);
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: transform 0.12s ease, border-color 0.2s ease, background-color 0.2s ease;
+    }
+
+    .theme-btn:hover { border-color: var(--accent); }
+    .theme-btn:active { transform: scale(0.97); }
+
+    /* Hero */
+    .hero {
+      position: relative;
+      padding: 64px 0 72px;
+      background-image: var(--hero-glow);
+      overflow-x: clip;
+    }
+
+    .hero-grid {
+      display: grid;
+      grid-template-columns: 1.08fr 0.92fr;
+      gap: 48px;
+      align-items: center;
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 0.8rem;
+      font-weight: 650;
+      letter-spacing: 0.01em;
+      margin-bottom: 18px;
+    }
+
+    html[data-theme="dark"] .eyebrow { color: #93C5FD; }
+
+    .eyebrow-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    h1 {
+      margin: 0 0 18px;
+      font-size: clamp(2.35rem, 4.4vw, 3.45rem);
+      line-height: 1.08;
+      letter-spacing: -0.035em;
+      font-weight: 800;
+    }
+
+    h1 .accent-word { color: var(--accent); }
+
+    .hero-lead {
+      margin: 0 0 28px;
+      font-size: 1.08rem;
+      color: var(--text-secondary);
+      max-width: 52ch;
+    }
+
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 30px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 11px 18px;
+      border-radius: 12px;
+      font-weight: 650;
+      font-size: 0.94rem;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: transform 0.12s ease, background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .btn:active { transform: translateY(1px); }
+
+    .btn-primary {
+      background: #2563EB;
+      color: #FFFFFF;
+      box-shadow: 0 8px 20px -6px rgba(37, 99, 235, 0.55);
+    }
+
+    .btn-primary:hover { background: #1D4ED8; }
+
+    .btn-secondary {
+      background: var(--bg-now-card);
+      color: var(--text-primary);
+      border-color: var(--border-card);
+    }
+
+    .btn-secondary:hover { border-color: var(--accent); }
+
+    .stats-row {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+      padding-top: 22px;
+      border-top: 1px solid var(--border-subtle);
+      max-width: 520px;
+    }
+
+    .stat-value {
+      font-size: 1.18rem;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .stat-label {
+      font-size: 0.8rem;
+      color: var(--text-dimmed);
+    }
+
+    /* Live Phone Mockup */
+    .phone-wrap {
+      display: flex;
+      justify-content: center;
+    }
+
+    .phone {
+      width: 100%;
+      max-width: 356px;
+      border-radius: 38px;
+      padding: 12px;
+      background: var(--phone-frame);
+      box-shadow: var(--shadow-lg);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .phone-screen {
+      border-radius: 28px;
+      background: var(--phone-screen);
+      padding: 14px 14px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .phone-status {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.72rem;
+      font-weight: 700;
+      color: var(--text-dimmed);
+      padding: 0 6px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .phone-pill {
+      width: 68px;
+      height: 5px;
+      border-radius: 99px;
+      background: var(--text-dimmed);
+      opacity: 0.28;
+    }
+
+    /* Wash Timer Notification Card */
+    .wash-notif {
+      position: relative;
+      overflow: hidden;
+      border-radius: 18px;
+      background: var(--bg-now-card);
+      border: 1px solid var(--border-card);
+      padding: 12px 14px;
+      box-shadow: var(--shadow-sm);
+      cursor: default;
+    }
+
+    .wash-fill {
+      position: absolute;
+      inset: 0 auto 0 0;
+      width: 62%;
+      background: linear-gradient(90deg, rgba(37, 99, 235, 0.22), rgba(37, 99, 235, 0.36));
+      transition: width 0.35s linear;
+      pointer-events: none;
+    }
+
+    html[data-theme="dark"] .wash-fill {
+      background: linear-gradient(90deg, rgba(96, 165, 250, 0.24), rgba(37, 99, 235, 0.48));
+    }
+
+    .wash-content {
+      position: relative;
+      z-index: 1;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .wash-label {
+      font-size: 0.7rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--accent);
+    }
+
+    .wash-time {
+      font-size: 1.45rem;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.15;
+    }
+
+    .wash-controls {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .icon-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      border: 1px solid var(--border-card);
+      background: var(--bg-now-card);
+      color: var(--text-primary);
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      transition: background-color 0.15s ease, transform 0.1s ease;
+    }
+
+    .icon-btn:hover { background: var(--bg-card); }
+    .icon-btn:active { transform: scale(0.95); }
+    .icon-btn.primary {
+      background: #2563EB;
+      border-color: #2563EB;
+      color: #FFFFFF;
+    }
+    .icon-btn.primary:hover { background: #1D4ED8; }
+
+    /* Android Widget Surface */
+    .widget-box {
+      border-radius: 22px;
+      background: var(--bg-now-card);
+      border: 1px solid var(--border-card);
+      padding: 13px;
+      box-shadow: var(--shadow-md);
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .widget-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 2px 2px;
+    }
+
+    .widget-title {
+      font-size: 0.88rem;
+      font-weight: 750;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .widget-count {
+      font-size: 0.72rem;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-variant-numeric: tabular-nums;
+    }
+
+    html[data-theme="dark"] .widget-count { color: #93C5FD; }
+
+    .task-card {
+      border-radius: 13px;
+      padding: 10px 11px;
+      border: 1px solid transparent;
+      transition: transform 0.12s ease, opacity 0.2s ease;
+    }
+
+    .task-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+    }
+
+    .task-check {
+      flex-shrink: 0;
+      width: 18px;
+      height: 18px;
+      margin-top: 2px;
+      border-radius: 5px;
+      border: 1.8px solid currentColor;
+      background: transparent;
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+      padding: 0;
+      color: inherit;
+    }
+
+    .task-check svg { width: 12px; height: 12px; opacity: 0; }
+    .task-card.done .task-check svg { opacity: 1; }
+    .task-card.done .task-title { text-decoration: line-through; opacity: 0.62; }
+
+    .task-main { flex: 1; min-width: 0; }
+
+    .task-title {
+      font-size: 0.86rem;
+      font-weight: 650;
+      line-height: 1.3;
+    }
+
+    .task-meta {
+      margin-top: 2px;
+      font-size: 0.72rem;
+      opacity: 0.82;
+      font-variant-numeric: tabular-nums;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .task-toggle {
+      border: 0;
+      background: transparent;
+      color: inherit;
+      opacity: 0.78;
+      cursor: pointer;
+      padding: 2px;
+      border-radius: 6px;
+      font-size: 0.72rem;
+      font-weight: 700;
+    }
+
+    .task-subnotes {
+      margin: 7px 0 0 27px;
+      padding-left: 9px;
+      border-left: 2px solid currentColor;
+      font-size: 0.75rem;
+      opacity: 0.88;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .task-subnotes[hidden] { display: none; }
+
+    .phone-hint {
+      text-align: center;
+      font-size: 0.72rem;
+      color: var(--text-dimmed);
+    }
+
+    /* Sections */
+    .section {
+      padding: 72px 0;
+      border-top: 1px solid var(--border-subtle);
+    }
+
+    .section-head {
+      max-width: 640px;
+      margin-bottom: 36px;
+    }
+
+    .section-kicker {
+      font-size: 0.78rem;
+      font-weight: 750;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--accent);
+      margin-bottom: 8px;
+    }
+
+    h2 {
+      margin: 0 0 10px;
+      font-size: clamp(1.7rem, 3vw, 2.3rem);
+      letter-spacing: -0.03em;
+      line-height: 1.15;
+    }
+
+    .section-desc {
+      margin: 0;
+      color: var(--text-secondary);
+      font-size: 1rem;
+    }
+
+    /* Interactive Demo Grid */
+    .demo-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 24px;
+    }
+
+    .panel {
+      background: var(--bg-now-card);
+      border: 1px solid var(--border-card);
+      border-radius: 20px;
+      padding: 24px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .panel h3 {
+      margin: 0 0 6px;
+      font-size: 1.12rem;
+      letter-spacing: -0.015em;
+    }
+
+    .panel-sub {
+      margin: 0 0 18px;
+      font-size: 0.88rem;
+      color: var(--text-secondary);
+    }
+
+    /* Urgency Ramp Bar */
+    .ramp-strip {
+      display: grid;
+      grid-template-columns: repeat(11, 1fr);
+      gap: 4px;
+      margin: 14px 0 10px;
+    }
+
+    .ramp-swatch {
+      height: 26px;
+      border-radius: 6px;
+      border: 1px solid rgba(37, 99, 235, 0.35);
+      cursor: pointer;
+      transition: transform 0.12s ease;
+    }
+
+    .ramp-swatch.active {
+      outline: 2px solid var(--text-primary);
+      outline-offset: 2px;
+      transform: scale(1.06);
+    }
+
+    .ramp-labels {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.74rem;
+      color: var(--text-dimmed);
+      margin-bottom: 16px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .composer {
+      display: flex;
+      gap: 8px;
+      margin-top: 14px;
+    }
+
+    .composer input {
+      flex: 1;
+      min-width: 0;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border-card);
+      background: var(--bg-screen);
+      color: var(--text-primary);
+      font-size: 0.9rem;
+    }
+
+    .composer input:focus {
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
+    }
+
+    /* Single-row Time Setter */
+    .preset-row {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+
+    .preset-chip {
+      padding: 10px 8px;
+      border-radius: 11px;
+      border: 1px solid var(--border-card);
+      background: var(--bg-card);
+      color: var(--text-primary);
+      font-weight: 700;
+      font-size: 0.92rem;
+      font-variant-numeric: tabular-nums;
+      cursor: pointer;
+      transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    }
+
+    .preset-chip:hover { border-color: var(--accent); }
+    .preset-chip.active {
+      background: #2563EB;
+      border-color: #2563EB;
+      color: #FFFFFF;
+    }
+
+    .slider-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin: 12px 0;
+      font-size: 0.84rem;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .slider-row input[type="range"] {
+      flex: 1;
+      accent-color: #2563EB;
+    }
+
+    /* Bento Features */
+    .bento {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 18px;
+    }
+
+    .feat-card {
+      background: var(--bg-now-card);
+      border: 1px solid var(--border-card);
+      border-radius: 18px;
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      box-shadow: var(--shadow-sm);
+      transition: transform 0.15s ease, border-color 0.2s ease;
+    }
+
+    .feat-card:hover {
+      transform: translateY(-2px);
+      border-color: var(--accent);
+    }
+
+    .feat-icon {
+      width: 38px;
+      height: 38px;
+      border-radius: 11px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      display: grid;
+      place-items: center;
+    }
+
+    html[data-theme="dark"] .feat-icon { color: #93C5FD; }
+
+    .feat-card h3 {
+      margin: 0;
+      font-size: 1.04rem;
+      letter-spacing: -0.015em;
+    }
+
+    .feat-card p {
+      margin: 0;
+      font-size: 0.9rem;
+      color: var(--text-secondary);
+    }
+
+    .feat-tag {
+      margin-top: auto;
+      padding-top: 6px;
+      font-size: 0.74rem;
+      font-weight: 700;
+      color: var(--text-dimmed);
+      letter-spacing: 0.02em;
+    }
+
+    /* Download Cards */
+    .download-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 20px;
+    }
+
+    .dl-card {
+      background: var(--bg-now-card);
+      border: 1px solid var(--border-card);
+      border-radius: 20px;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      box-shadow: var(--shadow-sm);
+      transition: transform 0.15s ease, border-color 0.2s ease;
+    }
+
+    .dl-card:hover {
+      transform: translateY(-2px);
+      border-color: var(--accent);
+    }
+
+    .dl-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .dl-platform {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 1.12rem;
+      font-weight: 750;
+      letter-spacing: -0.015em;
+    }
+
+    .dl-badge {
+      font-size: 0.72rem;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    html[data-theme="dark"] .dl-badge { color: #93C5FD; }
+
+    .dl-desc {
+      margin: 0;
+      font-size: 0.9rem;
+      color: var(--text-secondary);
+    }
+
+    .dl-meta {
+      font-size: 0.78rem;
+      color: var(--text-dimmed);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .dl-actions {
+      margin-top: auto;
+      padding-top: 6px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .dl-note {
+      margin-top: 16px;
+      font-size: 0.85rem;
+      color: var(--text-dimmed);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .dl-note a {
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    .dl-note a:hover { text-decoration: underline; }
+
+    /* Desktop Wallpaper Showcase */
+    .desktop-frame {
+      border-radius: 20px;
+      overflow: hidden;
+      border: 1px solid var(--border-card);
+      background: var(--wallpaper-bg);
+      box-shadow: var(--shadow-md);
+    }
+
+    .desktop-bar {
+      height: 34px;
+      background: rgba(15, 23, 42, 0.88);
+      color: #E2E8F0;
+      padding: 0 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.74rem;
+      font-weight: 600;
+    }
+
+    .desktop-body {
+      padding: 28px;
+      display: grid;
+      grid-template-columns: 1.2fr 0.8fr;
+      gap: 24px;
+      align-items: center;
+    }
+
+    .wallpaper-notes {
+      display: grid;
+      gap: 10px;
+      max-width: 300px;
+      justify-self: end;
+      width: 100%;
+    }
+
+    .wallpaper-card {
+      background: rgba(255, 255, 255, 0.72);
+      border: 1px solid rgba(37, 99, 235, 0.35);
+      border-radius: 12px;
+      padding: 10px 12px;
+      font-size: 0.82rem;
+      color: #0F172A;
+      backdrop-filter: blur(8px);
+    }
+
+    html[data-theme="dark"] .wallpaper-card {
+      background: rgba(22, 34, 56, 0.82);
+      color: #F8FAFC;
+      border-color: rgba(96, 165, 250, 0.35);
+    }
+
+    .wallpaper-clean {
+      opacity: 0;
+      transform: translateY(6px);
+      pointer-events: none;
+      transition: opacity 0.25s ease, transform 0.25s ease;
+    }
+
+    .wallpaper-notes.unlocked .wallpaper-note-item {
+      opacity: 1;
+      transform: translateY(0);
+      transition: opacity 0.25s ease, transform 0.25s ease;
+    }
+
+    .wallpaper-notes.locked .wallpaper-note-item {
+      opacity: 0;
+      transform: translateY(6px);
+      transition: opacity 0.25s ease, transform 0.25s ease;
+    }
+
+    /* Stack / Build Grid */
+    .stack-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 20px;
+    }
+
+    .spec-list {
+      list-style: none;
+      padding: 0;
+      margin: 12px 0 18px;
+      display: grid;
+      gap: 8px;
+      font-size: 0.9rem;
+    }
+
+    .spec-list li {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .spec-key { color: var(--text-dimmed); font-weight: 500; }
+    .spec-val { font-weight: 650; text-align: right; }
+
+    .code-box {
+      position: relative;
+      background: var(--code-bg);
+      color: var(--code-fg);
+      border-radius: 12px;
+      padding: 14px 16px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.82rem;
+      line-height: 1.6;
+      overflow-x: auto;
+    }
+
+    .copy-btn {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.08);
+      color: #F8FAFC;
+      font-size: 0.72rem;
+      font-weight: 650;
+      padding: 4px 9px;
+      border-radius: 7px;
+      cursor: pointer;
+    }
+
+    .copy-btn:hover { background: rgba(255, 255, 255, 0.16); }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--border-subtle);
+      padding: 28px 0 40px;
+      color: var(--text-dimmed);
+      font-size: 0.86rem;
+    }
+
+    .footer-inner {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .footer-links {
+      display: flex;
+      gap: 18px;
+    }
+
+    .footer-links a:hover { color: var(--text-primary); }
+
+    /* Responsive */
+    @media (max-width: 920px) {
+      .hero-grid,
+      .demo-grid,
+      .download-grid,
+      .stack-grid,
+      .desktop-body {
+        grid-template-columns: 1fr;
+      }
+
+      .bento {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .wallpaper-notes {
+        justify-self: start;
+        max-width: 100%;
+      }
+    }
+
+    @media (max-width: 620px) {
+      .nav-links { display: none; }
+      .bento { grid-template-columns: 1fr; }
+      .hero { padding: 42px 0 56px; }
+      .section { padding: 54px 0; }
+      .stats-row { grid-template-columns: repeat(3, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a href="#top" class="brand" aria-label="RAM-Notes home">
+        <span class="brand-icon" aria-hidden="true">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="4" width="16" height="16" rx="3"/>
+            <path d="M8 9h8M8 13h5"/>
+            <circle cx="16.5" cy="15.5" r="1.5" fill="currentColor" stroke="none"/>
+          </svg>
+        </span>
+        RAM-Notes
+      </a>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#download">Download</a>
+        <a href="#demo">Live Demo</a>
+        <a href="#features">Features</a>
+        <a href="#desktop">Linux Desktop</a>
+        <a href="#architecture">Stack &amp; Build</a>
+      </nav>
+
+      <button type="button" class="theme-btn" id="themeToggle" aria-label="Toggle color theme">
+        <svg id="themeIcon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+        </svg>
+        <span id="themeLabel">Dark</span>
+      </button>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <div class="eyebrow">
+            <span class="eyebrow-dot"></span>
+            Pure Native · Android + Linux · Zero Bloat
+          </div>
+          <h1>Working memory, kept <span class="accent-word">quiet</span> and visible.</h1>
+          <p class="hero-lead">
+            An ADHD-friendly sticky task bucket and focus timer built to stay out of your way.
+            Deadline-graded blue cards show urgency at a glance, while a full-card wash notification
+            turns time into a calm visual bar.
+          </p>
+
+          <div class="hero-actions">
+            <a href="#download" class="btn btn-primary">Download Apps</a>
+            <a href="#demo" class="btn btn-secondary">Try Live Widget</a>
+          </div>
+
+          <div class="stats-row">
+            <div>
+              <div class="stat-value">~102 KB</div>
+              <div class="stat-label">Release Android APK</div>
+            </div>
+            <div>
+              <div class="stat-value">&lt; 4 KB</div>
+              <div class="stat-label">Atomic hot state</div>
+            </div>
+            <div>
+              <div class="stat-value">AES-256</div>
+              <div class="stat-label">GCM LAN sync</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Interactive Android Preview -->
+        <div class="phone-wrap">
+          <div class="phone" aria-label="Interactive RAM-Notes Android widget preview">
+            <div class="phone-screen">
+              <div class="phone-status">
+                <span id="clockText">22:51</span>
+                <span class="phone-pill"></span>
+                <span>5G · 94%</span>
+              </div>
+
+              <!-- Full-card Wash Focus Timer Notification -->
+              <div class="wash-notif" aria-live="off">
+                <div class="wash-fill" id="heroWashFill"></div>
+                <div class="wash-content">
+                  <div>
+                    <div class="wash-label" id="heroTimerLabel">Focus Timer · Running</div>
+                    <div class="wash-time" id="heroTimerDisplay">15:30</div>
+                  </div>
+                  <div class="wash-controls">
+                    <button type="button" class="icon-btn primary" id="heroPlayBtn" aria-label="Pause or resume timer">
+                      <svg id="heroPlayIcon" width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
+                        <rect x="6" y="5" width="4" height="14" rx="1"/>
+                        <rect x="14" y="5" width="4" height="14" rx="1"/>
+                      </svg>
+                    </button>
+                    <button type="button" class="icon-btn" id="heroResetBtn" aria-label="Reset timer">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/>
+                        <path d="M3 3v5h5"/>
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Task Bucket Widget -->
+              <div class="widget-box">
+                <div class="widget-header">
+                  <span class="widget-title">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                      <rect x="3" y="4" width="18" height="16" rx="3"/>
+                      <path d="M7 9h10M7 13h6"/>
+                    </svg>
+                    Task Bucket
+                  </span>
+                  <span class="widget-count" id="taskCountBadge">4 active</span>
+                </div>
+                <div id="widgetTaskList" style="display:flex;flex-direction:column;gap:8px;"></div>
+              </div>
+
+              <div class="phone-hint">Click any checkbox or note arrow to interact</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Downloads -->
+    <section class="section" id="download">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">GitHub Releases</div>
+          <h2>Download RAM-Notes</h2>
+          <p class="section-desc">
+            Grab the latest prebuilt Android APK and native Linux binary directly from GitHub Releases — no app store or package bloat required.
+          </p>
+        </div>
+
+        <div class="download-grid">
+          <article class="dl-card">
+            <div class="dl-top">
+              <div class="dl-platform">
+                <span class="feat-icon" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="6" y="3" width="12" height="18" rx="2.5"/>
+                    <path d="M11 18h2"/>
+                  </svg>
+                </span>
+                Android APK
+              </div>
+              <span class="dl-badge" id="apkVersionBadge">Latest</span>
+            </div>
+            <p class="dl-desc">
+              Pure native Kotlin + classic Android Views with Task Bucket widget, Focus Timer wash notification, Quick Settings tile, and encrypted LAN sync.
+            </p>
+            <div class="dl-meta" id="apkMeta">RAM-Notes-android.apk · Android 8.0+ (API 26–35) · ~102 KB</div>
+            <div class="dl-actions">
+              <a class="btn btn-primary" id="apkDownloadBtn" href="https://github.com/goodfeeling4/RAM_Notes/releases/latest/download/RAM-Notes-android.apk" rel="noopener">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                  <polyline points="7 10 12 15 17 10"/>
+                  <line x1="12" y1="15" x2="12" y2="3"/>
+                </svg>
+                Download APK
+              </a>
+            </div>
+          </article>
+
+          <article class="dl-card">
+            <div class="dl-top">
+              <div class="dl-platform">
+                <span class="feat-icon" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="2" y="3" width="20" height="14" rx="2"/>
+                    <path d="M8 21h8M12 17v4"/>
+                  </svg>
+                </span>
+                Linux Binary (x86_64)
+              </div>
+              <span class="dl-badge" id="linuxVersionBadge">Latest</span>
+            </div>
+            <p class="dl-desc">
+              Native Rust + GTK4 binary with headless <code>--daemon</code> sync, wallpaper task rendering, and automatic D-Bus lock/logout privacy clearing.
+            </p>
+            <div class="dl-meta" id="linuxMeta">ram-notes-linux-x86_64 · GTK 4.14+ · SQLite WAL</div>
+            <div class="dl-actions">
+              <a class="btn btn-primary" id="linuxDownloadBtn" href="https://github.com/goodfeeling4/RAM_Notes/releases/latest/download/ram-notes-linux-x86_64" rel="noopener">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                  <polyline points="7 10 12 15 17 10"/>
+                  <line x1="12" y1="15" x2="12" y2="3"/>
+                </svg>
+                Download Binary
+              </a>
+              <button type="button" class="btn btn-secondary" data-copy-btn="chmod +x ram-notes-linux-x86_64 && ./ram-notes-linux-x86_64">Copy run cmd</button>
+            </div>
+          </article>
+        </div>
+
+        <div class="dl-note">
+          <span id="releaseStatusText">Downloads are served directly from GitHub Releases (<code>goodfeeling4/RAM_Notes</code>).</span>
+          <a href="https://github.com/goodfeeling4/RAM_Notes/releases" target="_blank" rel="noopener">View all releases &rarr;</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive Playground -->
+    <section class="section" id="demo">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Interactive Preview</div>
+          <h2>Feel the blue urgency ramp and wash timer</h2>
+          <p class="section-desc">
+            Instead of flashing red badges or nagging alarms, RAM-Notes uses 11 calibrated steps of
+            <code>#2563EB</code> opacity (<code>0%</code> to <code>100%</code>) and a smooth wash notification bar.
+          </p>
+        </div>
+
+        <div class="demo-grid">
+          <!-- Urgency Card Composer -->
+          <div class="panel">
+            <h3>Deadline-graded task card</h3>
+            <p class="panel-sub">Pick an urgency step from 0% (relaxed) to 100% (due now) and add it directly to the widget preview above.</p>
+
+            <div class="ramp-strip" id="rampStrip" role="group" aria-label="Blue urgency level"></div>
+            <div class="ramp-labels">
+              <span>widget_blue_00 (0%)</span>
+              <span id="rampReadout">60% · widget_blue_06</span>
+              <span>widget_blue_10 (100%)</span>
+            </div>
+
+            <div class="task-card" id="previewComposerCard">
+              <div class="task-row">
+                <span class="task-check" aria-hidden="true"></span>
+                <div class="task-main">
+                  <div class="task-title" id="previewCardTitle">Ship landing page draft</div>
+                  <div class="task-meta">
+                    <span id="previewCardTime">Due in 2h</span>
+                    <span id="previewCardHex">#992563EB</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <form class="composer" id="addTaskForm">
+              <input type="text" id="newTaskInput" placeholder="Add a task to the widget…" maxlength="64" required />
+              <button type="submit" class="btn btn-primary" style="padding:10px 16px;">Add</button>
+            </form>
+          </div>
+
+          <!-- Single-row Time Setter -->
+          <div class="panel">
+            <h3>Single-row Focus Timer setter</h3>
+            <p class="panel-sub">Your 4 most frequently used durations sit one tap away. Choosing a duration immediately updates and drives the wash notification above.</p>
+
+            <div class="preset-row" id="presetRow">
+              <button type="button" class="preset-chip" data-mins="10">10m</button>
+              <button type="button" class="preset-chip" data-mins="15">15m</button>
+              <button type="button" class="preset-chip active" data-mins="25">25m</button>
+              <button type="button" class="preset-chip" data-mins="45">45m</button>
+            </div>
+
+            <div class="slider-row">
+              <span>1m</span>
+              <input type="range" id="durationSlider" min="1" max="90" value="25" aria-label="Custom focus timer minutes" />
+              <span id="sliderLabel">25m</span>
+            </div>
+
+            <div style="margin-top:16px;display:flex;align-items:center;justify-content:space-between;gap:12px;">
+              <div style="font-size:0.86rem;color:var(--text-secondary);">
+                Live wash progress fills from left to right as the session advances — zero polling while screen is off.
+              </div>
+              <button type="button" class="btn btn-secondary" id="applyDurationBtn" style="white-space:nowrap;">Start Timer</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Features Bento -->
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Core Features</div>
+          <h2>Built around how ADHD focus actually works</h2>
+          <p class="section-desc">
+            Every feature earns its place in RAM — no nested folders, no WebView bloat, and no subscription cloud required.
+          </p>
+        </div>
+
+        <div class="bento">
+          <article class="feat-card">
+            <div class="feat-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="3"/>
+                <path d="M7 9h10M7 13h6"/>
+              </svg>
+            </div>
+            <h3>Ordered Task Buckets</h3>
+            <p>Tasks sort automatically by task time with deadline-graded blue cards and expandable inline sub-notes right on your home screen widget.</p>
+            <div class="feat-tag">AppWidgetProvider · RemoteViews</div>
+          </article>
+
+          <article class="feat-card">
+            <div class="feat-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="13" r="8"/>
+                <path d="M12 9v4l2.5 2M9 2h6"/>
+              </svg>
+            </div>
+            <h3>Full-Card Wash Timer</h3>
+            <p>Single-row time setter widget tracks your 4 most frequently used durations and launches a calm full-card wash notification bar.</p>
+            <div class="feat-tag">TimerWidgetProvider · NotificationHelper</div>
+          </article>
+
+          <article class="feat-card">
+            <div class="feat-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 5v14M5 12h14"/>
+              </svg>
+            </div>
+            <h3>Instant Quick Capture</h3>
+            <p>A translucent overlay activity and Android Quick Settings tile let you dump a thought before your working memory drops it.</p>
+            <div class="feat-tag">QuickCaptureActivity · TileService</div>
+          </article>
+
+          <article class="feat-card">
+            <div class="feat-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 12v-2a4 4 0 0 1 4-4h12"/>
+                <path d="m17 3 3 3-3 3"/>
+                <path d="M20 12v2a4 4 0 0 1-4 4H4"/>
+                <path d="m7 21-3-3 3-3"/>
+              </svg>
+            </div>
+            <h3>CRDT / LWW Bucket Sync</h3>
+            <p>Fine-grained bidirectional sync between Android and Linux using last-write-wins merges, tombstones, and WAL SQLite history.</p>
+            <div class="feat-tag">LanSyncManager · WAL ram_notes.db</div>
+          </article>
+
+          <article class="feat-card">
+            <div class="feat-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="11" width="18" height="10" rx="2"/>
+                <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+              </svg>
+            </div>
+            <h3>End-to-End Encrypted</h3>
+            <p>One-time QR pairing, ECDSA P-256 device identity, ECDH P-256 + HKDF-SHA256 + AES-256-GCM encryption, KeyStore wrapping, and 0600 DB permissions.</p>
+            <div class="feat-tag">Zero cloud · Regenerate keys in 1 click</div>
+          </article>
+
+          <article class="feat-card">
+            <div class="feat-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2" y="3" width="20" height="14" rx="2"/>
+                <path d="M8 21h8M12 17v4"/>
+              </svg>
+            </div>
+            <h3>Native Linux Companion</h3>
+            <p>Written in Rust + GTK4 with a headless <code>--daemon</code> mode, wallpaper task rendering, and automatic lock/logout privacy clearing via D-Bus.</p>
+            <div class="feat-tag">ram-notes · ram-notesd</div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Linux Wallpaper Showcase -->
+    <section class="section" id="desktop">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Linux Desktop · ram-notesd</div>
+          <h2>Your tasks on the wallpaper — cleared the second you lock</h2>
+          <p class="section-desc">
+            The native Rust wallpaper renderer paints active tasks onto your desktop background.
+            When D-Bus signals a lock or logout event, it automatically swaps back to a clean wallpaper for privacy.
+          </p>
+        </div>
+
+        <div class="desktop-frame">
+          <div class="desktop-bar">
+            <span>Activities · RAM-Notes Linux</span>
+            <span id="lockStatusText">Session Active · Notes Visible</span>
+          </div>
+          <div class="desktop-body">
+            <div>
+              <h3 style="margin:0 0 8px;font-size:1.35rem;letter-spacing:-0.02em;">Toggle lock-screen privacy</h3>
+              <p style="margin:0 0 18px;color:var(--text-secondary);max-width:46ch;">
+                Preview how <code>ram-notes --daemon</code> handles D-Bus lock/logout transitions: active tasks stay unobtrusively on your desktop while unlocked, then vanish instantly when you step away.
+              </p>
+              <button type="button" class="btn btn-primary" id="lockToggleBtn">Simulate Screen Lock</button>
+            </div>
+
+            <div class="wallpaper-notes unlocked" id="wallpaperNotes">
+              <div class="wallpaper-card wallpaper-note-item">
+                <strong>NOW · 25m focus</strong><br/>
+                <span style="opacity:0.78;">Finish CRDT merge edge-case test</span>
+              </div>
+              <div class="wallpaper-card wallpaper-note-item">
+                <strong>Today · 17:30</strong><br/>
+                <span style="opacity:0.78;">Reply to design review thread</span>
+              </div>
+              <div class="wallpaper-card wallpaper-note-item">
+                <strong>Tomorrow · 09:00</strong><br/>
+                <span style="opacity:0.78;">Update Linux release build notes</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Architecture & Build -->
+    <section class="section" id="architecture">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Architecture &amp; Build</div>
+          <h2>Zero-bloat native stacks on both platforms</h2>
+          <p class="section-desc">
+            No Flutter, no Electron, no WebView, and no Compose runtime overhead. Fast cold start, tiny binaries, and predictable low RAM.
+          </p>
+        </div>
+
+        <div class="stack-grid">
+          <div class="panel">
+            <h3>Android App</h3>
+            <p class="panel-sub">Pure Kotlin (JVM 17) + classic Android View system</p>
+            <ul class="spec-list">
+              <li><span class="spec-key">UI Layer</span><span class="spec-val">android.app.Activity + android.widget.*</span></li>
+              <li><span class="spec-key">SDK Range</span><span class="spec-val">minSdk 26 · targetSdk 35</span></li>
+              <li><span class="spec-key">Hot State</span><span class="spec-val">&lt; 4 KB atomic hot_state.json</span></li>
+              <li><span class="spec-key">Storage</span><span class="spec-val">SQLiteOpenHelper (WAL)</span></li>
+              <li><span class="spec-key">Release Size</span><span class="spec-val">~102 KB (R8 full mode)</span></li>
+            </ul>
+            <div class="code-box">
+              <button type="button" class="copy-btn" data-copy="cd android && ./gradlew :app:testDebugUnitTest && ./gradlew :app:assembleRelease">Copy</button>
+              <code>cd android<br/>./gradlew :app:testDebugUnitTest<br/>./gradlew :app:assembleRelease</code>
+            </div>
+          </div>
+
+          <div class="panel">
+            <h3>Linux Desktop &amp; Daemon</h3>
+            <p class="panel-sub">Rust (2021) + GTK4 + native crypto &amp; wallpaper</p>
+            <ul class="spec-list">
+              <li><span class="spec-key">UI Toolkit</span><span class="spec-val">gtk4 (v4_14)</span></li>
+              <li><span class="spec-key">Database</span><span class="spec-val">rusqlite (WAL, 0600 permissions)</span></li>
+              <li><span class="spec-key">Cryptography</span><span class="spec-val">p256 + hkdf + aes-gcm + sha2</span></li>
+              <li><span class="spec-key">Pairing</span><span class="spec-val">qrcode (one-time QR scan)</span></li>
+              <li><span class="spec-key">CLI Modes</span><span class="spec-val">--daemon · --timer · --wallpaper-on</span></li>
+            </ul>
+            <div class="code-box">
+              <button type="button" class="copy-btn" data-copy="cd linux && cargo build --release && ./target/release/ram-notes --daemon">Copy</button>
+              <code>cd linux<br/>cargo build --release<br/>./target/release/ram-notes --daemon</code>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div><strong>RAM-Notes</strong> · Calm, low-RAM working memory for Android &amp; Linux.</div>
+      <div class="footer-links">
+        <a href="docs/00_ARCHITECTURE_DECISION_RECORD.md">ADR</a>
+        <a href="docs/01_DATA_AND_STORAGE_SPEC.md">Data Spec</a>
+        <a href="docs/02_UI_AND_FEATURE_PARITY_SPEC.md">UI Spec</a>
+        <a href="docs/03_SQLITE_SCHEMA_AND_QUERIES.md">SQLite Schema</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      const BLUE_RAMP = [
+        { pct: 0,   hex: '#002563EB', stroke: '#4D2563EB', bg: 'rgba(37, 99, 235, 0.00)', border: 'rgba(37, 99, 235, 0.30)', onBlue: false },
+        { pct: 10,  hex: '#1A2563EB', stroke: '#592563EB', bg: 'rgba(37, 99, 235, 0.10)', border: 'rgba(37, 99, 235, 0.35)', onBlue: false },
+        { pct: 20,  hex: '#332563EB', stroke: '#662563EB', bg: 'rgba(37, 99, 235, 0.20)', border: 'rgba(37, 99, 235, 0.40)', onBlue: false },
+        { pct: 30,  hex: '#4D2563EB', stroke: '#732563EB', bg: 'rgba(37, 99, 235, 0.30)', border: 'rgba(37, 99, 235, 0.45)', onBlue: false },
+        { pct: 40,  hex: '#662563EB', stroke: '#802563EB', bg: 'rgba(37, 99, 235, 0.40)', border: 'rgba(37, 99, 235, 0.50)', onBlue: false },
+        { pct: 50,  hex: '#802563EB', stroke: '#992563EB', bg: 'rgba(37, 99, 235, 0.50)', border: 'rgba(37, 99, 235, 0.60)', onBlue: true  },
+        { pct: 60,  hex: '#992563EB', stroke: '#B32563EB', bg: 'rgba(37, 99, 235, 0.60)', border: 'rgba(37, 99, 235, 0.70)', onBlue: true  },
+        { pct: 70,  hex: '#B32563EB', stroke: '#CC2563EB', bg: 'rgba(37, 99, 235, 0.70)', border: 'rgba(37, 99, 235, 0.80)', onBlue: true  },
+        { pct: 80,  hex: '#CC2563EB', stroke: '#E62563EB', bg: 'rgba(37, 99, 235, 0.80)', border: 'rgba(37, 99, 235, 0.90)', onBlue: true  },
+        { pct: 90,  hex: '#E62563EB', stroke: '#FF1D4ED8', bg: 'rgba(37, 99, 235, 0.90)', border: '#1D4ED8', onBlue: true  },
+        { pct: 100, hex: '#FF2563EB', stroke: '#FF1D4ED8', bg: 'rgba(37, 99, 235, 1.00)', border: '#1D4ED8', onBlue: true  }
+      ];
+
+      // Theme Toggle
+      const htmlEl = document.documentElement;
+      const themeToggle = document.getElementById('themeToggle');
+      const themeLabel = document.getElementById('themeLabel');
+      const themeIcon = document.getElementById('themeIcon');
+
+      function setTheme(theme) {
+        htmlEl.setAttribute('data-theme', theme);
+        localStorage.setItem('ram-notes-theme', theme);
+        if (theme === 'dark') {
+          themeLabel.textContent = 'Light';
+          themeIcon.innerHTML = '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>';
+        } else {
+          themeLabel.textContent = 'Dark';
+          themeIcon.innerHTML = '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>';
+        }
+        renderTasks();
+        updateComposerPreview();
+      }
+
+      const savedTheme = localStorage.getItem('ram-notes-theme');
+      if (savedTheme === 'dark' || (!savedTheme && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+        setTheme('dark');
+      }
+
+      themeToggle.addEventListener('click', () => {
+        setTheme(htmlEl.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+      });
+
+      // Sample Tasks in Widget
+      let tasks = [
+        { id: 1, title: 'Send sprint demo recap', time: 'Due in 25m', level: 9, done: false, expanded: false, notes: ['Attach release APK size note', 'Link Linux daemon PR'] },
+        { id: 2, title: 'Review CRDT tombstone merge', time: 'Due in 2h', level: 6, done: false, expanded: true, notes: ['Verify bidirectional delete sync', 'Run unit tests on JVM 17'] },
+        { id: 3, title: 'Refill water & stretch', time: 'Today · 16:00', level: 3, done: false, expanded: false, notes: ['5-minute away-from-screen break'] },
+        { id: 4, title: 'Archive old study cards', time: 'Tomorrow', level: 1, done: false, expanded: false, notes: [] }
+      ];
+
+      const widgetTaskList = document.getElementById('widgetTaskList');
+      const taskCountBadge = document.getElementById('taskCountBadge');
+
+      function applyCardColors(el, levelIdx) {
+        const swatch = BLUE_RAMP[levelIdx];
+        const isDark = htmlEl.getAttribute('data-theme') === 'dark';
+        el.style.background = swatch.bg;
+        el.style.borderColor = swatch.border;
+        if (swatch.onBlue) {
+          el.style.color = '#FFFFFF';
+        } else {
+          el.style.color = isDark ? '#F8FAFC' : '#0F172A';
+        }
+      }
+
+      function renderTasks() {
+        widgetTaskList.innerHTML = '';
+        const activeCount = tasks.filter(t => !t.done).length;
+        taskCountBadge.textContent = `${activeCount} active`;
+
+        tasks.forEach(task => {
+          const card = document.createElement('div');
+          card.className = `task-card${task.done ? ' done' : ''}`;
+          applyCardColors(card, task.level);
+
+          const hasNotes = task.notes && task.notes.length > 0;
+          card.innerHTML = `
+            <div class="task-row">
+              <button type="button" class="task-check" aria-label="Toggle task complete">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17l9-10"/></svg>
+              </button>
+              <div class="task-main">
+                <div class="task-title"></div>
+                <div class="task-meta">
+                  <span></span>
+                  <span>${BLUE_RAMP[task.level].pct}%</span>
+                </div>
+              </div>
+              ${hasNotes ? `<button type="button" class="task-toggle" aria-label="Toggle sub-notes">${task.expanded ? '▾' : '▸'}</button>` : ''}
+            </div>
+            ${hasNotes ? `<div class="task-subnotes" ${task.expanded ? '' : 'hidden'}></div>` : ''}
+          `;
+
+          card.querySelector('.task-title').textContent = task.title;
+          card.querySelector('.task-meta span').textContent = task.time;
+
+          if (hasNotes) {
+            const sub = card.querySelector('.task-subnotes');
+            task.notes.forEach(n => {
+              const line = document.createElement('div');
+              line.textContent = '• ' + n;
+              sub.appendChild(line);
+            });
+            card.querySelector('.task-toggle').addEventListener('click', () => {
+              task.expanded = !task.expanded;
+              renderTasks();
+            });
+          }
+
+          card.querySelector('.task-check').addEventListener('click', () => {
+            task.done = !task.done;
+            renderTasks();
+          });
+
+          widgetTaskList.appendChild(card);
+        });
+      }
+
+      // Urgency Ramp Composer
+      let selectedLevel = 6;
+      const rampStrip = document.getElementById('rampStrip');
+      const rampReadout = document.getElementById('rampReadout');
+      const previewComposerCard = document.getElementById('previewComposerCard');
+      const previewCardTitle = document.getElementById('previewCardTitle');
+      const previewCardTime = document.getElementById('previewCardTime');
+      const previewCardHex = document.getElementById('previewCardHex');
+      const newTaskInput = document.getElementById('newTaskInput');
+
+      function urgencyTimeLabel(idx) {
+        if (idx >= 9) return 'Due now';
+        if (idx >= 7) return 'Due in 45m';
+        if (idx >= 5) return 'Due in 2h';
+        if (idx >= 3) return 'Later today';
+        return 'Tomorrow';
+      }
+
+      function buildRamp() {
+        rampStrip.innerHTML = '';
+        BLUE_RAMP.forEach((s, idx) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = `ramp-swatch${idx === selectedLevel ? ' active' : ''}`;
+          btn.style.background = s.bg;
+          btn.title = `widget_blue_${String(idx).padStart(2, '0')} (${s.pct}%)`;
+          btn.addEventListener('click', () => {
+            selectedLevel = idx;
+            document.querySelectorAll('.ramp-swatch').forEach((el, i) => {
+              el.classList.toggle('active', i === idx);
+            });
+            updateComposerPreview();
+          });
+          rampStrip.appendChild(btn);
+        });
+      }
+
+      function updateComposerPreview() {
+        const s = BLUE_RAMP[selectedLevel];
+        const padded = String(selectedLevel).padStart(2, '0');
+        rampReadout.textContent = `${s.pct}% · widget_blue_${padded}`;
+        previewCardTitle.textContent = newTaskInput.value.trim() || 'Ship landing page draft';
+        previewCardTime.textContent = urgencyTimeLabel(selectedLevel);
+        previewCardHex.textContent = s.hex;
+        applyCardColors(previewComposerCard, selectedLevel);
+      }
+
+      newTaskInput.addEventListener('input', updateComposerPreview);
+
+      document.getElementById('addTaskForm').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const title = newTaskInput.value.trim();
+        if (!title) return;
+        tasks.unshift({
+          id: Date.now(),
+          title,
+          time: urgencyTimeLabel(selectedLevel),
+          level: selectedLevel,
+          done: false,
+          expanded: false,
+          notes: []
+        });
+        if (tasks.length > 5) tasks.pop();
+        newTaskInput.value = '';
+        renderTasks();
+        updateComposerPreview();
+        document.getElementById('widgetTaskList').scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+
+      // Live Focus Wash Timer
+      let totalSeconds = 25 * 60;
+      let remainingSeconds = 15 * 60 + 30;
+      let timerRunning = true;
+
+      const heroTimerDisplay = document.getElementById('heroTimerDisplay');
+      const heroTimerLabel = document.getElementById('heroTimerLabel');
+      const heroWashFill = document.getElementById('heroWashFill');
+      const heroPlayBtn = document.getElementById('heroPlayBtn');
+      const heroPlayIcon = document.getElementById('heroPlayIcon');
+      const heroResetBtn = document.getElementById('heroResetBtn');
+      const durationSlider = document.getElementById('durationSlider');
+      const sliderLabel = document.getElementById('sliderLabel');
+
+      function formatMMSS(sec) {
+        const m = Math.floor(sec / 60);
+        const s = sec % 60;
+        return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+      }
+
+      function renderTimer() {
+        heroTimerDisplay.textContent = formatMMSS(remainingSeconds);
+        const pct = totalSeconds > 0 ? Math.min(100, Math.max(0, (remainingSeconds / totalSeconds) * 100)) : 0;
+        heroWashFill.style.width = `${pct}%`;
+        heroTimerLabel.textContent = remainingSeconds === 0
+          ? 'Focus Timer · Done'
+          : (timerRunning ? 'Focus Timer · Running' : 'Focus Timer · Paused');
+        heroPlayIcon.innerHTML = timerRunning
+          ? '<rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/>'
+          : '<path d="M7 5l12 7-12 7V5z"/>';
+      }
+
+      setInterval(() => {
+        if (timerRunning && remainingSeconds > 0) {
+          remainingSeconds--;
+          if (remainingSeconds === 0) timerRunning = false;
+          renderTimer();
+        }
+      }, 1000);
+
+      heroPlayBtn.addEventListener('click', () => {
+        if (remainingSeconds === 0) remainingSeconds = totalSeconds;
+        timerRunning = !timerRunning;
+        renderTimer();
+      });
+
+      heroResetBtn.addEventListener('click', () => {
+        remainingSeconds = totalSeconds;
+        timerRunning = false;
+        renderTimer();
+      });
+
+      function setDurationMinutes(mins, autoStart) {
+        totalSeconds = mins * 60;
+        remainingSeconds = totalSeconds;
+        durationSlider.value = String(mins);
+        sliderLabel.textContent = `${mins}m`;
+        document.querySelectorAll('.preset-chip').forEach(chip => {
+          chip.classList.toggle('active', Number(chip.dataset.mins) === mins);
+        });
+        if (autoStart) timerRunning = true;
+        renderTimer();
+      }
+
+      document.querySelectorAll('.preset-chip').forEach(chip => {
+        chip.addEventListener('click', () => setDurationMinutes(Number(chip.dataset.mins), true));
+      });
+
+      durationSlider.addEventListener('input', () => {
+        const mins = Number(durationSlider.value);
+        sliderLabel.textContent = `${mins}m`;
+        document.querySelectorAll('.preset-chip').forEach(chip => {
+          chip.classList.toggle('active', Number(chip.dataset.mins) === mins);
+        });
+      });
+
+      document.getElementById('applyDurationBtn').addEventListener('click', () => {
+        setDurationMinutes(Number(durationSlider.value), true);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+
+      // Desktop Lock Privacy Simulation
+      const lockToggleBtn = document.getElementById('lockToggleBtn');
+      const wallpaperNotes = document.getElementById('wallpaperNotes');
+      const lockStatusText = document.getElementById('lockStatusText');
+      let isLocked = false;
+
+      lockToggleBtn.addEventListener('click', () => {
+        isLocked = !isLocked;
+        wallpaperNotes.classList.toggle('locked', isLocked);
+        wallpaperNotes.classList.toggle('unlocked', !isLocked);
+        lockStatusText.textContent = isLocked ? 'Locked · Clean Wallpaper Applied' : 'Session Active · Notes Visible';
+        lockToggleBtn.textContent = isLocked ? 'Simulate Unlock' : 'Simulate Screen Lock';
+      });
+
+      // Copy Buttons
+      document.querySelectorAll('.copy-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText(btn.dataset.copy);
+            const orig = btn.textContent;
+            btn.textContent = 'Copied!';
+            setTimeout(() => { btn.textContent = orig; }, 1400);
+          } catch (_) {
+            btn.textContent = 'Select text';
+          }
+        });
+      });
+
+      // Copy buttons in download cards
+      document.querySelectorAll('[data-copy-btn]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText(btn.dataset.copyBtn);
+            const orig = btn.textContent;
+            btn.textContent = 'Copied!';
+            setTimeout(() => { btn.textContent = orig; }, 1400);
+          } catch (_) {
+            btn.textContent = 'Select text';
+          }
+        });
+      });
+
+      // Hydrate latest GitHub Release metadata & asset links
+      function formatBytes(bytes) {
+        if (!bytes || bytes <= 0) return '';
+        if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+        return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+      }
+
+      fetch('https://api.github.com/repos/goodfeeling4/RAM_Notes/releases/latest', {
+        headers: { 'Accept': 'application/vnd.github+json' }
+      })
+        .then(res => {
+          if (!res.ok) throw new Error('No published release yet');
+          return res.json();
+        })
+        .then(rel => {
+          const tag = rel.tag_name || 'Latest';
+          const assets = Array.isArray(rel.assets) ? rel.assets : [];
+          const apk = assets.find(a => a.name.toLowerCase().endsWith('.apk'));
+          const linux = assets.find(a =>
+            a.name.toLowerCase().includes('linux') ||
+            a.name.toLowerCase() === 'ram-notes'
+          );
+
+          const statusEl = document.getElementById('releaseStatusText');
+          if (statusEl) {
+            statusEl.textContent = `Latest release: ${tag} · Served directly from GitHub Releases.`;
+          }
+
+          if (apk) {
+            document.getElementById('apkVersionBadge').textContent = tag;
+            document.getElementById('apkDownloadBtn').href = apk.browser_download_url;
+            const size = formatBytes(apk.size);
+            document.getElementById('apkMeta').textContent =
+              `${apk.name} · Android 8.0+ (API 26–35)${size ? ' · ' + size : ''}`;
+          }
+
+          if (linux) {
+            document.getElementById('linuxVersionBadge').textContent = tag;
+            document.getElementById('linuxDownloadBtn').href = linux.browser_download_url;
+            const size = formatBytes(linux.size);
+            document.getElementById('linuxMeta').textContent =
+              `${linux.name} · GTK 4.14+ · SQLite WAL${size ? ' · ' + size : ''}`;
+          }
+        })
+        .catch(() => {
+          const statusEl = document.getElementById('releaseStatusText');
+          if (statusEl) {
+            statusEl.textContent = 'Links point to the latest GitHub Release once published (goodfeeling4/RAM_Notes).';
+          }
+        });
+
+      // Status bar clock
+      function updateClock() {
+        const now = new Date();
+        document.getElementById('clockText').textContent =
+          `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      }
+      updateClock();
+      setInterval(updateClock, 30000);
+
+      buildRamp();
+      renderTasks();
+      updateComposerPreview();
+      renderTimer();
+    })();
+  </script>
+</body>
+</html>
