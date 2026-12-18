@@ -48,6 +48,8 @@ class RamNotesDbHelper(context: Context) :
                 take_time_updated_at_ms INTEGER NOT NULL DEFAULT 0,
                 deadline_updated_at_ms INTEGER NOT NULL DEFAULT 0,
                 bucket_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+                is_important INTEGER NOT NULL DEFAULT 0,
+                important_updated_at_ms INTEGER NOT NULL DEFAULT 0,
                 is_sub_notes_visible INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
@@ -145,6 +147,8 @@ class RamNotesDbHelper(context: Context) :
             "ALTER TABLE tasks ADD COLUMN take_time_updated_at_ms INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE tasks ADD COLUMN deadline_updated_at_ms INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE tasks ADD COLUMN bucket_updated_at_ms INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE tasks ADD COLUMN is_important INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE tasks ADD COLUMN important_updated_at_ms INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE subtasks ADD COLUMN updated_at_ms INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE subtasks ADD COLUMN title_updated_at_ms INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE subtasks ADD COLUMN take_time_updated_at_ms INTEGER NOT NULL DEFAULT 0",
@@ -349,7 +353,8 @@ class RamNotesDbHelper(context: Context) :
             SELECT id, bucket_id, title, description, take_time_minutes, manual_take_time,
                    deadline_at_ms, created_at_ms, updated_at_ms, is_sub_notes_visible,
                    title_updated_at_ms, description_updated_at_ms, take_time_updated_at_ms,
-                   deadline_updated_at_ms, bucket_updated_at_ms
+                   deadline_updated_at_ms, bucket_updated_at_ms,
+                   is_important, important_updated_at_ms
             FROM tasks
             """.trimIndent(),
             null
@@ -372,6 +377,8 @@ class RamNotesDbHelper(context: Context) :
                     takeTimeUpdatedAtMs = c.getLong(12),
                     deadlineUpdatedAtMs = c.getLong(13),
                     bucketUpdatedAtMs = c.getLong(14),
+                    isImportant = c.getInt(15) != 0,
+                    importantUpdatedAtMs = c.getLong(16),
                     subtasks = subtasksByTask.remove(id).orEmpty(),
                     deletedSubtasks = delSubsByTask.remove(id).orEmpty()
                 )
@@ -491,6 +498,8 @@ class RamNotesDbHelper(context: Context) :
                         put("take_time_updated_at_ms", t.takeTimeUpdatedAtMs)
                         put("deadline_updated_at_ms", t.deadlineUpdatedAtMs)
                         put("bucket_updated_at_ms", t.bucketUpdatedAtMs)
+                        put("is_important", if (t.isImportant) 1 else 0)
+                        put("important_updated_at_ms", t.importantUpdatedAtMs)
                         put("is_sub_notes_visible", if (t.isSubNotesVisible) 1 else 0)
                     }
                     db.insert("tasks", null, tCv)
@@ -574,6 +583,6 @@ class RamNotesDbHelper(context: Context) :
 
     companion object {
         const val DB_NAME = "ram_notes.db"
-        const val DB_VERSION = 7
+        const val DB_VERSION = 8
     }
 }

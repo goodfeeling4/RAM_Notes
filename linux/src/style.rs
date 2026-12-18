@@ -27,6 +27,11 @@ pub fn build_css(theme: ThemePreference) -> String {
         ),
     };
 
+    let (main_input_bg, main_input_border, subtask_input_bg, subtask_input_border) = match theme {
+        ThemePreference::Paper => ("#DBEAFE", "#93C5FD", "#D1FAE5", "#6EE7B7"),
+        ThemePreference::Ink => ("#1E3A5F", "#3B82F6", "#13362F", "#10B981"),
+    };
+
     let mut css = format!(
         r#"
 window, .app-root {{
@@ -118,6 +123,13 @@ window, .app-root {{
     transition: background-color 150ms ease;
 }}
 
+.important-dot {{
+    background-color: #EF4444;
+    border-radius: 999px;
+    min-width: 8px;
+    min-height: 8px;
+}}
+
 .task-title {{
     font-size: 14px;
     font-weight: 700;
@@ -198,6 +210,24 @@ window, .app-root {{
 
 .danger-btn {{
     color: #DC2626;
+}}
+
+entry.main-task-input {{
+    background-color: {main_input_bg};
+    background-image: none;
+    color: {text};
+    border: 1px solid {main_input_border};
+    border-radius: 10px;
+    padding: 8px 10px;
+}}
+
+entry.subtask-input {{
+    background-color: {subtask_input_bg};
+    background-image: none;
+    color: {text};
+    border: 1px solid {subtask_input_border};
+    border-radius: 10px;
+    padding: 6px 10px;
 }}
 "#
     );

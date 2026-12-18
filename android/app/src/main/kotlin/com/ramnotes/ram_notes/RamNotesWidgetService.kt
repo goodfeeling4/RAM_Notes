@@ -122,6 +122,10 @@ private class TaskBucketRemoteViewsFactory(
         views.setTextColor(R.id.widget_item_deadline, secondaryColor)
 
         views.setViewVisibility(R.id.widget_item_edit, View.GONE)
+        views.setViewVisibility(
+            R.id.widget_item_important_dot,
+            if (task.isImportant) View.VISIBLE else View.GONE
+        )
 
         if (task.hasSubNotes) {
             views.setViewVisibility(R.id.widget_item_toggle_subnotes, View.VISIBLE)

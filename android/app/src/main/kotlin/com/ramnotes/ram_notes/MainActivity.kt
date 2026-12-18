@@ -339,6 +339,9 @@ class MainActivity : Activity() {
         val editBtn = row.findViewById<ImageView>(R.id.widget_item_edit)
         val doneBtn = row.findViewById<ImageView>(R.id.widget_item_done)
         val subnotesView = row.findViewById<TextView>(R.id.widget_item_subnotes)
+        val importantDot = row.findViewById<ImageView>(R.id.widget_item_important_dot)
+
+        importantDot.visibility = if (task.isImportant) View.VISIBLE else View.GONE
 
         titleView.text = task.title
         titleView.setTextColor(primaryColor)
@@ -589,7 +592,8 @@ class MainActivity : Activity() {
                         manualTakeTime = form.manualTakeTime,
                         deadlineAtMs = form.deadlineAtMs,
                         subtasks = form.subtasks,
-                        bucketId = form.bucketId ?: defaultBucketId
+                        bucketId = form.bucketId ?: defaultBucketId,
+                        isImportant = form.isImportant
                     )
                 } else {
                     repo.updateTask(
@@ -600,7 +604,8 @@ class MainActivity : Activity() {
                         manualTakeTime = form.manualTakeTime,
                         deadlineAtMs = form.deadlineAtMs,
                         subtasks = form.subtasks,
-                        targetBucketId = form.bucketId ?: defaultBucketId
+                        targetBucketId = form.bucketId ?: defaultBucketId,
+                        isImportant = form.isImportant
                     )
                 }
                 renderBuckets(currentState)

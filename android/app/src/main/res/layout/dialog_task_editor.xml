@@ -62,7 +62,7 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:background="@drawable/bg_input"
+                android:background="@drawable/bg_input_main_task"
                 android:gravity="top|start"
                 android:hint="Main task title"
                 android:imeOptions="actionNext"
@@ -102,6 +102,17 @@
             android:textColorHint="@color/text_dimmed"
             android:textSize="13sp" />
 
+        <CheckBox
+            android:id="@+id/task_important_checkbox"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:buttonTint="@color/accent"
+            android:text="Important"
+            android:textColor="@color/text_primary"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
         <!-- Subtasks section with matching styled time dropdown -->
         <TextView
             android:layout_width="wrap_content"
@@ -131,7 +142,7 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:background="@drawable/bg_input"
+                android:background="@drawable/bg_input_subtask"
                 android:hint="Add subtask..."
                 android:imeOptions="actionDone"
                 android:inputType="textCapSentences"

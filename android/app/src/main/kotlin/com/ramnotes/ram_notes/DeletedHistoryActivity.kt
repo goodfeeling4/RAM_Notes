@@ -212,6 +212,9 @@ class DeletedHistoryActivity : Activity() {
         val editBtn = row.findViewById<ImageView>(R.id.widget_item_edit)
         val restoreBtn = row.findViewById<ImageView>(R.id.widget_item_done)
         val subnotesView = row.findViewById<TextView>(R.id.widget_item_subnotes)
+        val importantDot = row.findViewById<ImageView>(R.id.widget_item_important_dot)
+
+        importantDot.visibility = if (task.isImportant) View.VISIBLE else View.GONE
 
         titleView.text = task.title
         titleView.setTextColor(primaryColor)

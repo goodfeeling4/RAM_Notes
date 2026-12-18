@@ -407,7 +407,7 @@ fn build_task_card(
     bucket_id: &str,
     task: &crate::models::TaskNote,
     current_ms: i64,
-) -> GtkBox {
+) -> gtk4::Widget {
     let level = task.deadline_color_level(current_ms);
     let card = GtkBox::new(Orientation::Vertical, 4);
     card.add_css_class("task-card");
@@ -594,7 +594,22 @@ fn build_task_card(
         card.append(&sub_box);
     }
 
-    card
+    if task.is_important {
+        let overlay = gtk4::Overlay::new();
+        overlay.set_child(Some(&card));
+        let dot = GtkBox::new(Orientation::Horizontal, 0);
+        dot.add_css_class("important-dot");
+        dot.set_size_request(8, 8);
+        dot.set_halign(Align::End);
+        dot.set_valign(Align::Start);
+        dot.set_margin_top(6);
+        dot.set_margin_end(6);
+        dot.set_can_target(false);
+        overlay.add_overlay(&dot);
+        overlay.upcast()
+    } else {
+        card.upcast()
+    }
 }
 
 fn render_history_view(ctx: &Rc<AppCtx>) {

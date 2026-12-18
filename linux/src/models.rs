@@ -360,6 +360,10 @@ pub struct TaskNote {
     #[serde(default)]
     pub bucket_updated_at_ms: i64,
     #[serde(default)]
+    pub is_important: bool,
+    #[serde(default)]
+    pub important_updated_at_ms: i64,
+    #[serde(default)]
     pub is_sub_notes_visible: bool,
     #[serde(default)]
     pub subtasks: Vec<SubTask>,
@@ -481,6 +485,14 @@ impl TaskNote {
         )
     }
 
+    pub fn effective_important_ts(&self) -> i64 {
+        pick_field_ts(
+            self.important_updated_at_ms,
+            self.updated_at_ms,
+            self.created_at_ms,
+        )
+    }
+
     pub fn effective_updated_at_ms(&self) -> i64 {
         let mut max_ts = self
             .updated_at_ms
@@ -489,7 +501,8 @@ impl TaskNote {
             .max(self.description_updated_at_ms)
             .max(self.take_time_updated_at_ms)
             .max(self.deadline_updated_at_ms)
-            .max(self.bucket_updated_at_ms);
+            .max(self.bucket_updated_at_ms)
+            .max(self.important_updated_at_ms);
         for sub in &self.subtasks {
             max_ts = max_ts.max(sub.effective_updated_at_ms());
         }
@@ -510,6 +523,7 @@ impl TaskNote {
         manual_take_time: bool,
         deadline_at_ms: i64,
         moved_bucket: bool,
+        is_important: bool,
         raw_subtasks: Vec<SubTask>,
         now: i64,
     ) -> Self {
@@ -541,6 +555,8 @@ impl TaskNote {
                 take_time_updated_at_ms: now,
                 deadline_updated_at_ms: now,
                 bucket_updated_at_ms: now,
+                is_important,
+                important_updated_at_ms: now,
                 is_sub_notes_visible: false,
                 subtasks,
                 deleted_subtasks: Vec::new(),
@@ -573,6 +589,11 @@ impl TaskNote {
             now
         } else {
             prev.effective_bucket_ts()
+        };
+        let important_ts = if is_important != prev.is_important {
+            now
+        } else {
+            prev.effective_important_ts()
         };
 
         let prev_subs: HashMap<&str, &SubTask> =
@@ -644,7 +665,8 @@ impl TaskNote {
             .max(desc_ts)
             .max(time_ts)
             .max(deadline_ts)
-            .max(bucket_ts);
+            .max(bucket_ts)
+            .max(important_ts);
         for s in &subtasks {
             updated_at_ms = updated_at_ms.max(s.effective_updated_at_ms());
         }
@@ -666,6 +688,8 @@ impl TaskNote {
             take_time_updated_at_ms: time_ts,
             deadline_updated_at_ms: deadline_ts,
             bucket_updated_at_ms: bucket_ts,
+            is_important,
+            important_updated_at_ms: important_ts,
             is_sub_notes_visible: prev.is_sub_notes_visible,
             subtasks,
             deleted_subtasks,
@@ -725,6 +749,16 @@ impl TaskNote {
 
         let bucket_updated_at_ms = self.effective_bucket_ts().max(other.effective_bucket_ts());
 
+        let a_imp_ts = self.effective_important_ts();
+        let b_imp_ts = other.effective_important_ts();
+        let (is_important, important_updated_at_ms) = if a_imp_ts > b_imp_ts
+            || (a_imp_ts == b_imp_ts && (self.is_important || !other.is_important))
+        {
+            (self.is_important, a_imp_ts)
+        } else {
+            (other.is_important, b_imp_ts)
+        };
+
         // Merge subtasks + deleted_subtasks tombstones
         let mut del_subs: HashMap<String, i64> = HashMap::new();
         for src in [self, other] {
@@ -779,7 +813,8 @@ impl TaskNote {
             .max(description_updated_at_ms)
             .max(take_time_updated_at_ms)
             .max(deadline_updated_at_ms)
-            .max(bucket_updated_at_ms);
+            .max(bucket_updated_at_ms)
+            .max(important_updated_at_ms);
         for sub in &subtasks {
             updated_at_ms = updated_at_ms.max(sub.effective_updated_at_ms());
         }
@@ -801,6 +836,8 @@ impl TaskNote {
             take_time_updated_at_ms,
             deadline_updated_at_ms,
             bucket_updated_at_ms,
+            is_important,
+            important_updated_at_ms,
             is_sub_notes_visible: self.is_sub_notes_visible,
             subtasks,
             deleted_subtasks,
@@ -1746,6 +1783,7 @@ mod tests {
             false,
             base_ts + 500_000,
             false,
+            false,
             vec![base_sub1.clone(), base_sub2.clone()],
             base_ts,
         );
@@ -1782,6 +1820,7 @@ mod tests {
             false,
             base_ts + 500_000,
             false,
+            true,
             vec![s1_checked],
             22_000,
         );
@@ -1821,6 +1860,7 @@ mod tests {
             false,
             base_ts + 900_000,
             true,
+            false,
             vec![base_sub1, base_sub2, sub3],
             25_000,
         );

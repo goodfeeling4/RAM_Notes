@@ -918,6 +918,17 @@ fn draw_card(
         let _ = cr.fill();
         let _ = cr.restore();
 
+        if row.task.is_important {
+            let _ = cr.save();
+            let dot_r = 4.0;
+            let dot_cx = text_x + row_w as f64 - 8.0;
+            let dot_cy = ry as f64 + 8.0;
+            cr.arc(dot_cx, dot_cy, dot_r, 0.0, std::f64::consts::TAU);
+            cr.set_source_rgba(0.937, 0.267, 0.267, 0.98); // #EF4444
+            let _ = cr.fill();
+            let _ = cr.restore();
+        }
+
         let content_x = text_x + (m.row_pad_x as f64) + 5.0;
         let mut cy = ry + m.row_pad_y;
 

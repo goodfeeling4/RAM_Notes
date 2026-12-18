@@ -166,7 +166,8 @@ class RamNotesRepository(
         deadlineAtMs: Long,
         subtasks: List<SubTask> = emptyList(),
         bucketId: String? = null,
-        manualTakeTime: Boolean = false
+        manualTakeTime: Boolean = false,
+        isImportant: Boolean = false
     ): HotState {
         val cleanTitle = title.trim()
         if (cleanTitle.isEmpty()) return loadState()
@@ -188,6 +189,8 @@ class RamNotesRepository(
                 takeTimeUpdatedAtMs = nowMs,
                 deadlineUpdatedAtMs = nowMs,
                 bucketUpdatedAtMs = nowMs,
+                isImportant = isImportant,
+                importantUpdatedAtMs = nowMs,
                 isSubNotesVisible = false,
                 subtasks = normalizeSubTasks(subtasks, nowMs)
             )
@@ -216,7 +219,8 @@ class RamNotesRepository(
         deadlineAtMs: Long,
         subtasks: List<SubTask> = emptyList(),
         targetBucketId: String? = null,
-        manualTakeTime: Boolean? = null
+        manualTakeTime: Boolean? = null,
+        isImportant: Boolean? = null
     ): HotState {
         val cleanTitle = title.trim()
         if (cleanTitle.isEmpty()) return loadState()
@@ -228,6 +232,7 @@ class RamNotesRepository(
             val existingTask = sourceBucket.tasks.firstOrNull { it.id == taskId } ?: return@mutate state
 
             val resolvedManual = manualTakeTime ?: existingTask.manualTakeTime
+            val resolvedImportant = isImportant ?: existingTask.isImportant
             val titleTs = if (cleanTitle != existingTask.title) nowMs else existingTask.effectiveTitleTs()
             val descTs = if (cleanDesc != existingTask.description) nowMs else existingTask.effectiveDescriptionTs()
             val timeTs = if (cleanMinutes != existingTask.takeTimeMinutes || resolvedManual != existingTask.manualTakeTime) {
@@ -237,6 +242,7 @@ class RamNotesRepository(
             }
             val deadlineTs = if (deadlineAtMs != existingTask.deadlineAtMs) nowMs else existingTask.effectiveDeadlineTs()
             val bucketTs = if (resolvedTargetId != sourceBucket.id) nowMs else existingTask.effectiveBucketTs()
+            val importantTs = if (resolvedImportant != existingTask.isImportant) nowMs else existingTask.effectiveImportantTs()
 
             val prevSubsMap = existingTask.subtasks.associateBy { it.id }
             val nextSubtasks = normalizeSubTasks(subtasks, nowMs, prevSubsMap)
@@ -261,7 +267,8 @@ class RamNotesRepository(
                 descTs,
                 timeTs,
                 deadlineTs,
-                bucketTs
+                bucketTs,
+                importantTs
             )
             for (s in nextSubtasks) nextUpdated = maxOf(nextUpdated, s.effectiveUpdatedAtMs())
             for (ds in nextDelSubtasks) nextUpdated = maxOf(nextUpdated, ds.deletedAtMs)
@@ -278,6 +285,8 @@ class RamNotesRepository(
                 takeTimeUpdatedAtMs = timeTs,
                 deadlineUpdatedAtMs = deadlineTs,
                 bucketUpdatedAtMs = bucketTs,
+                isImportant = resolvedImportant,
+                importantUpdatedAtMs = importantTs,
                 subtasks = nextSubtasks,
                 deletedSubtasks = nextDelSubtasks
             )

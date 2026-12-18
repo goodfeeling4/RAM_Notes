@@ -327,6 +327,8 @@ data class TaskNote(
     val takeTimeUpdatedAtMs: Long = 0L,
     val deadlineUpdatedAtMs: Long = 0L,
     val bucketUpdatedAtMs: Long = 0L,
+    val isImportant: Boolean = false,
+    val importantUpdatedAtMs: Long = 0L,
     val isSubNotesVisible: Boolean = false,
     val subtasks: List<SubTask> = emptyList(),
     val deletedSubtasks: List<DeletedSubTaskTombstone> = emptyList()
@@ -407,6 +409,8 @@ data class TaskNote(
 
     fun effectiveBucketTs(): Long = pickFieldTs(bucketUpdatedAtMs, updatedAtMs, createdAtMs)
 
+    fun effectiveImportantTs(): Long = pickFieldTs(importantUpdatedAtMs, updatedAtMs, createdAtMs)
+
     fun effectiveUpdatedAtMs(): Long {
         var maxTs = maxOf(
             updatedAtMs,
@@ -415,7 +419,8 @@ data class TaskNote(
             descriptionUpdatedAtMs,
             takeTimeUpdatedAtMs,
             deadlineUpdatedAtMs,
-            bucketUpdatedAtMs
+            bucketUpdatedAtMs,
+            importantUpdatedAtMs
         )
         for (sub in subtasks) {
             maxTs = maxOf(maxTs, sub.effectiveUpdatedAtMs())
@@ -472,6 +477,14 @@ data class TaskNote(
 
         val mergedBucketTs = maxOf(effectiveBucketTs(), other.effectiveBucketTs())
 
+        val aImpTs = effectiveImportantTs()
+        val bImpTs = other.effectiveImportantTs()
+        val (mergedImportant, mergedImpTs) = if (aImpTs > bImpTs || (aImpTs == bImpTs && (isImportant || !other.isImportant))) {
+            isImportant to aImpTs
+        } else {
+            other.isImportant to bImpTs
+        }
+
         val delSubsMap = mutableMapOf<String, Long>()
         for (src in listOf(this, other)) {
             for (ds in src.deletedSubtasks) {
@@ -514,7 +527,8 @@ data class TaskNote(
             mergedDescTs,
             mergedTimeTs,
             mergedDlTs,
-            mergedBucketTs
+            mergedBucketTs,
+            mergedImpTs
         )
         for (sub in mergedSubtasks) {
             mergedUpdated = maxOf(mergedUpdated, sub.effectiveUpdatedAtMs())
@@ -537,6 +551,8 @@ data class TaskNote(
             takeTimeUpdatedAtMs = mergedTimeTs,
             deadlineUpdatedAtMs = mergedDlTs,
             bucketUpdatedAtMs = mergedBucketTs,
+            isImportant = mergedImportant,
+            importantUpdatedAtMs = mergedImpTs,
             isSubNotesVisible = isSubNotesVisible,
             subtasks = mergedSubtasks,
             deletedSubtasks = mergedDelSubtasks
@@ -562,6 +578,8 @@ data class TaskNote(
             .put("takeTimeUpdatedAtMs", takeTimeUpdatedAtMs)
             .put("deadlineUpdatedAtMs", deadlineUpdatedAtMs)
             .put("bucketUpdatedAtMs", bucketUpdatedAtMs)
+            .put("isImportant", isImportant)
+            .put("importantUpdatedAtMs", importantUpdatedAtMs)
             .put("isSubNotesVisible", isSubNotesVisible)
             .put("subtasks", subtasksArr)
             .put("deletedSubtasks", delSubtasksArr)
@@ -609,6 +627,8 @@ data class TaskNote(
                 takeTimeUpdatedAtMs = json.optLong("takeTimeUpdatedAtMs", 0L),
                 deadlineUpdatedAtMs = json.optLong("deadlineUpdatedAtMs", 0L),
                 bucketUpdatedAtMs = json.optLong("bucketUpdatedAtMs", 0L),
+                isImportant = json.optBoolean("isImportant", false),
+                importantUpdatedAtMs = json.optLong("importantUpdatedAtMs", 0L),
                 isSubNotesVisible = json.optBoolean("isSubNotesVisible", false),
                 subtasks = parsedSubtasks,
                 deletedSubtasks = parsedDelSubtasks

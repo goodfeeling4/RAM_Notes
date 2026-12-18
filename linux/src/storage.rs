@@ -72,6 +72,8 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             take_time_updated_at_ms INTEGER NOT NULL DEFAULT 0,
             deadline_updated_at_ms INTEGER NOT NULL DEFAULT 0,
             bucket_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+            is_important INTEGER NOT NULL DEFAULT 0,
+            important_updated_at_ms INTEGER NOT NULL DEFAULT 0,
             is_sub_notes_visible INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS subtasks (
@@ -132,6 +134,8 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         "ALTER TABLE tasks ADD COLUMN take_time_updated_at_ms INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE tasks ADD COLUMN deadline_updated_at_ms INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE tasks ADD COLUMN bucket_updated_at_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE tasks ADD COLUMN is_important INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE tasks ADD COLUMN important_updated_at_ms INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE subtasks ADD COLUMN updated_at_ms INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE subtasks ADD COLUMN title_updated_at_ms INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE subtasks ADD COLUMN take_time_updated_at_ms INTEGER NOT NULL DEFAULT 0",
@@ -398,7 +402,8 @@ fn read_state_conn(conn: &Connection) -> rusqlite::Result<HotState> {
             "SELECT id, bucket_id, title, description, take_time_minutes, manual_take_time,
                     deadline_at_ms, created_at_ms, updated_at_ms, is_sub_notes_visible,
                     title_updated_at_ms, description_updated_at_ms, take_time_updated_at_ms,
-                    deadline_updated_at_ms, bucket_updated_at_ms
+                    deadline_updated_at_ms, bucket_updated_at_ms,
+                    is_important, important_updated_at_ms
              FROM tasks",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -423,6 +428,8 @@ fn read_state_conn(conn: &Connection) -> rusqlite::Result<HotState> {
                     take_time_updated_at_ms: r.get(12)?,
                     deadline_updated_at_ms: r.get(13)?,
                     bucket_updated_at_ms: r.get(14)?,
+                    is_important: r.get::<_, i64>(15)? != 0,
+                    important_updated_at_ms: r.get(16)?,
                     subtasks: subs,
                     deleted_subtasks: del_subs,
                 },
@@ -537,8 +544,9 @@ fn write_state_conn(conn: &mut Connection, state: &HotState) -> rusqlite::Result
                     id, bucket_id, title, description, take_time_minutes, manual_take_time,
                     deadline_at_ms, created_at_ms, updated_at_ms, is_sub_notes_visible,
                     title_updated_at_ms, description_updated_at_ms, take_time_updated_at_ms,
-                    deadline_updated_at_ms, bucket_updated_at_ms
-                 ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                    deadline_updated_at_ms, bucket_updated_at_ms,
+                    is_important, important_updated_at_ms
+                 ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
                 params![
                     t.id,
                     b.id,
@@ -554,7 +562,9 @@ fn write_state_conn(conn: &mut Connection, state: &HotState) -> rusqlite::Result
                     t.description_updated_at_ms,
                     t.take_time_updated_at_ms,
                     t.deadline_updated_at_ms,
-                    t.bucket_updated_at_ms
+                    t.bucket_updated_at_ms,
+                    if t.is_important { 1 } else { 0 },
+                    t.important_updated_at_ms
                 ],
             )?;
             for s in &t.subtasks {

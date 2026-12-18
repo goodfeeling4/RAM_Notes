@@ -5,8 +5,8 @@ use crate::models::{
 use chrono::{Datelike, Local, NaiveDate, TimeZone, Timelike};
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box as GtkBox, Button, Calendar, DropDown, Entry, Label, Orientation, PolicyType,
-    ScrolledWindow, SpinButton, StringList, TextView, Window,
+    Align, Box as GtkBox, Button, Calendar, CheckButton, DropDown, Entry, Label, Orientation,
+    PolicyType, ScrolledWindow, SpinButton, StringList, TextView, Window,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -136,6 +136,7 @@ pub fn open_task_editor(
     // 3. Main task title box + required time dropdown beside it
     let title_row = GtkBox::new(Orientation::Horizontal, 8);
     let title_entry = Entry::new();
+    title_entry.add_css_class("main-task-input");
     title_entry.set_placeholder_text(Some("Main task title"));
     title_entry.set_hexpand(true);
     if let Some(t) = &existing {
@@ -176,6 +177,14 @@ pub fn open_task_editor(
         .build();
     root.append(&desc_scroll);
 
+    // 4b. Important checkbox
+    let important_check = CheckButton::with_label("Important");
+    important_check.set_halign(Align::Start);
+    if let Some(t) = &existing {
+        important_check.set_active(t.is_important);
+    }
+    root.append(&important_check);
+
     // 5. Subtasks section
     let sub_hdr = Label::new(Some("Subtasks (sorted by time · deadline follows main task)"));
     sub_hdr.add_css_class("muted-label");
@@ -187,6 +196,7 @@ pub fn open_task_editor(
 
     let add_sub_row = GtkBox::new(Orientation::Horizontal, 6);
     let sub_title_entry = Entry::new();
+    sub_title_entry.add_css_class("subtask-input");
     sub_title_entry.set_placeholder_text(Some("Add subtask..."));
     sub_title_entry.set_hexpand(true);
 
@@ -710,6 +720,7 @@ pub fn open_task_editor(
                 *is_main_manual.borrow(),
                 *deadline_ms.borrow(),
                 moved_bucket,
+                important_check.is_active(),
                 draft_subtasks.borrow().clone(),
                 ts,
             );

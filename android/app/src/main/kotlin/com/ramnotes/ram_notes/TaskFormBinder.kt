@@ -9,6 +9,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
+import android.widget.CheckBox
 import android.widget.DatePicker
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -32,7 +33,8 @@ data class TaskFormData(
     val manualTakeTime: Boolean,
     val deadlineAtMs: Long,
     val subtasks: List<SubTask>,
-    val bucketId: String?
+    val bucketId: String?,
+    val isImportant: Boolean = false
 )
 
 /**
@@ -50,6 +52,7 @@ class TaskFormBinder(
     private val bucketSpinner: Spinner = rootView.findViewById(R.id.task_bucket_spinner)
     val titleInput: EditText = rootView.findViewById(R.id.task_title_input)
     private val descInput: EditText = rootView.findViewById(R.id.task_desc_input)
+    private val importantCheckbox: CheckBox = rootView.findViewById(R.id.task_important_checkbox)
     private val subtasksContainer: LinearLayout = rootView.findViewById(R.id.task_subtasks_list_container)
     private val subtaskTitleInput: EditText = rootView.findViewById(R.id.subtask_title_input)
     private val subtaskTimeSpinner: Spinner = rootView.findViewById(R.id.subtask_time_spinner)
@@ -114,6 +117,7 @@ class TaskFormBinder(
         if (existing != null) {
             titleInput.setText(existing.title)
             descInput.setText(existing.description)
+            importantCheckbox.isChecked = existing.isImportant
             subtasksDraft.addAll(existing.orderedSubTasks)
             isMainTimeManuallySet = existing.manualTakeTime || if (existing.subtasks.isEmpty()) {
                 existing.takeTimeMinutes != TaskNote.DEFAULT_TAKE_TIME_MINUTES
@@ -493,7 +497,8 @@ class TaskFormBinder(
             manualTakeTime = isMainTimeManuallySet,
             deadlineAtMs = deadlineCal.timeInMillis,
             subtasks = subtasksDraft.toList(),
-            bucketId = selectedBucketId()
+            bucketId = selectedBucketId(),
+            isImportant = importantCheckbox.isChecked
         )
     }
 

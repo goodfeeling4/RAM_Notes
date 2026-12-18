@@ -31,4 +31,8 @@
     <color name="runway_amber">#1D4ED8</color>
     <color name="keeper_tint">#1D4ED8</color>
     <color name="study_tint">#EFF6FF</color>
+    <color name="bg_input_main">#DBEAFE</color>
+    <color name="border_input_main">#93C5FD</color>
+    <color name="bg_input_subtask">#D1FAE5</color>
+    <color name="border_input_subtask">#6EE7B7</color>
 </resources>
