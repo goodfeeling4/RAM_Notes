@@ -79,6 +79,17 @@
             android:src="@drawable/ic_show_notes" />
 
         <ImageView
+            android:id="@+id/widget_item_pin"
+            android:layout_width="30dp"
+            android:layout_height="30dp"
+            android:layout_marginStart="2dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Pin or unpin task"
+            android:padding="6dp"
+            android:src="@drawable/ic_pin_off"
+            android:visibility="gone" />
+
+        <ImageView
             android:id="@+id/widget_item_edit"
             android:layout_width="30dp"
             android:layout_height="30dp"

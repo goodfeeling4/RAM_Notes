@@ -706,4 +706,90 @@ class RamNotesRepositoryTest {
         assertTrue(revived.isRunning)
         assertEquals(5 * 60, revived.effectiveRemainingSeconds(nowMs))
     }
+
+    @Test
+    fun pinnedTask_sortsFirst_andCannotBeDeletedUntilUnpinned() {
+        val deadline = nowMs + 86_400_000L
+        val (_, workBucket) = repo.createBucket("Work")
+        repo.addTask("Quick task", "", takeTimeMinutes = 10, deadlineAtMs = deadline, bucketId = workBucket.id)
+        val afterLong = repo.addTask(
+            "Long pinned",
+            "",
+            takeTimeMinutes = 90,
+            deadlineAtMs = deadline,
+            bucketId = workBucket.id,
+            isPinned = true
+        )
+
+        val ordered = afterLong.bucketById(workBucket.id)!!.orderedTasks
+        assertEquals(listOf("Long pinned", "Quick task"), ordered.map { it.title })
+
+        val pinnedId = ordered.first().id
+        val quickId = ordered.last().id
+
+        // Pinned task cannot be deleted directly or via bucket deletion
+        val afterAttemptDelete = repo.deleteTask(pinnedId, bucketId = workBucket.id)
+        assertEquals(2, afterAttemptDelete.bucketById(workBucket.id)!!.tasks.size)
+        assertTrue(afterAttemptDelete.deletedHistory.isEmpty())
+
+        val afterAttemptBucketDelete = repo.deleteBucket(workBucket.id)
+        assertEquals(2, afterAttemptBucketDelete.buckets.size)
+
+        // Unpinning allows deletion
+        advanceMinutes(1)
+        val afterUnpin = repo.toggleTaskPinned(pinnedId, bucketId = workBucket.id)
+        assertFalse(afterUnpin.bucketById(workBucket.id)!!.tasks.first { it.id == pinnedId }.isPinned)
+        assertEquals(
+            listOf("Quick task", "Long pinned"),
+            afterUnpin.bucketById(workBucket.id)!!.orderedTasks.map { it.title }
+        )
+
+        val afterDelete = repo.deleteTask(pinnedId, bucketId = workBucket.id)
+        assertEquals(listOf(quickId), afterDelete.bucketById(workBucket.id)!!.tasks.map { it.id })
+        assertEquals(listOf(pinnedId), afterDelete.deletedHistory.map { it.task.id })
+    }
+
+    @Test
+    fun pinnedDeletedHistoryTask_neverAutoExpiresAfter30Days_andSurvivesClearUntilUnpinned() {
+        val deadline = nowMs + 86_400_000L
+        val (_, studyBucket) = repo.createBucket("Study")
+        repo.addTask("Keep me", "", takeTimeMinutes = 25, deadlineAtMs = deadline, bucketId = studyBucket.id)
+        val added = repo.addTask("Expire me", "", takeTimeMinutes = 15, deadlineAtMs = deadline, bucketId = studyBucket.id)
+        val tasks = added.bucketById(studyBucket.id)!!.tasks
+        val keepId = tasks.first { it.title == "Keep me" }.id
+        val expireId = tasks.first { it.title == "Expire me" }.id
+
+        repo.deleteTask(keepId, bucketId = studyBucket.id)
+        repo.deleteTask(expireId, bucketId = studyBucket.id)
+
+        // Pin "Keep me" inside deleted history
+        advanceMinutes(1)
+        val afterPin = repo.toggleDeletedTaskPinned(keepId)
+        val keepEntry = afterPin.deletedHistory.first { it.task.id == keepId }
+        assertTrue(keepEntry.task.isPinned)
+        assertTrue(keepEntry.formattedDeletedMeta(nowMs).endsWith("Pinned"))
+
+        // Permanent delete & clear history skip pinned task, remove unpinned task
+        val afterPerm = repo.permanentlyDeleteHistoryTask(keepId)
+        assertEquals(2, afterPerm.deletedHistory.size)
+
+        val afterClear = repo.clearDeletedHistory()
+        assertEquals(listOf(keepId), afterClear.deletedHistory.map { it.task.id })
+
+        // Re-add another unpinned deleted task and advance 35 days
+        val reAdded = repo.addTask("Old unpinned", "", takeTimeMinutes = 20, deadlineAtMs = deadline, bucketId = studyBucket.id)
+        val oldId = reAdded.bucketById(studyBucket.id)!!.tasks.first().id
+        repo.deleteTask(oldId, bucketId = studyBucket.id)
+
+        advanceHours(35L * 24L)
+        val pruned = repo.pruneExpiredDeletedHistory()
+        assertEquals(listOf(keepId), pruned.activeDeletedHistory(nowMs).map { it.task.id })
+        assertEquals(listOf(keepId), pruned.deletedHistory.map { it.task.id })
+
+        // Once unpinned after 35 days, it expires immediately
+        val afterUnpin = repo.toggleDeletedTaskPinned(keepId)
+        val prunedAfterUnpin = repo.pruneExpiredDeletedHistory()
+        assertTrue(afterUnpin.activeDeletedHistory(nowMs).isEmpty())
+        assertTrue(prunedAfterUnpin.deletedHistory.isEmpty())
+    }
 }

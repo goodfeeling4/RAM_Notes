@@ -72,7 +72,8 @@ class QuickCaptureActivity : Activity() {
             deadlineAtMs = form.deadlineAtMs,
             subtasks = form.subtasks,
             bucketId = form.bucketId,
-            isImportant = form.isImportant
+            isImportant = form.isImportant,
+            isPinned = form.isPinned
         )
         closeOverlay()
     }

@@ -114,7 +114,8 @@ class DeletedHistoryActivity : Activity() {
 
         emptyView.visibility = View.GONE
         scrollView.visibility = View.VISIBLE
-        clearAllBtn.visibility = View.VISIBLE
+        val hasUnpinned = groups.any { group -> group.entries.any { !it.task.isPinned } }
+        clearAllBtn.visibility = if (hasUnpinned) View.VISIBLE else View.GONE
 
         val inflater = LayoutInflater.from(this)
         val dp = resources.displayMetrics.density
@@ -148,10 +149,16 @@ class DeletedHistoryActivity : Activity() {
 
         titleText.text = group.bucketName
 
-        deleteBucketBtn.visibility = View.VISIBLE
-        deleteBucketBtn.contentDescription = "Clear deleted tasks in ${group.bucketName}"
-        deleteBucketBtn.setOnClickListener {
-            confirmClearBucketHistory(group)
+        val hasUnpinnedInBucket = group.entries.any { !it.task.isPinned }
+        if (hasUnpinnedInBucket) {
+            deleteBucketBtn.visibility = View.VISIBLE
+            deleteBucketBtn.contentDescription = "Clear unpinned deleted tasks in ${group.bucketName}"
+            deleteBucketBtn.setOnClickListener {
+                confirmClearBucketHistory(group)
+            }
+        } else {
+            deleteBucketBtn.visibility = View.GONE
+            deleteBucketBtn.setOnClickListener(null)
         }
 
         tasksContainer.setPadding(0, 0, 0, (4 * dp).toInt())
@@ -209,6 +216,7 @@ class DeletedHistoryActivity : Activity() {
         val takeTimeView = row.findViewById<TextView>(R.id.widget_item_take_time)
         val deadlineView = row.findViewById<TextView>(R.id.widget_item_deadline)
         val toggleBtn = row.findViewById<ImageView>(R.id.widget_item_toggle_subnotes)
+        val pinBtn = row.findViewById<ImageView>(R.id.widget_item_pin)
         val editBtn = row.findViewById<ImageView>(R.id.widget_item_edit)
         val restoreBtn = row.findViewById<ImageView>(R.id.widget_item_done)
         val subnotesView = row.findViewById<TextView>(R.id.widget_item_subnotes)
@@ -252,12 +260,32 @@ class DeletedHistoryActivity : Activity() {
             subnotesView.visibility = View.GONE
         }
 
-        editBtn.visibility = View.VISIBLE
-        editBtn.setImageResource(R.drawable.ic_close)
-        editBtn.setColorFilter(secondaryColor)
-        editBtn.contentDescription = "Delete permanently"
-        editBtn.setOnClickListener {
-            confirmPermanentDelete(entry)
+        pinBtn.visibility = View.VISIBLE
+        pinBtn.setImageResource(
+            when {
+                task.isPinned && useLightText -> R.drawable.ic_pin_on_white
+                task.isPinned -> R.drawable.ic_pin_on
+                useLightText -> R.drawable.ic_pin_off_white
+                else -> R.drawable.ic_pin_off
+            }
+        )
+        pinBtn.contentDescription = if (task.isPinned) "Unpin task" else "Pin task"
+        pinBtn.setOnClickListener {
+            currentState = repo.toggleDeletedTaskPinned(task.id)
+            renderHistory(currentState)
+        }
+
+        if (task.isPinned) {
+            editBtn.visibility = View.GONE
+            editBtn.setOnClickListener(null)
+        } else {
+            editBtn.visibility = View.VISIBLE
+            editBtn.setImageResource(R.drawable.ic_close)
+            editBtn.setColorFilter(secondaryColor)
+            editBtn.contentDescription = "Delete permanently"
+            editBtn.setOnClickListener {
+                confirmPermanentDelete(entry)
+            }
         }
 
         restoreBtn.setImageResource(R.drawable.ic_replay)
@@ -338,6 +366,7 @@ class DeletedHistoryActivity : Activity() {
     }
 
     private fun confirmPermanentDelete(entry: DeletedTaskEntry) {
+        if (entry.task.isPinned) return
         AlertDialog.Builder(this)
             .setTitle("Delete permanently?")
             .setMessage("Remove \"${entry.task.title}\" forever? It will not be recoverable.")
@@ -374,25 +403,40 @@ class DeletedHistoryActivity : Activity() {
                 append("\n\n${task.description}")
             }
         }
-        AlertDialog.Builder(this)
+        val builder = AlertDialog.Builder(this)
             .setTitle(task.title)
             .setMessage(details)
             .setPositiveButton("Restore") { _, _ ->
                 restoreTask(group, entry)
             }
-            .setNeutralButton("Delete Forever") { _, _ ->
+            .setNegativeButton("Cancel", null)
+        if (task.isPinned) {
+            builder.setNeutralButton("Unpin") { _, _ ->
+                currentState = repo.toggleDeletedTaskPinned(task.id)
+                renderHistory(currentState)
+            }
+        } else {
+            builder.setNeutralButton("Delete Forever") { _, _ ->
                 currentState = repo.permanentlyDeleteHistoryTask(task.id)
                 renderHistory(currentState)
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+        }
+        builder.show()
     }
 
     private fun confirmClearBucketHistory(group: DeletedBucketGroup) {
-        val countText = if (group.entries.size == 1) "1 deleted task" else "${group.entries.size} deleted tasks"
+        val unpinnedCount = group.entries.count { !it.task.isPinned }
+        if (unpinnedCount == 0) return
+        val hasPinned = group.entries.any { it.task.isPinned }
+        val countText = if (unpinnedCount == 1) "1 deleted task" else "$unpinnedCount deleted tasks"
+        val msg = if (hasPinned) {
+            "Permanently remove $countText from history? Pinned tasks will be kept."
+        } else {
+            "Permanently remove $countText from history?"
+        }
         AlertDialog.Builder(this)
             .setTitle("Clear \"${group.bucketName}\" history?")
-            .setMessage("Permanently remove $countText from history?")
+            .setMessage(msg)
             .setPositiveButton("Clear") { _, _ ->
                 currentState = repo.clearDeletedHistory(group.bucketId)
                 renderHistory(currentState)
@@ -402,9 +446,15 @@ class DeletedHistoryActivity : Activity() {
     }
 
     private fun confirmClearAllHistory() {
+        val hasPinned = currentState.activeDeletedHistory(System.currentTimeMillis()).any { it.task.isPinned }
+        val msg = if (hasPinned) {
+            "All unpinned deleted tasks across all buckets will be permanently removed. Pinned tasks will be kept."
+        } else {
+            "All deleted tasks across all buckets will be permanently removed."
+        }
         AlertDialog.Builder(this)
             .setTitle("Clear all deleted history?")
-            .setMessage("All deleted tasks across all buckets will be permanently removed.")
+            .setMessage(msg)
             .setPositiveButton("Clear All") { _, _ ->
                 currentState = repo.clearDeletedHistory()
                 renderHistory(currentState)

@@ -329,6 +329,8 @@ data class TaskNote(
     val bucketUpdatedAtMs: Long = 0L,
     val isImportant: Boolean = false,
     val importantUpdatedAtMs: Long = 0L,
+    val isPinned: Boolean = false,
+    val pinnedUpdatedAtMs: Long = 0L,
     val isSubNotesVisible: Boolean = false,
     val subtasks: List<SubTask> = emptyList(),
     val deletedSubtasks: List<DeletedSubTaskTombstone> = emptyList()
@@ -411,6 +413,8 @@ data class TaskNote(
 
     fun effectiveImportantTs(): Long = pickFieldTs(importantUpdatedAtMs, updatedAtMs, createdAtMs)
 
+    fun effectivePinnedTs(): Long = pickFieldTs(pinnedUpdatedAtMs, updatedAtMs, createdAtMs)
+
     fun effectiveUpdatedAtMs(): Long {
         var maxTs = maxOf(
             updatedAtMs,
@@ -420,7 +424,8 @@ data class TaskNote(
             takeTimeUpdatedAtMs,
             deadlineUpdatedAtMs,
             bucketUpdatedAtMs,
-            importantUpdatedAtMs
+            importantUpdatedAtMs,
+            pinnedUpdatedAtMs
         )
         for (sub in subtasks) {
             maxTs = maxOf(maxTs, sub.effectiveUpdatedAtMs())
@@ -485,6 +490,14 @@ data class TaskNote(
             other.isImportant to bImpTs
         }
 
+        val aPinTs = effectivePinnedTs()
+        val bPinTs = other.effectivePinnedTs()
+        val (mergedPinned, mergedPinTs) = if (aPinTs > bPinTs || (aPinTs == bPinTs && (isPinned || !other.isPinned))) {
+            isPinned to aPinTs
+        } else {
+            other.isPinned to bPinTs
+        }
+
         val delSubsMap = mutableMapOf<String, Long>()
         for (src in listOf(this, other)) {
             for (ds in src.deletedSubtasks) {
@@ -528,7 +541,8 @@ data class TaskNote(
             mergedTimeTs,
             mergedDlTs,
             mergedBucketTs,
-            mergedImpTs
+            mergedImpTs,
+            mergedPinTs
         )
         for (sub in mergedSubtasks) {
             mergedUpdated = maxOf(mergedUpdated, sub.effectiveUpdatedAtMs())
@@ -553,6 +567,8 @@ data class TaskNote(
             bucketUpdatedAtMs = mergedBucketTs,
             isImportant = mergedImportant,
             importantUpdatedAtMs = mergedImpTs,
+            isPinned = mergedPinned,
+            pinnedUpdatedAtMs = mergedPinTs,
             isSubNotesVisible = isSubNotesVisible,
             subtasks = mergedSubtasks,
             deletedSubtasks = mergedDelSubtasks
@@ -580,6 +596,8 @@ data class TaskNote(
             .put("bucketUpdatedAtMs", bucketUpdatedAtMs)
             .put("isImportant", isImportant)
             .put("importantUpdatedAtMs", importantUpdatedAtMs)
+            .put("isPinned", isPinned)
+            .put("pinnedUpdatedAtMs", pinnedUpdatedAtMs)
             .put("isSubNotesVisible", isSubNotesVisible)
             .put("subtasks", subtasksArr)
             .put("deletedSubtasks", delSubtasksArr)
@@ -629,6 +647,8 @@ data class TaskNote(
                 bucketUpdatedAtMs = json.optLong("bucketUpdatedAtMs", 0L),
                 isImportant = json.optBoolean("isImportant", false),
                 importantUpdatedAtMs = json.optLong("importantUpdatedAtMs", 0L),
+                isPinned = json.optBoolean("isPinned", false),
+                pinnedUpdatedAtMs = json.optLong("pinnedUpdatedAtMs", 0L),
                 isSubNotesVisible = json.optBoolean("isSubNotesVisible", false),
                 subtasks = parsedSubtasks,
                 deletedSubtasks = parsedDelSubtasks
@@ -653,6 +673,7 @@ data class TaskBucket(
     val orderedTasks: List<TaskNote>
         get() = tasks.sortedWith(
             compareBy<TaskNote>(
+                { !it.isPinned },
                 { it.takeTimeMinutes },
                 { it.deadlineAtMs },
                 { it.createdAtMs }
@@ -716,7 +737,7 @@ data class DeletedTaskEntry(
     val bucketName: String,
     val deletedAtMs: Long
 ) {
-    fun isExpired(nowMs: Long): Boolean = (nowMs - deletedAtMs) >= RETENTION_MS
+    fun isExpired(nowMs: Long): Boolean = !task.isPinned && (nowMs - deletedAtMs) >= RETENTION_MS
 
     fun daysRemaining(nowMs: Long): Int {
         val remainingMs = (deletedAtMs + RETENTION_MS) - nowMs
@@ -726,6 +747,9 @@ data class DeletedTaskEntry(
 
     fun formattedDeletedMeta(nowMs: Long): String {
         val formatted = SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(deletedAtMs))
+        if (task.isPinned) {
+            return "Deleted $formatted · Pinned"
+        }
         val daysLeft = daysRemaining(nowMs)
         return "Deleted $formatted · ${daysLeft}d left"
     }

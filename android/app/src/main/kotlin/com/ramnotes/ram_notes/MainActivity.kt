@@ -336,6 +336,7 @@ class MainActivity : Activity() {
         val takeTimeView = row.findViewById<TextView>(R.id.widget_item_take_time)
         val deadlineView = row.findViewById<TextView>(R.id.widget_item_deadline)
         val toggleBtn = row.findViewById<ImageView>(R.id.widget_item_toggle_subnotes)
+        val pinBtn = row.findViewById<ImageView>(R.id.widget_item_pin)
         val editBtn = row.findViewById<ImageView>(R.id.widget_item_edit)
         val doneBtn = row.findViewById<ImageView>(R.id.widget_item_done)
         val subnotesView = row.findViewById<TextView>(R.id.widget_item_subnotes)
@@ -379,15 +380,36 @@ class MainActivity : Activity() {
             subnotesView.visibility = View.GONE
         }
 
+        pinBtn.visibility = View.VISIBLE
+        pinBtn.setImageResource(
+            when {
+                task.isPinned && useLightText -> R.drawable.ic_pin_on_white
+                task.isPinned -> R.drawable.ic_pin_on
+                useLightText -> R.drawable.ic_pin_off_white
+                else -> R.drawable.ic_pin_off
+            }
+        )
+        pinBtn.contentDescription = if (task.isPinned) "Unpin task" else "Pin task"
+        pinBtn.setOnClickListener {
+            currentState = repo.toggleTaskPinned(task.id, bucketId = bucketId)
+            renderBuckets(currentState)
+        }
+
         editBtn.visibility = View.VISIBLE
         editBtn.setImageResource(if (useLightText) R.drawable.ic_edit_white else R.drawable.ic_edit)
         editBtn.setOnClickListener { showTaskEditorDialog(task, bucketId) }
         textTapArea.setOnClickListener { showTaskEditorDialog(task, bucketId) }
 
-        doneBtn.setImageResource(if (useLightText) R.drawable.ic_done_white else R.drawable.ic_done_dark)
-        doneBtn.setOnClickListener {
-            currentState = repo.deleteTask(task.id, bucketId = bucketId)
-            renderBuckets(currentState)
+        if (task.isPinned) {
+            doneBtn.visibility = View.GONE
+            doneBtn.setOnClickListener(null)
+        } else {
+            doneBtn.visibility = View.VISIBLE
+            doneBtn.setImageResource(if (useLightText) R.drawable.ic_done_white else R.drawable.ic_done_dark)
+            doneBtn.setOnClickListener {
+                currentState = repo.deleteTask(task.id, bucketId = bucketId)
+                renderBuckets(currentState)
+            }
         }
 
         return row
@@ -548,6 +570,14 @@ class MainActivity : Activity() {
     }
 
     private fun confirmDeleteBucket(bucket: TaskBucket) {
+        if (bucket.tasks.any { it.isPinned }) {
+            Toast.makeText(
+                this,
+                "Unpin all tasks in \"${bucket.name}\" before deleting this bucket.",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
         if (bucket.tasks.isEmpty()) {
             currentState = repo.deleteBucket(bucket.id)
             renderBuckets(currentState)
@@ -593,7 +623,8 @@ class MainActivity : Activity() {
                         deadlineAtMs = form.deadlineAtMs,
                         subtasks = form.subtasks,
                         bucketId = form.bucketId ?: defaultBucketId,
-                        isImportant = form.isImportant
+                        isImportant = form.isImportant,
+                        isPinned = form.isPinned
                     )
                 } else {
                     repo.updateTask(
@@ -605,7 +636,8 @@ class MainActivity : Activity() {
                         deadlineAtMs = form.deadlineAtMs,
                         subtasks = form.subtasks,
                         targetBucketId = form.bucketId ?: defaultBucketId,
-                        isImportant = form.isImportant
+                        isImportant = form.isImportant,
+                        isPinned = form.isPinned
                     )
                 }
                 renderBuckets(currentState)

@@ -34,7 +34,8 @@ data class TaskFormData(
     val deadlineAtMs: Long,
     val subtasks: List<SubTask>,
     val bucketId: String?,
-    val isImportant: Boolean = false
+    val isImportant: Boolean = false,
+    val isPinned: Boolean = false
 )
 
 /**
@@ -53,6 +54,7 @@ class TaskFormBinder(
     val titleInput: EditText = rootView.findViewById(R.id.task_title_input)
     private val descInput: EditText = rootView.findViewById(R.id.task_desc_input)
     private val importantCheckbox: CheckBox = rootView.findViewById(R.id.task_important_checkbox)
+    private val pinnedCheckbox: CheckBox? = rootView.findViewById(R.id.task_pinned_checkbox)
     private val subtasksContainer: LinearLayout = rootView.findViewById(R.id.task_subtasks_list_container)
     private val subtaskTitleInput: EditText = rootView.findViewById(R.id.subtask_title_input)
     private val subtaskTimeSpinner: Spinner = rootView.findViewById(R.id.subtask_time_spinner)
@@ -118,6 +120,7 @@ class TaskFormBinder(
             titleInput.setText(existing.title)
             descInput.setText(existing.description)
             importantCheckbox.isChecked = existing.isImportant
+            pinnedCheckbox?.isChecked = existing.isPinned
             subtasksDraft.addAll(existing.orderedSubTasks)
             isMainTimeManuallySet = existing.manualTakeTime || if (existing.subtasks.isEmpty()) {
                 existing.takeTimeMinutes != TaskNote.DEFAULT_TAKE_TIME_MINUTES
@@ -498,7 +501,8 @@ class TaskFormBinder(
             deadlineAtMs = deadlineCal.timeInMillis,
             subtasks = subtasksDraft.toList(),
             bucketId = selectedBucketId(),
-            isImportant = importantCheckbox.isChecked
+            isImportant = importantCheckbox.isChecked,
+            isPinned = pinnedCheckbox?.isChecked == true
         )
     }
 

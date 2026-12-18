@@ -120,6 +120,7 @@ class RamNotesRepository(
     fun deleteBucket(bucketId: String): HotState = mutate { state, nowMs ->
         if (state.buckets.size <= 1) return@mutate state
         val targetBucket = state.bucketById(bucketId) ?: return@mutate state
+        if (targetBucket.tasks.any { it.isPinned }) return@mutate state
         val nextBuckets = state.buckets.filterNot { it.id == bucketId }
         val nextBindings = state.widgetBucketMap.filterValues { it != bucketId }
         val archivedEntries = targetBucket.tasks.map { task ->
@@ -167,7 +168,8 @@ class RamNotesRepository(
         subtasks: List<SubTask> = emptyList(),
         bucketId: String? = null,
         manualTakeTime: Boolean = false,
-        isImportant: Boolean = false
+        isImportant: Boolean = false,
+        isPinned: Boolean = false
     ): HotState {
         val cleanTitle = title.trim()
         if (cleanTitle.isEmpty()) return loadState()
@@ -191,6 +193,8 @@ class RamNotesRepository(
                 bucketUpdatedAtMs = nowMs,
                 isImportant = isImportant,
                 importantUpdatedAtMs = nowMs,
+                isPinned = isPinned,
+                pinnedUpdatedAtMs = nowMs,
                 isSubNotesVisible = false,
                 subtasks = normalizeSubTasks(subtasks, nowMs)
             )
@@ -220,7 +224,8 @@ class RamNotesRepository(
         subtasks: List<SubTask> = emptyList(),
         targetBucketId: String? = null,
         manualTakeTime: Boolean? = null,
-        isImportant: Boolean? = null
+        isImportant: Boolean? = null,
+        isPinned: Boolean? = null
     ): HotState {
         val cleanTitle = title.trim()
         if (cleanTitle.isEmpty()) return loadState()
@@ -233,6 +238,7 @@ class RamNotesRepository(
 
             val resolvedManual = manualTakeTime ?: existingTask.manualTakeTime
             val resolvedImportant = isImportant ?: existingTask.isImportant
+            val resolvedPinned = isPinned ?: existingTask.isPinned
             val titleTs = if (cleanTitle != existingTask.title) nowMs else existingTask.effectiveTitleTs()
             val descTs = if (cleanDesc != existingTask.description) nowMs else existingTask.effectiveDescriptionTs()
             val timeTs = if (cleanMinutes != existingTask.takeTimeMinutes || resolvedManual != existingTask.manualTakeTime) {
@@ -243,6 +249,7 @@ class RamNotesRepository(
             val deadlineTs = if (deadlineAtMs != existingTask.deadlineAtMs) nowMs else existingTask.effectiveDeadlineTs()
             val bucketTs = if (resolvedTargetId != sourceBucket.id) nowMs else existingTask.effectiveBucketTs()
             val importantTs = if (resolvedImportant != existingTask.isImportant) nowMs else existingTask.effectiveImportantTs()
+            val pinnedTs = if (resolvedPinned != existingTask.isPinned) nowMs else existingTask.effectivePinnedTs()
 
             val prevSubsMap = existingTask.subtasks.associateBy { it.id }
             val nextSubtasks = normalizeSubTasks(subtasks, nowMs, prevSubsMap)
@@ -268,7 +275,8 @@ class RamNotesRepository(
                 timeTs,
                 deadlineTs,
                 bucketTs,
-                importantTs
+                importantTs,
+                pinnedTs
             )
             for (s in nextSubtasks) nextUpdated = maxOf(nextUpdated, s.effectiveUpdatedAtMs())
             for (ds in nextDelSubtasks) nextUpdated = maxOf(nextUpdated, ds.deletedAtMs)
@@ -287,6 +295,8 @@ class RamNotesRepository(
                 bucketUpdatedAtMs = bucketTs,
                 isImportant = resolvedImportant,
                 importantUpdatedAtMs = importantTs,
+                isPinned = resolvedPinned,
+                pinnedUpdatedAtMs = pinnedTs,
                 subtasks = nextSubtasks,
                 deletedSubtasks = nextDelSubtasks
             )
@@ -327,7 +337,7 @@ class RamNotesRepository(
             if (bucketId == null || bucket.id == bucketId) {
                 val remaining = mutableListOf<TaskNote>()
                 for (task in bucket.tasks) {
-                    if (task.id == taskId) {
+                    if (task.id == taskId && !task.isPinned) {
                         newlyDeleted.add(
                             DeletedTaskEntry(
                                 task = task.copy(isSubNotesVisible = false),
@@ -395,30 +405,86 @@ class RamNotesRepository(
 
     fun permanentlyDeleteHistoryTask(taskId: String): HotState = mutate { state, nowMs ->
         val activeHistory = state.activeDeletedHistory(nowMs)
-        val nextHistory = activeHistory.filterNot { it.task.id == taskId }
-        if (nextHistory.size == state.deletedHistory.size) {
-            state
-        } else {
-            val nextPurged = state.purgedTasks.filterNot { it.taskId == taskId } +
-                PurgedTaskTombstone(taskId = taskId, purgedAtMs = nowMs)
-            state.copy(deletedHistory = nextHistory, purgedTasks = nextPurged)
+        val target = activeHistory.firstOrNull { it.task.id == taskId }
+        if (target == null || target.task.isPinned) {
+            return@mutate state
         }
+        val nextHistory = activeHistory.filterNot { it.task.id == taskId }
+        val nextPurged = state.purgedTasks.filterNot { it.taskId == taskId } +
+            PurgedTaskTombstone(taskId = taskId, purgedAtMs = nowMs)
+        state.copy(deletedHistory = nextHistory, purgedTasks = nextPurged)
     }
 
     fun clearDeletedHistory(bucketId: String? = null): HotState = mutate { state, nowMs ->
         val activeHistory = state.activeDeletedHistory(nowMs)
         val removedIds = activeHistory
-            .filter { bucketId == null || it.bucketId == bucketId }
+            .filter { !it.task.isPinned && (bucketId == null || it.bucketId == bucketId) }
             .map { it.task.id }
             .toSet()
-        val nextHistory = if (bucketId == null) {
-            emptyList()
-        } else {
-            activeHistory.filterNot { it.bucketId == bucketId }
+        if (removedIds.isEmpty()) {
+            return@mutate state
         }
+        val nextHistory = activeHistory.filterNot { it.task.id in removedIds }
         val nextPurged = state.purgedTasks.filterNot { it.taskId in removedIds } +
             removedIds.map { PurgedTaskTombstone(taskId = it, purgedAtMs = nowMs) }
         state.copy(deletedHistory = nextHistory, purgedTasks = nextPurged)
+    }
+
+    fun toggleTaskPinned(taskId: String, bucketId: String? = null): HotState = mutate { state, nowMs ->
+        val touchedBucketIds = mutableSetOf<String>()
+        val nextBuckets = state.buckets.map { bucket ->
+            if (bucketId == null || bucket.id == bucketId) {
+                var matched = false
+                val nextTasks = bucket.tasks.map { task ->
+                    if (task.id == taskId) {
+                        matched = true
+                        task.copy(
+                            isPinned = !task.isPinned,
+                            pinnedUpdatedAtMs = nowMs,
+                            updatedAtMs = maxOf(task.updatedAtMs, nowMs)
+                        )
+                    } else {
+                        task
+                    }
+                }
+                if (matched) {
+                    touchedBucketIds.add(bucket.id)
+                    bucket.copy(tasks = nextTasks, updatedAtMs = maxOf(bucket.updatedAtMs, nowMs))
+                } else {
+                    bucket
+                }
+            } else {
+                bucket
+            }
+        }
+        if (touchedBucketIds.isEmpty()) {
+            state
+        } else {
+            state.copy(
+                buckets = nextBuckets,
+                deletedBuckets = state.deletedBuckets.filterNot { it.id in touchedBucketIds }
+            )
+        }
+    }
+
+    fun toggleDeletedTaskPinned(taskId: String): HotState = mutate { state, nowMs ->
+        val activeHistory = state.activeDeletedHistory(nowMs)
+        var changed = false
+        val nextHistory = activeHistory.map { entry ->
+            if (entry.task.id == taskId) {
+                changed = true
+                entry.copy(
+                    task = entry.task.copy(
+                        isPinned = !entry.task.isPinned,
+                        pinnedUpdatedAtMs = nowMs,
+                        updatedAtMs = maxOf(entry.task.updatedAtMs, nowMs)
+                    )
+                )
+            } else {
+                entry
+            }
+        }
+        if (changed) state.copy(deletedHistory = nextHistory) else state
     }
 
     fun toggleDeletedTaskSubNotes(taskId: String): HotState = mutate { state, nowMs ->

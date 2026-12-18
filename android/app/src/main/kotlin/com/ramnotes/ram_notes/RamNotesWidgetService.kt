@@ -122,6 +122,15 @@ private class TaskBucketRemoteViewsFactory(
         views.setTextColor(R.id.widget_item_deadline, secondaryColor)
 
         views.setViewVisibility(R.id.widget_item_edit, View.GONE)
+        if (task.isPinned) {
+            views.setViewVisibility(R.id.widget_item_pin, View.VISIBLE)
+            views.setImageViewResource(
+                R.id.widget_item_pin,
+                if (useLightText) R.drawable.ic_pin_on_white else R.drawable.ic_pin_on
+            )
+        } else {
+            views.setViewVisibility(R.id.widget_item_pin, View.GONE)
+        }
         views.setViewVisibility(
             R.id.widget_item_important_dot,
             if (task.isImportant) View.VISIBLE else View.GONE
@@ -156,16 +165,21 @@ private class TaskBucketRemoteViewsFactory(
             views.setViewVisibility(R.id.widget_item_subnotes, View.GONE)
         }
 
-        views.setImageViewResource(
-            R.id.widget_item_done,
-            if (useLightText) R.drawable.ic_done_white else R.drawable.ic_done_dark
-        )
-        val doneFillIn = Intent().apply {
-            putExtra(RamNotesWidgetProvider.EXTRA_SUB_ACTION, RamNotesWidgetProvider.SUB_ACTION_DELETE_TASK)
-            putExtra(RamNotesWidgetProvider.EXTRA_BUCKET_ID, currentBucketId)
-            putExtra(RamNotesWidgetProvider.EXTRA_TASK_ID, task.id)
+        if (task.isPinned) {
+            views.setViewVisibility(R.id.widget_item_done, View.GONE)
+        } else {
+            views.setViewVisibility(R.id.widget_item_done, View.VISIBLE)
+            views.setImageViewResource(
+                R.id.widget_item_done,
+                if (useLightText) R.drawable.ic_done_white else R.drawable.ic_done_dark
+            )
+            val doneFillIn = Intent().apply {
+                putExtra(RamNotesWidgetProvider.EXTRA_SUB_ACTION, RamNotesWidgetProvider.SUB_ACTION_DELETE_TASK)
+                putExtra(RamNotesWidgetProvider.EXTRA_BUCKET_ID, currentBucketId)
+                putExtra(RamNotesWidgetProvider.EXTRA_TASK_ID, task.id)
+            }
+            views.setOnClickFillInIntent(R.id.widget_item_done, doneFillIn)
         }
-        views.setOnClickFillInIntent(R.id.widget_item_done, doneFillIn)
 
         return views
     }
