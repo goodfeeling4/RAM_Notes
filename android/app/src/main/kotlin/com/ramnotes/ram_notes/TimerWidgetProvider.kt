@@ -33,7 +33,7 @@ class TimerWidgetProvider : AppWidgetProvider() {
         val frequentPresets = repo.getFrequentTimerPresets(PRESET_SLOT_IDS.size)
         syncTimerAlarm(context, timer)
         TimerNotificationHelper.syncNotification(context, timer, nowMs)
-        val views = buildTimerViews(context, timer, frequentPresets, nowMs)
+        val views = buildTimerViews(context, timer, frequentPresets)
         for (appWidgetId in appWidgetIds) {
             appWidgetManager.updateAppWidget(appWidgetId, views)
         }
@@ -95,7 +95,7 @@ class TimerWidgetProvider : AppWidgetProvider() {
             syncTimerAlarm(context, timer)
             TimerNotificationHelper.syncNotification(context, timer, nowMs)
             if (ids.isNotEmpty()) {
-                val views = buildTimerViews(context, timer, frequentPresets, nowMs)
+                val views = buildTimerViews(context, timer, frequentPresets)
                 for (id in ids) {
                     manager.updateAppWidget(id, views)
                 }
@@ -114,38 +114,9 @@ class TimerWidgetProvider : AppWidgetProvider() {
         private fun buildTimerViews(
             context: Context,
             timer: RunwayTimerState,
-            frequentPresets: List<Int>,
-            nowMs: Long
+            frequentPresets: List<Int>
         ): RemoteViews {
             val views = RemoteViews(context.packageName, R.layout.widget_timer)
-
-            views.setTextViewText(
-                R.id.widget_timer_duration_label,
-                formatMinutesLabel(timer.durationMinutes)
-            )
-
-            views.setImageViewResource(
-                R.id.widget_btn_timer_play_pause,
-                if (timer.isRunning) R.drawable.ic_pause else R.drawable.ic_play
-            )
-
-            when {
-                timer.isCompleted(nowMs) -> {
-                    views.setTextViewText(R.id.widget_timer_cue, "Done")
-                    views.setViewVisibility(R.id.widget_timer_cue, View.VISIBLE)
-                }
-                timer.isRunning -> {
-                    views.setTextViewText(R.id.widget_timer_cue, "Running")
-                    views.setViewVisibility(R.id.widget_timer_cue, View.VISIBLE)
-                }
-                timer.hasStarted -> {
-                    views.setTextViewText(R.id.widget_timer_cue, "Paused")
-                    views.setViewVisibility(R.id.widget_timer_cue, View.VISIBLE)
-                }
-                else -> {
-                    views.setViewVisibility(R.id.widget_timer_cue, View.INVISIBLE)
-                }
-            }
 
             val openSetterIntent = PendingIntent.getActivity(
                 context,
@@ -156,15 +127,6 @@ class TimerWidgetProvider : AppWidgetProvider() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             views.setOnClickPendingIntent(R.id.widget_timer_setter_btn, openSetterIntent)
-
-            views.setOnClickPendingIntent(
-                R.id.widget_btn_timer_play_pause,
-                broadcastPendingIntent(context, 201, ACTION_TIMER_PLAY_PAUSE)
-            )
-            views.setOnClickPendingIntent(
-                R.id.widget_btn_timer_reset,
-                broadcastPendingIntent(context, 202, ACTION_TIMER_RESET)
-            )
 
             for ((index, viewId) in PRESET_SLOT_IDS.withIndex()) {
                 val minutes = frequentPresets.getOrNull(index)
