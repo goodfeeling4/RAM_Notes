@@ -1,0 +1,105 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Ensure Android SDK 35 is installed
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.5.0'
+
+      - name: Build release APK
+        working-directory: android
+        run: gradle :app:assembleRelease --no-daemon
+
+      - name: Stage APK artifact
+        run: cp android/app/build/outputs/apk/release/app-release.apk RAM-Notes-android.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: RAM-Notes-android.apk
+
+  build-linux:
+    name: Build Linux Binary (x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install GTK4 & SQLite build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev \
+            libsqlite3-dev \
+            pkg-config \
+            build-essential
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release binary
+        working-directory: linux
+        run: cargo build --release --locked
+
+      - name: Stage Linux binary artifact
+        run: |
+          cp linux/target/release/ram-notes ram-notes-linux-x86_64
+          chmod +x ram-notes-linux-x86_64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-binary
+          path: ram-notes-linux-x86_64
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-android, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+
+      - name: Determine release tag
+        id: meta
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: RAM-Notes ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            RAM-Notes-android.apk
+            ram-notes-linux-x86_64

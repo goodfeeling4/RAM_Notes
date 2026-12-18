@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RAM-Notes</title>
+  <meta name="description" content="RAM-Notes — Calm sticky notes and focus timer for Android and Linux." />
+  <style>
+    :root {
+      --bg: #F8FAFC;
+      --surface: #FFFFFF;
+      --border: #BFDBFE;
+      --border-subtle: rgba(15, 23, 42, 0.08);
+      --text: #0F172A;
+      --muted: #475569;
+      --dim: #64748B;
+      --accent: #2563EB;
+      --nav-bg: rgba(248, 250, 252, 0.88);
+      --shadow: 0 22px 54px -22px rgba(37, 99, 235, 0.24), 0 8px 22px -12px rgba(15, 23, 42, 0.12);
+      --phone-bezel: #0F172A;
+    }
+
+    html[data-theme="dark"] {
+      --bg: #0B1220;
+      --surface: #111B2E;
+      --border: #1E3A8A;
+      --border-subtle: rgba(148, 163, 184, 0.14);
+      --text: #F8FAFC;
+      --muted: #94A3B8;
+      --dim: #64748B;
+      --accent: #60A5FA;
+      --nav-bg: rgba(11, 18, 32, 0.88);
+      --shadow: 0 26px 64px -22px rgba(0, 0, 0, 0.72);
+      --phone-bezel: #050911;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+      transition: background 0.2s ease, color 0.2s ease;
+    }
+    a { color: inherit; text-decoration: none; }
+    button { font-family: inherit; }
+
+    .container {
+      width: min(1160px, 100% - 36px);
+      margin-inline: auto;
+    }
+
+    /* Nav */
+    .nav {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: var(--nav-bg);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .nav-inner {
+      height: 60px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      font-size: 1.05rem;
+      letter-spacing: -0.02em;
+    }
+    .brand-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: #2563EB;
+      color: #FFF;
+      display: grid;
+      place-items: center;
+    }
+    .nav-right { display: flex; align-items: center; gap: 10px; }
+    .theme-btn {
+      width: 36px;
+      height: 36px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+    }
+    .theme-btn:hover { border-color: var(--accent); }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 12px 20px;
+      border-radius: 12px;
+      font-weight: 700;
+      font-size: 0.95rem;
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: transform 0.1s ease, background 0.18s ease, border-color 0.18s ease;
+    }
+    .btn:active { transform: scale(0.98); }
+    .btn-primary {
+      background: #2563EB;
+      color: #FFFFFF;
+      box-shadow: 0 8px 20px -8px rgba(37, 99, 235, 0.72);
+    }
+    .btn-primary:hover { background: #1D4ED8; }
+    .btn-secondary {
+      background: var(--surface);
+      color: var(--text);
+      border-color: var(--border);
+    }
+    .btn-secondary:hover { border-color: var(--accent); }
+    .btn-sm { padding: 8px 13px; font-size: 0.84rem; border-radius: 10px; }
+
+    /* Hero */
+    .hero {
+      padding: 58px 0 40px;
+      text-align: center;
+    }
+    h1 {
+      margin: 0 auto 10px;
+      font-size: clamp(2.4rem, 5.4vw, 3.8rem);
+      line-height: 1.05;
+      letter-spacing: -0.04em;
+      font-weight: 850;
+      max-width: 14ch;
+    }
+    h1 span { color: var(--accent); }
+    .sub {
+      margin: 0 auto 26px;
+      font-size: 1.06rem;
+      color: var(--muted);
+      max-width: 40ch;
+    }
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+    .version-line {
+      font-size: 0.8rem;
+      color: var(--dim);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Section Headers */
+    .section { padding: 36px 0 44px; }
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 18px;
+      gap: 12px;
+    }
+    .section-label {
+      font-size: 0.78rem;
+      font-weight: 800;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--accent);
+    }
+    .section-hint {
+      font-size: 0.78rem;
+      color: var(--dim);
+    }
+
+    /* Android 5-Screenshot Showcase */
+    .phone-grid {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 16px;
+    }
+    .shot-card {
+      margin: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      align-items: center;
+      cursor: zoom-in;
+    }
+    .phone-frame {
+      width: 100%;
+      padding: 6px;
+      border-radius: 24px;
+      background: var(--phone-bezel);
+      border: 1px solid var(--border);
+      box-shadow: var(--shadow);
+      overflow: hidden;
+      transition: transform 0.18s ease, border-color 0.18s ease;
+    }
+    .shot-card:hover .phone-frame {
+      transform: translateY(-4px);
+      border-color: var(--accent);
+    }
+    .phone-frame img {
+      display: block;
+      width: 100%;
+      height: auto;
+      border-radius: 18px;
+    }
+    .shot-card figcaption {
+      font-size: 0.84rem;
+      font-weight: 650;
+      color: var(--muted);
+      text-align: center;
+    }
+
+    /* Linux Real Screenshot */
+    .window-frame {
+      border-radius: 16px;
+      overflow: hidden;
+      background: #1A1A1A;
+      border: 1px solid var(--border);
+      box-shadow: var(--shadow);
+      cursor: zoom-in;
+      transition: transform 0.18s ease, border-color 0.18s ease;
+    }
+    .window-frame:hover {
+      transform: translateY(-2px);
+      border-color: var(--accent);
+    }
+    .window-frame img {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+    .caption-strip {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 10px;
+      margin-top: 20px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 7px 14px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: var(--text);
+    }
+    .pill svg { color: var(--accent); flex-shrink: 0; }
+
+    /* Lightbox */
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(5, 9, 17, 0.9);
+      backdrop-filter: blur(8px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      cursor: zoom-out;
+    }
+    .lightbox.open { display: flex; }
+    .lightbox img {
+      max-width: min(1080px, 94vw);
+      max-height: 90vh;
+      border-radius: 16px;
+      box-shadow: 0 30px 80px rgba(0, 0, 0, 0.7);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+    }
+    .lightbox-caption {
+      position: fixed;
+      bottom: 22px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(15, 23, 42, 0.88);
+      color: #F8FAFC;
+      padding: 6px 14px;
+      border-radius: 999px;
+      font-size: 0.86rem;
+      font-weight: 600;
+      border: 1px solid rgba(255, 255, 255, 0.15);
+    }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--border-subtle);
+      margin-top: 24px;
+      padding: 26px 0 38px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      font-size: 0.88rem;
+      color: var(--dim);
+    }
+    footer a:hover { color: var(--text); }
+
+    @media (max-width: 960px) {
+      .phone-grid {
+        display: flex;
+        overflow-x: auto;
+        scroll-snap-type: x mandatory;
+        padding-bottom: 10px;
+        gap: 14px;
+        -webkit-overflow-scrolling: touch;
+      }
+      .shot-card {
+        flex: 0 0 210px;
+        scroll-snap-align: center;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a href="#" class="brand">
+        <span class="brand-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="4" width="16" height="16" rx="3"/>
+            <path d="M8 9h8M8 13h5"/>
+          </svg>
+        </span>
+        RAM-Notes
+      </a>
+
+      <div class="nav-right">
+        <a class="btn btn-secondary btn-sm" href="https://github.com/goodfeeling4/RAM_Notes" target="_blank" rel="noopener">GitHub</a>
+        <button type="button" class="theme-btn" id="themeToggle" aria-label="Toggle theme">
+          <svg id="themeIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Hero -->
+    <section class="hero">
+      <h1>Your brain's <span>sticky notes.</span></h1>
+      <p class="sub">Android &amp; Linux. Calm color fade. Direct hotspot or Wi-Fi sync.</p>
+      <div class="cta-row">
+        <a class="btn btn-primary" id="apkBtn" href="https://github.com/goodfeeling4/RAM_Notes/releases/latest/download/RAM-Notes-android.apk" rel="noopener">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+          Android APK
+        </a>
+        <a class="btn btn-secondary" id="linuxBtn" href="https://github.com/goodfeeling4/RAM_Notes/releases/latest/download/ram-notes-linux-x86_64" rel="noopener">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+          Linux App
+        </a>
+      </div>
+      <div class="version-line" id="versionLine">Free · No account · v1.0.0</div>
+    </section>
+
+    <!-- Android Screenshots -->
+    <section class="section" aria-label="Android screenshots">
+      <div class="section-head">
+        <span class="section-label">Android</span>
+        <span class="section-hint">Tap any screenshot to zoom</span>
+      </div>
+
+      <div class="phone-grid">
+        <figure class="shot-card" data-caption="Home Widgets">
+          <div class="phone-frame">
+            <img src="assets/android-widgets.jpg" alt="RAM-Notes Android home screen timer and task bucket widgets" loading="lazy" />
+          </div>
+          <figcaption>Home Widgets</figcaption>
+        </figure>
+
+        <figure class="shot-card" data-caption="Task Buckets">
+          <div class="phone-frame">
+            <img src="assets/android-buckets.jpg" alt="RAM-Notes Android Task Buckets screen" loading="lazy" />
+          </div>
+          <figcaption>Task Buckets</figcaption>
+        </figure>
+
+        <figure class="shot-card" data-caption="Add Task">
+          <div class="phone-frame">
+            <img src="assets/android-add-task.jpg" alt="RAM-Notes Add Task dialog with subtasks and deadline chips" loading="lazy" />
+          </div>
+          <figcaption>Add Task</figcaption>
+        </figure>
+
+        <figure class="shot-card" data-caption="Timer Bar">
+          <div class="phone-frame">
+            <img src="assets/android-timer-notif.jpg" alt="RAM-Notes visual timer notification bar with Pause, Reset, +5m, and Set" loading="lazy" />
+          </div>
+          <figcaption>Timer Bar</figcaption>
+        </figure>
+
+        <figure class="shot-card" data-caption="QR Sync">
+          <div class="phone-frame">
+            <img src="assets/android-qr-sync.jpg" alt="RAM-Notes QR code pairing between phone and laptop" loading="lazy" />
+          </div>
+          <figcaption>QR Sync</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <!-- Linux Screenshot -->
+    <section class="section" aria-label="Linux desktop screenshot">
+      <div class="section-head">
+        <span class="section-label">Linux Desktop</span>
+        <span class="section-hint">Tap to zoom</span>
+      </div>
+
+      <div class="window-frame" data-caption="Linux Desktop">
+        <img src="assets/linux-desktop.png" alt="RAM-Notes Linux desktop showing task buckets and sync toolbar" loading="lazy" />
+      </div>
+
+      <div class="caption-strip">
+        <span class="pill">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"/></svg>
+          No cloud needed
+        </span>
+        <span class="pill">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"/></svg>
+          Hotspot or Wi-Fi sync
+        </span>
+        <span class="pill">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"/></svg>
+          All-in-one timer bar
+        </span>
+        <span class="pill">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"/></svg>
+          Private &amp; encrypted
+        </span>
+      </div>
+    </section>
+
+    <footer>
+      <span><strong>RAM-Notes</strong> · Free &amp; private</span>
+      <div style="display:flex;gap:18px;">
+        <a href="https://github.com/goodfeeling4/RAM_Notes/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/goodfeeling4/RAM_Notes" target="_blank" rel="noopener">Source on GitHub</a>
+      </div>
+    </footer>
+  </main>
+
+  <!-- Lightbox Modal -->
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot preview">
+    <img id="lightboxImg" src="" alt="" />
+    <div class="lightbox-caption" id="lightboxCaption"></div>
+  </div>
+
+  <script>
+    (function () {
+      const html = document.documentElement;
+      const themeIcon = document.getElementById('themeIcon');
+
+      function setTheme(t) {
+        html.setAttribute('data-theme', t);
+        localStorage.setItem('ram-notes-theme', t);
+        themeIcon.innerHTML = t === 'dark'
+          ? '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>'
+          : '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>';
+      }
+      const saved = localStorage.getItem('ram-notes-theme');
+      if (saved) setTheme(saved);
+      document.getElementById('themeToggle').addEventListener('click', () => {
+        setTheme(html.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+      });
+
+      // Lightbox zoom
+      const lb = document.getElementById('lightbox');
+      const lbImg = document.getElementById('lightboxImg');
+      const lbCap = document.getElementById('lightboxCaption');
+
+      document.querySelectorAll('[data-caption]').forEach(el => {
+        el.addEventListener('click', () => {
+          const img = el.querySelector('img');
+          if (!img) return;
+          lbImg.src = img.currentSrc || img.src;
+          lbImg.alt = img.alt;
+          lbCap.textContent = el.dataset.caption;
+          lb.classList.add('open');
+        });
+      });
+
+      lb.addEventListener('click', () => lb.classList.remove('open'));
+      document.addEventListener('keydown', e => {
+        if (e.key === 'Escape') lb.classList.remove('open');
+      });
+
+      // Hydrate latest GitHub release version & sizes
+      fetch('https://api.github.com/repos/goodfeeling4/RAM_Notes/releases/latest', {
+        headers: { 'Accept': 'application/vnd.github+json' }
+      })
+        .then(r => r.ok ? r.json() : null)
+        .then(rel => {
+          if (!rel) return;
+          const assets = rel.assets || [];
+          const apk = assets.find(a => a.name.toLowerCase().endsWith('.apk'));
+          const lin = assets.find(a => a.name.toLowerCase().includes('linux'));
+          if (apk) document.getElementById('apkBtn').href = apk.browser_download_url;
+          if (lin) document.getElementById('linuxBtn').href = lin.browser_download_url;
+          const fmt = b => b < 1048576 ? `${Math.round(b / 1024)} KB` : `${(b / 1048576).toFixed(1)} MB`;
+          document.getElementById('versionLine').textContent =
+            `Free · No account · ${rel.tag_name}${apk ? ' · Android ' + fmt(apk.size) : ''}${lin ? ' · Linux ' + fmt(lin.size) : ''}`;
+        })
+        .catch(() => {});
+    })();
+  </script>
+</body>
+</html>
