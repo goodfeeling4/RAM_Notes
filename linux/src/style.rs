@@ -95,6 +95,16 @@ window, .app-root {{
     border-color: {border};
 }}
 
+.pin-btn-active {{
+    background-color: {surface_alt};
+    color: {accent};
+    border: 1px solid {accent};
+    border-radius: 8px;
+    padding: 4px 8px;
+    min-width: 24px;
+    min-height: 24px;
+}}
+
 .bucket-card {{
     background-color: {card_bg};
     border: 1px solid {border};

@@ -364,6 +364,10 @@ pub struct TaskNote {
     #[serde(default)]
     pub important_updated_at_ms: i64,
     #[serde(default)]
+    pub is_pinned: bool,
+    #[serde(default)]
+    pub pinned_updated_at_ms: i64,
+    #[serde(default)]
     pub is_sub_notes_visible: bool,
     #[serde(default)]
     pub subtasks: Vec<SubTask>,
@@ -493,6 +497,14 @@ impl TaskNote {
         )
     }
 
+    pub fn effective_pinned_ts(&self) -> i64 {
+        pick_field_ts(
+            self.pinned_updated_at_ms,
+            self.updated_at_ms,
+            self.created_at_ms,
+        )
+    }
+
     pub fn effective_updated_at_ms(&self) -> i64 {
         let mut max_ts = self
             .updated_at_ms
@@ -502,7 +514,8 @@ impl TaskNote {
             .max(self.take_time_updated_at_ms)
             .max(self.deadline_updated_at_ms)
             .max(self.bucket_updated_at_ms)
-            .max(self.important_updated_at_ms);
+            .max(self.important_updated_at_ms)
+            .max(self.pinned_updated_at_ms);
         for sub in &self.subtasks {
             max_ts = max_ts.max(sub.effective_updated_at_ms());
         }
@@ -524,6 +537,7 @@ impl TaskNote {
         deadline_at_ms: i64,
         moved_bucket: bool,
         is_important: bool,
+        is_pinned: bool,
         raw_subtasks: Vec<SubTask>,
         now: i64,
     ) -> Self {
@@ -557,6 +571,8 @@ impl TaskNote {
                 bucket_updated_at_ms: now,
                 is_important,
                 important_updated_at_ms: now,
+                is_pinned,
+                pinned_updated_at_ms: now,
                 is_sub_notes_visible: false,
                 subtasks,
                 deleted_subtasks: Vec::new(),
@@ -594,6 +610,11 @@ impl TaskNote {
             now
         } else {
             prev.effective_important_ts()
+        };
+        let pinned_ts = if is_pinned != prev.is_pinned {
+            now
+        } else {
+            prev.effective_pinned_ts()
         };
 
         let prev_subs: HashMap<&str, &SubTask> =
@@ -666,7 +687,8 @@ impl TaskNote {
             .max(time_ts)
             .max(deadline_ts)
             .max(bucket_ts)
-            .max(important_ts);
+            .max(important_ts)
+            .max(pinned_ts);
         for s in &subtasks {
             updated_at_ms = updated_at_ms.max(s.effective_updated_at_ms());
         }
@@ -690,6 +712,8 @@ impl TaskNote {
             bucket_updated_at_ms: bucket_ts,
             is_important,
             important_updated_at_ms: important_ts,
+            is_pinned,
+            pinned_updated_at_ms: pinned_ts,
             is_sub_notes_visible: prev.is_sub_notes_visible,
             subtasks,
             deleted_subtasks,
@@ -759,6 +783,16 @@ impl TaskNote {
             (other.is_important, b_imp_ts)
         };
 
+        let a_pin_ts = self.effective_pinned_ts();
+        let b_pin_ts = other.effective_pinned_ts();
+        let (is_pinned, pinned_updated_at_ms) = if a_pin_ts > b_pin_ts
+            || (a_pin_ts == b_pin_ts && (self.is_pinned || !other.is_pinned))
+        {
+            (self.is_pinned, a_pin_ts)
+        } else {
+            (other.is_pinned, b_pin_ts)
+        };
+
         // Merge subtasks + deleted_subtasks tombstones
         let mut del_subs: HashMap<String, i64> = HashMap::new();
         for src in [self, other] {
@@ -814,7 +848,8 @@ impl TaskNote {
             .max(take_time_updated_at_ms)
             .max(deadline_updated_at_ms)
             .max(bucket_updated_at_ms)
-            .max(important_updated_at_ms);
+            .max(important_updated_at_ms)
+            .max(pinned_updated_at_ms);
         for sub in &subtasks {
             updated_at_ms = updated_at_ms.max(sub.effective_updated_at_ms());
         }
@@ -838,6 +873,8 @@ impl TaskNote {
             bucket_updated_at_ms,
             is_important,
             important_updated_at_ms,
+            is_pinned,
+            pinned_updated_at_ms,
             is_sub_notes_visible: self.is_sub_notes_visible,
             subtasks,
             deleted_subtasks,
@@ -881,12 +918,13 @@ impl TaskBucket {
         pick_field_ts(self.name_updated_at_ms, self.updated_at_ms, self.created_at_ms)
     }
 
-    /// Ordered by required time ascending, then deadline, then creation time.
+    /// Ordered with pinned tasks first, then required time ascending, then deadline, then creation time.
     pub fn ordered_tasks(&self) -> Vec<TaskNote> {
         let mut out = self.tasks.clone();
         out.sort_by(|a, b| {
-            a.take_time_minutes
-                .cmp(&b.take_time_minutes)
+            b.is_pinned
+                .cmp(&a.is_pinned)
+                .then_with(|| a.take_time_minutes.cmp(&b.take_time_minutes))
                 .then_with(|| a.deadline_at_ms.cmp(&b.deadline_at_ms))
                 .then_with(|| a.created_at_ms.cmp(&b.created_at_ms))
         });
@@ -915,7 +953,7 @@ fn default_bucket_name() -> String {
 
 impl DeletedTaskEntry {
     pub fn is_expired(&self, current_ms: i64) -> bool {
-        current_ms - self.deleted_at_ms >= HISTORY_RETENTION_MS
+        !self.task.is_pinned && current_ms - self.deleted_at_ms >= HISTORY_RETENTION_MS
     }
 
     pub fn days_remaining(&self, current_ms: i64) -> i64 {
@@ -926,6 +964,9 @@ impl DeletedTaskEntry {
 
     pub fn formatted_deleted_meta(&self, current_ms: i64) -> String {
         let dt_str = format_timestamp_local(self.deleted_at_ms);
+        if self.task.is_pinned {
+            return format!("Deleted {dt_str} · Pinned");
+        }
         let days = self.days_remaining(current_ms);
         format!("Deleted {dt_str} · {days}d left")
     }
@@ -1025,6 +1066,9 @@ impl HotState {
         let Some(pos) = self.buckets.iter().position(|b| b.id == bucket_id) else {
             return false;
         };
+        if self.buckets[pos].tasks.iter().any(|t| t.is_pinned) {
+            return false;
+        }
         let removed = self.buckets.remove(pos);
         for task in removed.tasks {
             self.deleted_history.insert(
@@ -1053,6 +1097,9 @@ impl HotState {
         let Some(pos) = bucket.tasks.iter().position(|t| t.id == task_id) else {
             return false;
         };
+        if bucket.tasks[pos].is_pinned {
+            return false;
+        }
         let task = bucket.tasks.remove(pos);
         let entry = DeletedTaskEntry {
             task,
@@ -1096,8 +1143,9 @@ impl HotState {
 
     pub fn permanently_delete_history(&mut self, task_id: &str, deleted_at_ms: i64, current_ms: i64) -> bool {
         let before = self.deleted_history.len();
-        self.deleted_history
-            .retain(|d| !(d.task.id == task_id && d.deleted_at_ms == deleted_at_ms));
+        self.deleted_history.retain(|d| {
+            !(d.task.id == task_id && d.deleted_at_ms == deleted_at_ms && !d.task.is_pinned)
+        });
         if self.deleted_history.len() != before {
             self.purged_tasks.retain(|p| p.task_id != task_id);
             self.purged_tasks.push(PurgedTaskTombstone {
@@ -1108,6 +1156,40 @@ impl HotState {
         } else {
             false
         }
+    }
+
+    pub fn toggle_task_pinned(&mut self, bucket_id: &str, task_id: &str, current_ms: i64) -> bool {
+        let Some(bucket) = self.buckets.iter_mut().find(|b| b.id == bucket_id) else {
+            return false;
+        };
+        let Some(task) = bucket.tasks.iter_mut().find(|t| t.id == task_id) else {
+            return false;
+        };
+        task.is_pinned = !task.is_pinned;
+        task.pinned_updated_at_ms = current_ms;
+        task.updated_at_ms = task.updated_at_ms.max(current_ms);
+        bucket.updated_at_ms = bucket.updated_at_ms.max(current_ms);
+        self.deleted_buckets.retain(|db| db.id != bucket_id);
+        true
+    }
+
+    pub fn toggle_deleted_task_pinned(
+        &mut self,
+        task_id: &str,
+        deleted_at_ms: i64,
+        current_ms: i64,
+    ) -> bool {
+        let Some(entry) = self
+            .deleted_history
+            .iter_mut()
+            .find(|d| d.task.id == task_id && d.deleted_at_ms == deleted_at_ms)
+        else {
+            return false;
+        };
+        entry.task.is_pinned = !entry.task.is_pinned;
+        entry.task.pinned_updated_at_ms = current_ms;
+        entry.task.updated_at_ms = entry.task.updated_at_ms.max(current_ms);
+        true
     }
 
     pub fn same_sync_content(&self, other: &HotState) -> bool {
@@ -1784,6 +1866,7 @@ mod tests {
             base_ts + 500_000,
             false,
             false,
+            false,
             vec![base_sub1.clone(), base_sub2.clone()],
             base_ts,
         );
@@ -1821,6 +1904,7 @@ mod tests {
             base_ts + 500_000,
             false,
             true,
+            false,
             vec![s1_checked],
             22_000,
         );
@@ -1860,6 +1944,7 @@ mod tests {
             false,
             base_ts + 900_000,
             true,
+            false,
             false,
             vec![base_sub1, base_sub2, sub3],
             25_000,
@@ -1908,5 +1993,73 @@ mod tests {
         assert_eq!(merged_t1.deleted_subtasks[0].id, "s2");
         assert_eq!(ab.timer.updated_at_ms, 23_000);
         assert!(ab.timer.is_running);
+    }
+
+    #[test]
+    fn pinned_task_sorts_first_blocks_delete_and_30_day_expiry_until_unpinned() {
+        let now = 1_764_579_600_000;
+        let mut st = HotState::default();
+        st.buckets.push(TaskBucket {
+            id: "b_work".into(),
+            name: "Work".into(),
+            tasks: vec![
+                TaskNote::from_edit(
+                    None,
+                    "t_quick".into(),
+                    "Quick".into(),
+                    "".into(),
+                    10,
+                    true,
+                    now + 86_400_000,
+                    false,
+                    false,
+                    false,
+                    vec![],
+                    now,
+                ),
+                TaskNote::from_edit(
+                    None,
+                    "t_pinned".into(),
+                    "Long Pinned".into(),
+                    "".into(),
+                    90,
+                    true,
+                    now + 86_400_000,
+                    false,
+                    false,
+                    true,
+                    vec![],
+                    now,
+                ),
+            ],
+            created_at_ms: now,
+            updated_at_ms: now,
+            name_updated_at_ms: now,
+        });
+
+        let ordered = st.buckets[1].ordered_tasks();
+        assert_eq!(ordered[0].id, "t_pinned");
+        assert_eq!(ordered[1].id, "t_quick");
+
+        // Pinned task & its bucket cannot be deleted while pinned
+        assert!(!st.delete_task("b_work", "t_pinned", now + 100));
+        assert!(!st.delete_bucket("b_work", now + 100));
+
+        // Unpinning allows deleting
+        assert!(st.toggle_task_pinned("b_work", "t_pinned", now + 200));
+        assert!(st.delete_task("b_work", "t_pinned", now + 300));
+        assert_eq!(st.deleted_history.len(), 1);
+
+        // Pin inside deleted history -> survives permanent delete and 35-day auto-purge
+        assert!(st.toggle_deleted_task_pinned("t_pinned", now + 300, now + 400));
+        assert!(st.deleted_history[0].formatted_deleted_meta(now + 400).ends_with("Pinned"));
+        assert!(!st.permanently_delete_history("t_pinned", now + 300, now + 500));
+        assert!(!st.purge_expired_history(now + HISTORY_RETENTION_MS + 5 * 86_400_000));
+        assert_eq!(st.deleted_history.len(), 1);
+
+        // Unpin after 35 days -> expires on next purge
+        assert!(st.toggle_deleted_task_pinned("t_pinned", now + 300, now + HISTORY_RETENTION_MS + 5 * 86_400_000 + 1));
+        assert!(st.purge_expired_history(now + HISTORY_RETENTION_MS + 5 * 86_400_000 + 2));
+        assert!(st.deleted_history.is_empty());
     }
 }

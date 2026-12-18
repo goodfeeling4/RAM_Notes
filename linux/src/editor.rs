@@ -177,13 +177,18 @@ pub fn open_task_editor(
         .build();
     root.append(&desc_scroll);
 
-    // 4b. Important checkbox
+    // 4b. Important & Pin checkboxes
+    let flags_row = GtkBox::new(Orientation::Horizontal, 16);
+    flags_row.set_halign(Align::Start);
     let important_check = CheckButton::with_label("Important");
-    important_check.set_halign(Align::Start);
+    let pinned_check = CheckButton::with_label("Pin task");
     if let Some(t) = &existing {
         important_check.set_active(t.is_important);
+        pinned_check.set_active(t.is_pinned);
     }
-    root.append(&important_check);
+    flags_row.append(&important_check);
+    flags_row.append(&pinned_check);
+    root.append(&flags_row);
 
     // 5. Subtasks section
     let sub_hdr = Label::new(Some("Subtasks (sorted by time · deadline follows main task)"));
@@ -721,6 +726,7 @@ pub fn open_task_editor(
                 *deadline_ms.borrow(),
                 moved_bucket,
                 important_check.is_active(),
+                pinned_check.is_active(),
                 draft_subtasks.borrow().clone(),
                 ts,
             );

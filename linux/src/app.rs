@@ -297,7 +297,7 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
         // Top row: optional delete bucket, centered editable name, + Add task
         let top_row = GtkBox::new(Orientation::Horizontal, 6);
 
-        if bucket_count > 1 {
+        if bucket_count > 1 && !bucket.tasks.iter().any(|t| t.is_pinned) {
             let del_bucket_btn = Button::with_label("✕");
             del_bucket_btn.add_css_class("icon-btn");
             del_bucket_btn.set_tooltip_text(Some("Delete bucket"));
@@ -507,25 +507,52 @@ fn build_task_card(
         });
     }
 
-    let del_btn = Button::with_label("✕");
-    del_btn.add_css_class("icon-btn");
-    del_btn.set_tooltip_text(Some("Delete (moves to 30-day history)"));
+    let pin_btn = Button::with_label("📌");
+    pin_btn.add_css_class(if task.is_pinned {
+        "pin-btn-active"
+    } else {
+        "icon-btn"
+    });
+    pin_btn.set_tooltip_text(Some(if task.is_pinned {
+        "Unpin task"
+    } else {
+        "Pin task (never deletable)"
+    }));
     {
         let b_id = bucket_id.to_string();
         let t_id = task.id.clone();
         let ctx_c = ctx.clone();
-        del_btn.connect_clicked(move |_| {
+        pin_btn.connect_clicked(move |_| {
             {
                 let mut st = ctx_c.state.borrow_mut();
-                st.delete_task(&b_id, &t_id, now_ms());
+                st.toggle_task_pinned(&b_id, &t_id, now_ms());
                 let _ = save_state(&ctx_c.data_dir, &st);
             }
             render(&ctx_c);
         });
     }
 
+    header_row.append(&pin_btn);
     header_row.append(&edit_btn);
-    header_row.append(&del_btn);
+    if !task.is_pinned {
+        let del_btn = Button::with_label("✕");
+        del_btn.add_css_class("icon-btn");
+        del_btn.set_tooltip_text(Some("Delete (moves to 30-day history)"));
+        {
+            let b_id = bucket_id.to_string();
+            let t_id = task.id.clone();
+            let ctx_c = ctx.clone();
+            del_btn.connect_clicked(move |_| {
+                {
+                    let mut st = ctx_c.state.borrow_mut();
+                    st.delete_task(&b_id, &t_id, now_ms());
+                    let _ = save_state(&ctx_c.data_dir, &st);
+                }
+                render(&ctx_c);
+            });
+        }
+        header_row.append(&del_btn);
+    }
     card.append(&header_row);
 
     // Deadline line
@@ -681,6 +708,31 @@ fn render_history_view(ctx: &Rc<AppCtx>) {
             let badge = Label::new(Some(&entry.task.formatted_take_time()));
             badge.add_css_class("time-badge");
 
+            let pin_btn = Button::with_label("📌");
+            pin_btn.add_css_class(if entry.task.is_pinned {
+                "pin-btn-active"
+            } else {
+                "icon-btn"
+            });
+            pin_btn.set_tooltip_text(Some(if entry.task.is_pinned {
+                "Unpin task"
+            } else {
+                "Pin task (no auto-delete)"
+            }));
+            {
+                let t_id = entry.task.id.clone();
+                let del_at = entry.deleted_at_ms;
+                let ctx_c = ctx.clone();
+                pin_btn.connect_clicked(move |_| {
+                    {
+                        let mut st = ctx_c.state.borrow_mut();
+                        st.toggle_deleted_task_pinned(&t_id, del_at, now_ms());
+                        let _ = save_state(&ctx_c.data_dir, &st);
+                    }
+                    render(&ctx_c);
+                });
+            }
+
             let restore_btn = Button::with_label("Restore");
             restore_btn.add_css_class("pill-btn");
             {
@@ -697,28 +749,30 @@ fn render_history_view(ctx: &Rc<AppCtx>) {
                 });
             }
 
-            let purge_btn = Button::with_label("✕");
-            purge_btn.add_css_class("icon-btn");
-            purge_btn.add_css_class("danger-btn");
-            purge_btn.set_tooltip_text(Some("Delete permanently"));
-            {
-                let t_id = entry.task.id.clone();
-                let del_at = entry.deleted_at_ms;
-                let ctx_c = ctx.clone();
-                purge_btn.connect_clicked(move |_| {
-                    {
-                        let mut st = ctx_c.state.borrow_mut();
-                        st.permanently_delete_history(&t_id, del_at, now_ms());
-                        let _ = save_state(&ctx_c.data_dir, &st);
-                    }
-                    render(&ctx_c);
-                });
-            }
-
             top.append(&title_lbl);
             top.append(&badge);
+            top.append(&pin_btn);
             top.append(&restore_btn);
-            top.append(&purge_btn);
+            if !entry.task.is_pinned {
+                let purge_btn = Button::with_label("✕");
+                purge_btn.add_css_class("icon-btn");
+                purge_btn.add_css_class("danger-btn");
+                purge_btn.set_tooltip_text(Some("Delete permanently"));
+                {
+                    let t_id = entry.task.id.clone();
+                    let del_at = entry.deleted_at_ms;
+                    let ctx_c = ctx.clone();
+                    purge_btn.connect_clicked(move |_| {
+                        {
+                            let mut st = ctx_c.state.borrow_mut();
+                            st.permanently_delete_history(&t_id, del_at, now_ms());
+                            let _ = save_state(&ctx_c.data_dir, &st);
+                        }
+                        render(&ctx_c);
+                    });
+                }
+                top.append(&purge_btn);
+            }
 
             let meta = Label::new(Some(&entry.formatted_deleted_meta(current_ms)));
             meta.add_css_class("task-meta");
