@@ -189,6 +189,72 @@ window, .app-root {{
     font-weight: 700;
 }}
 
+.timer-setter-title {{
+    font-size: 17px;
+    font-weight: 700;
+    color: {text};
+}}
+
+.timer-setter-preview {{
+    background-color: {surface_alt};
+    color: {teal};
+    border: 1px solid {teal};
+    border-radius: 999px;
+    padding: 3px 10px;
+    font-size: 12px;
+    font-weight: 700;
+}}
+
+.wheel-box {{
+    background-color: {surface_alt};
+    border: 1px solid {border};
+    border-radius: 12px;
+    padding: 8px 16px;
+}}
+
+.wheel-row-dim {{
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    color: {muted};
+    font-size: 15px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    padding: 2px 14px;
+    min-height: 24px;
+}}
+
+.wheel-row-dim:hover {{
+    color: {text};
+}}
+
+.wheel-row-active {{
+    background-color: {card_bg};
+    border: 1px solid {border};
+    border-radius: 8px;
+    box-shadow: none;
+    color: {text};
+    font-size: 22px;
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
+    padding: 4px 14px;
+    min-height: 32px;
+}}
+
+.wheel-colon {{
+    font-size: 22px;
+    font-weight: 800;
+    color: {muted};
+    padding: 0 6px;
+}}
+
+.wheel-unit {{
+    font-size: 10px;
+    font-weight: 700;
+    color: {muted};
+    letter-spacing: 0.5px;
+}}
+
 .history-banner {{
     background-color: {surface_alt};
     border: 1px solid {border};

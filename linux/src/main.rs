@@ -5,6 +5,7 @@ mod models;
 mod storage;
 mod style;
 mod sync;
+mod tbar;
 mod timer_window;
 mod wallpaper;
 
@@ -16,6 +17,14 @@ fn main() {
 
     if args.iter().any(|a| a == "--daemon") {
         sync::run_daemon(&data_dir);
+        return;
+    }
+    if args.iter().any(|a| a == "--tbar-overlay") {
+        tbar::run_overlay(&data_dir);
+        return;
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--tbar") {
+        tbar::handle_tbar_cli(&data_dir, args.get(pos + 1).map(String::as_str));
         return;
     }
     if let Some(pos) = args.iter().position(|a| a == "--render-wallpaper") {
