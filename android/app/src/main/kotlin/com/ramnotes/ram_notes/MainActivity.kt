@@ -395,9 +395,8 @@ class MainActivity : Activity() {
             renderBuckets(currentState)
         }
 
-        editBtn.visibility = View.VISIBLE
-        editBtn.setImageResource(if (useLightText) R.drawable.ic_edit_white else R.drawable.ic_edit)
-        editBtn.setOnClickListener { showTaskEditorDialog(task, bucketId) }
+        editBtn.visibility = View.GONE
+        editBtn.setOnClickListener(null)
         textTapArea.setOnClickListener { showTaskEditorDialog(task, bucketId) }
 
         if (task.isPinned) {
