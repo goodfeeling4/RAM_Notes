@@ -32,13 +32,15 @@
             android:layout_height="wrap_content"
             android:layout_marginEnd="8dp"
             android:background="@drawable/bg_pill_muted"
-            android:paddingStart="12dp"
-            android:paddingTop="7dp"
-            android:paddingEnd="12dp"
-            android:paddingBottom="7dp"
+            android:gravity="center"
+            android:minHeight="38dp"
+            android:paddingStart="14dp"
+            android:paddingTop="8dp"
+            android:paddingEnd="14dp"
+            android:paddingBottom="8dp"
             android:text="Sync"
             android:textColor="@color/text_secondary"
-            android:textSize="13sp"
+            android:textSize="13.5sp"
             android:textStyle="bold" />
 
         <TextView
@@ -47,13 +49,15 @@
             android:layout_height="wrap_content"
             android:layout_marginEnd="8dp"
             android:background="@drawable/bg_pill_muted"
-            android:paddingStart="12dp"
-            android:paddingTop="7dp"
-            android:paddingEnd="12dp"
-            android:paddingBottom="7dp"
+            android:gravity="center"
+            android:minHeight="38dp"
+            android:paddingStart="14dp"
+            android:paddingTop="8dp"
+            android:paddingEnd="14dp"
+            android:paddingBottom="8dp"
             android:text="History"
             android:textColor="@color/text_secondary"
-            android:textSize="13sp"
+            android:textSize="13.5sp"
             android:textStyle="bold" />
 
         <TextView
@@ -61,13 +65,15 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:background="@drawable/bg_pill_accent"
-            android:paddingStart="14dp"
-            android:paddingTop="7dp"
-            android:paddingEnd="14dp"
-            android:paddingBottom="7dp"
+            android:gravity="center"
+            android:minHeight="38dp"
+            android:paddingStart="15dp"
+            android:paddingTop="8dp"
+            android:paddingEnd="15dp"
+            android:paddingBottom="8dp"
             android:text="+ New Bucket"
             android:textColor="@color/accent"
-            android:textSize="13sp"
+            android:textSize="13.5sp"
             android:textStyle="bold" />
     </LinearLayout>
 

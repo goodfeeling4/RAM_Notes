@@ -38,6 +38,15 @@ android {
 
 dependencies {
     implementation("com.google.zxing:core:3.5.3")
+    implementation("org.commonmark:commonmark:0.24.0")
+    implementation("org.commonmark:commonmark-ext-gfm-tables:0.24.0")
+    implementation("org.commonmark:commonmark-ext-gfm-strikethrough:0.24.0")
+    implementation("org.commonmark:commonmark-ext-task-list-items:0.24.0")
+    implementation("org.commonmark:commonmark-ext-autolink:0.24.0")
+    implementation("org.commonmark:commonmark-ext-heading-anchor:0.24.0")
+    implementation("org.commonmark:commonmark-ext-footnotes:0.24.0")
+    implementation("org.commonmark:commonmark-ext-ins:0.24.0")
+    implementation("org.commonmark:commonmark-ext-yaml-front-matter:0.24.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }

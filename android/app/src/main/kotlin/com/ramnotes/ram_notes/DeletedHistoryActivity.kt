@@ -217,6 +217,7 @@ class DeletedHistoryActivity : Activity() {
         val takeTimeView = row.findViewById<TextView>(R.id.widget_item_take_time)
         val deadlineView = row.findViewById<TextView>(R.id.widget_item_deadline)
         val toggleBtn = row.findViewById<ImageView>(R.id.widget_item_toggle_subnotes)
+        row.findViewById<View>(R.id.widget_item_md).visibility = View.GONE
         val pinBtn = row.findViewById<ImageView>(R.id.widget_item_pin)
         val editBtn = row.findViewById<ImageView>(R.id.widget_item_edit)
         val restoreBtn = row.findViewById<ImageView>(R.id.widget_item_done)
@@ -326,6 +327,7 @@ class DeletedHistoryActivity : Activity() {
         val checkbox = row.findViewById<ImageView>(R.id.widget_subtask_checkbox)
         val titleView = row.findViewById<TextView>(R.id.widget_subtask_title)
         val timeView = row.findViewById<TextView>(R.id.widget_subtask_time)
+        row.findViewById<View>(R.id.widget_subtask_md).visibility = View.GONE
         row.findViewById<View>(R.id.widget_subtask_edit).visibility = View.GONE
 
         val checkboxRes = when {

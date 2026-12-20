@@ -122,6 +122,23 @@ private class TaskBucketRemoteViewsFactory(
         views.setTextColor(R.id.widget_item_deadline, secondaryColor)
 
         views.setViewVisibility(R.id.widget_item_edit, View.GONE)
+        views.setViewVisibility(R.id.widget_item_md, View.VISIBLE)
+        views.setImageViewResource(
+            R.id.widget_item_md,
+            when {
+                task.hasMarkdown && useLightText -> R.drawable.ic_markdown_linked_white
+                task.hasMarkdown -> R.drawable.ic_markdown_linked
+                useLightText -> R.drawable.ic_markdown_white
+                else -> R.drawable.ic_markdown
+            }
+        )
+        val mdFillIn = Intent().apply {
+            putExtra(RamNotesWidgetProvider.EXTRA_SUB_ACTION, RamNotesWidgetProvider.SUB_ACTION_OPEN_MD)
+            putExtra(RamNotesWidgetProvider.EXTRA_BUCKET_ID, currentBucketId)
+            putExtra(RamNotesWidgetProvider.EXTRA_TASK_ID, task.id)
+        }
+        views.setOnClickFillInIntent(R.id.widget_item_md, mdFillIn)
+
         views.setViewVisibility(R.id.widget_item_pin, View.VISIBLE)
         views.setImageViewResource(
             R.id.widget_item_pin,
@@ -263,6 +280,24 @@ private class TaskBucketRemoteViewsFactory(
             putExtra(RamNotesWidgetProvider.EXTRA_SUBTASK_ID, subTask.id)
         }
         views.setOnClickFillInIntent(R.id.widget_subtask_toggle_tap, toggleSubTaskFillIn)
+
+        views.setViewVisibility(R.id.widget_subtask_md, View.VISIBLE)
+        views.setImageViewResource(
+            R.id.widget_subtask_md,
+            when {
+                subTask.hasMarkdown && useLightText -> R.drawable.ic_markdown_linked_white
+                subTask.hasMarkdown -> R.drawable.ic_markdown_linked
+                useLightText -> R.drawable.ic_markdown_white
+                else -> R.drawable.ic_markdown
+            }
+        )
+        val mdSubFillIn = Intent().apply {
+            putExtra(RamNotesWidgetProvider.EXTRA_SUB_ACTION, RamNotesWidgetProvider.SUB_ACTION_OPEN_MD)
+            putExtra(RamNotesWidgetProvider.EXTRA_BUCKET_ID, currentBucketId)
+            putExtra(RamNotesWidgetProvider.EXTRA_TASK_ID, parent.id)
+            putExtra(RamNotesWidgetProvider.EXTRA_SUBTASK_ID, subTask.id)
+        }
+        views.setOnClickFillInIntent(R.id.widget_subtask_md, mdSubFillIn)
 
         views.setViewVisibility(R.id.widget_subtask_edit, View.VISIBLE)
         views.setImageViewResource(

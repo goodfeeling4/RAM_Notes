@@ -2,3 +2,6 @@
 -keepclassmembers class * extends android.appwidget.AppWidgetProvider {
     <init>(...);
 }
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}

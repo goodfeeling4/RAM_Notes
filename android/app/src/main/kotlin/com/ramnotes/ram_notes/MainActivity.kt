@@ -597,6 +597,7 @@ class MainActivity : Activity() {
         val takeTimeView = row.findViewById<TextView>(R.id.widget_item_take_time)
         val deadlineView = row.findViewById<TextView>(R.id.widget_item_deadline)
         val toggleBtn = row.findViewById<ImageView>(R.id.widget_item_toggle_subnotes)
+        val mdBtn = row.findViewById<ImageView>(R.id.widget_item_md)
         val pinBtn = row.findViewById<ImageView>(R.id.widget_item_pin)
         val editBtn = row.findViewById<ImageView>(R.id.widget_item_edit)
         val doneBtn = row.findViewById<ImageView>(R.id.widget_item_done)
@@ -641,6 +642,21 @@ class MainActivity : Activity() {
             subnotesView.visibility = View.GONE
         }
 
+        mdBtn.visibility = View.VISIBLE
+        mdBtn.setImageResource(
+            when {
+                task.hasMarkdown && useLightText -> R.drawable.ic_markdown_linked_white
+                task.hasMarkdown -> R.drawable.ic_markdown_linked
+                useLightText -> R.drawable.ic_markdown_white
+                else -> R.drawable.ic_markdown
+            }
+        )
+        mdBtn.contentDescription = if (task.hasMarkdown) "Open linked .md note" else "Create or link .md note"
+        mdBtn.setOnClickListener {
+            activeRenameCommit?.invoke()
+            startActivity(MarkdownEditorActivity.createIntent(this, bucketId, task.id))
+        }
+
         pinBtn.visibility = View.VISIBLE
         pinBtn.setImageResource(
             when {
@@ -672,6 +688,19 @@ class MainActivity : Activity() {
             }
         }
 
+        val dp = resources.displayMetrics.density
+        val actionSizePx = (42 * dp).toInt()
+        val actionPadPx = (9 * dp).toInt()
+        for (btn in listOf(toggleBtn, mdBtn, pinBtn, doneBtn)) {
+            val btnLp = btn.layoutParams
+            if (btnLp != null) {
+                btnLp.width = actionSizePx
+                btnLp.height = actionSizePx
+                btn.layoutParams = btnLp
+            }
+            btn.setPadding(actionPadPx, actionPadPx, actionPadPx, actionPadPx)
+        }
+
         return row
     }
 
@@ -700,6 +729,7 @@ class MainActivity : Activity() {
         val checkbox = row.findViewById<ImageView>(R.id.widget_subtask_checkbox)
         val titleView = row.findViewById<TextView>(R.id.widget_subtask_title)
         val timeView = row.findViewById<TextView>(R.id.widget_subtask_time)
+        val mdBtn = row.findViewById<ImageView>(R.id.widget_subtask_md)
         val editBtn = row.findViewById<ImageView>(R.id.widget_subtask_edit)
 
         val checkboxRes = when {
@@ -743,11 +773,39 @@ class MainActivity : Activity() {
             renderBuckets(currentState)
         }
 
+        mdBtn.visibility = View.VISIBLE
+        mdBtn.setImageResource(
+            when {
+                subTask.hasMarkdown && useLightText -> R.drawable.ic_markdown_linked_white
+                subTask.hasMarkdown -> R.drawable.ic_markdown_linked
+                useLightText -> R.drawable.ic_markdown_white
+                else -> R.drawable.ic_markdown
+            }
+        )
+        mdBtn.contentDescription = if (subTask.hasMarkdown) "Open linked .md note" else "Create or link .md note"
+        mdBtn.setOnClickListener {
+            activeRenameCommit?.invoke()
+            startActivity(MarkdownEditorActivity.createIntent(this, bucketId, parentTask.id, subTask.id))
+        }
+
         editBtn.visibility = View.VISIBLE
         editBtn.setImageResource(if (useLightText) R.drawable.ic_edit_white else R.drawable.ic_edit)
         editBtn.setOnClickListener {
             showTaskEditorDialog(parentTask, bucketId, editSubTaskId = subTask.id)
         }
+        val dp = resources.displayMetrics.density
+        val subActionSizePx = (42 * dp).toInt()
+        val subActionPadPx = (9 * dp).toInt()
+        for (btn in listOf(mdBtn, editBtn)) {
+            val btnLp = btn.layoutParams
+            if (btnLp != null) {
+                btnLp.width = subActionSizePx
+                btnLp.height = subActionSizePx
+                btn.layoutParams = btnLp
+            }
+            btn.setPadding(subActionPadPx, subActionPadPx, subActionPadPx, subActionPadPx)
+        }
+
         return row
     }
 

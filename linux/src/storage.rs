@@ -77,7 +77,10 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             important_updated_at_ms INTEGER NOT NULL DEFAULT 0,
             is_pinned INTEGER NOT NULL DEFAULT 0,
             pinned_updated_at_ms INTEGER NOT NULL DEFAULT 0,
-            is_sub_notes_visible INTEGER NOT NULL DEFAULT 0
+            is_sub_notes_visible INTEGER NOT NULL DEFAULT 0,
+            md_file_name TEXT NOT NULL DEFAULT '',
+            md_content TEXT NOT NULL DEFAULT '',
+            md_updated_at_ms INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS subtasks (
             id TEXT PRIMARY KEY,
@@ -89,7 +92,10 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             updated_at_ms INTEGER NOT NULL DEFAULT 0,
             title_updated_at_ms INTEGER NOT NULL DEFAULT 0,
             take_time_updated_at_ms INTEGER NOT NULL DEFAULT 0,
-            done_updated_at_ms INTEGER NOT NULL DEFAULT 0
+            done_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+            md_file_name TEXT NOT NULL DEFAULT '',
+            md_content TEXT NOT NULL DEFAULT '',
+            md_updated_at_ms INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS deleted_subtasks (
             task_id TEXT NOT NULL,
@@ -141,10 +147,16 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         "ALTER TABLE tasks ADD COLUMN important_updated_at_ms INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE tasks ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE tasks ADD COLUMN pinned_updated_at_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE tasks ADD COLUMN md_file_name TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE tasks ADD COLUMN md_content TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE tasks ADD COLUMN md_updated_at_ms INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE subtasks ADD COLUMN updated_at_ms INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE subtasks ADD COLUMN title_updated_at_ms INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE subtasks ADD COLUMN take_time_updated_at_ms INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE subtasks ADD COLUMN done_updated_at_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE subtasks ADD COLUMN md_file_name TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE subtasks ADD COLUMN md_content TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE subtasks ADD COLUMN md_updated_at_ms INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE trusted_peers ADD COLUMN shared_key_b64 TEXT NOT NULL DEFAULT ''",
     ] {
         let _ = conn.execute(stmt, []);
@@ -378,7 +390,9 @@ pub fn save_state(dir: &Path, state: &HotState) -> std::io::Result<()> {
     let mut conn = open_db(dir)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
     write_state_conn(&mut conn, state)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+    sync_md_files_to_disk(dir, state);
+    Ok(())
 }
 
 fn read_state_conn(conn: &Connection) -> rusqlite::Result<HotState> {
@@ -412,7 +426,8 @@ fn read_state_conn(conn: &Connection) -> rusqlite::Result<HotState> {
     {
         let mut stmt = conn.prepare(
             "SELECT id, task_id, title, take_time_minutes, done, created_at_ms,
-                    updated_at_ms, title_updated_at_ms, take_time_updated_at_ms, done_updated_at_ms
+                    updated_at_ms, title_updated_at_ms, take_time_updated_at_ms, done_updated_at_ms,
+                    md_file_name, md_content, md_updated_at_ms
              FROM subtasks",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -428,6 +443,9 @@ fn read_state_conn(conn: &Connection) -> rusqlite::Result<HotState> {
                     title_updated_at_ms: r.get(7)?,
                     take_time_updated_at_ms: r.get(8)?,
                     done_updated_at_ms: r.get(9)?,
+                    md_file_name: r.get(10)?,
+                    md_content: r.get(11)?,
+                    md_updated_at_ms: r.get(12)?,
                 },
             ))
         })?;
@@ -463,7 +481,8 @@ fn read_state_conn(conn: &Connection) -> rusqlite::Result<HotState> {
                     title_updated_at_ms, description_updated_at_ms, take_time_updated_at_ms,
                     deadline_updated_at_ms, bucket_updated_at_ms,
                     is_important, important_updated_at_ms,
-                    is_pinned, pinned_updated_at_ms
+                    is_pinned, pinned_updated_at_ms,
+                    md_file_name, md_content, md_updated_at_ms
              FROM tasks",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -492,6 +511,9 @@ fn read_state_conn(conn: &Connection) -> rusqlite::Result<HotState> {
                     important_updated_at_ms: r.get(16)?,
                     is_pinned: r.get::<_, i64>(17)? != 0,
                     pinned_updated_at_ms: r.get(18)?,
+                    md_file_name: r.get(19)?,
+                    md_content: r.get(20)?,
+                    md_updated_at_ms: r.get(21)?,
                     subtasks: subs,
                     deleted_subtasks: del_subs,
                 },
@@ -608,8 +630,9 @@ fn write_state_conn(conn: &mut Connection, state: &HotState) -> rusqlite::Result
                     title_updated_at_ms, description_updated_at_ms, take_time_updated_at_ms,
                     deadline_updated_at_ms, bucket_updated_at_ms,
                     is_important, important_updated_at_ms,
-                    is_pinned, pinned_updated_at_ms
-                 ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+                    is_pinned, pinned_updated_at_ms,
+                    md_file_name, md_content, md_updated_at_ms
+                 ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
                 params![
                     t.id,
                     b.id,
@@ -629,15 +652,19 @@ fn write_state_conn(conn: &mut Connection, state: &HotState) -> rusqlite::Result
                     if t.is_important { 1 } else { 0 },
                     t.important_updated_at_ms,
                     if t.is_pinned { 1 } else { 0 },
-                    t.pinned_updated_at_ms
+                    t.pinned_updated_at_ms,
+                    t.md_file_name,
+                    t.md_content,
+                    t.md_updated_at_ms
                 ],
             )?;
             for s in &t.subtasks {
                 tx.execute(
                     "INSERT INTO subtasks(
                         id, task_id, title, take_time_minutes, done, created_at_ms,
-                        updated_at_ms, title_updated_at_ms, take_time_updated_at_ms, done_updated_at_ms
-                     ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                        updated_at_ms, title_updated_at_ms, take_time_updated_at_ms, done_updated_at_ms,
+                        md_file_name, md_content, md_updated_at_ms
+                     ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                     params![
                         s.id,
                         t.id,
@@ -648,7 +675,10 @@ fn write_state_conn(conn: &mut Connection, state: &HotState) -> rusqlite::Result
                         s.updated_at_ms,
                         s.title_updated_at_ms,
                         s.take_time_updated_at_ms,
-                        s.done_updated_at_ms
+                        s.done_updated_at_ms,
+                        s.md_file_name,
+                        s.md_content,
+                        s.md_updated_at_ms
                     ],
                 )?;
             }
@@ -707,4 +737,141 @@ fn write_state_conn(conn: &mut Connection, state: &HotState) -> rusqlite::Result
     }
 
     tx.commit()
+}
+
+const META_LOCAL_MD_LINKS_JSON: &str = "local_md_links_json";
+
+pub fn default_md_filename(title: &str) -> String {
+    let mut slug: String = title
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else if c.is_whitespace() {
+                '-'
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    while slug.contains("--") {
+        slug = slug.replace("--", "-");
+    }
+    let slug = slug.trim_matches(|c| c == '-' || c == '_');
+    if slug.is_empty() {
+        "note.md".to_string()
+    } else if slug.to_ascii_lowercase().ends_with(".md") {
+        slug.to_string()
+    } else {
+        format!("{slug}.md")
+    }
+}
+
+pub fn sanitize_md_filename(raw: &str, fallback_title: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .replace(['/', '\\', '\0'], "_")
+        .trim_start_matches('.')
+        .to_string();
+    if cleaned.is_empty() {
+        return default_md_filename(fallback_title);
+    }
+    if cleaned.to_ascii_lowercase().ends_with(".md")
+        || cleaned.to_ascii_lowercase().ends_with(".markdown")
+    {
+        cleaned
+    } else {
+        format!("{cleaned}.md")
+    }
+}
+
+pub fn md_notes_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("md_notes")
+}
+
+pub fn md_doc_disk_path(data_dir: &Path, owner_id: &str, file_name: &str, fallback_title: &str) -> PathBuf {
+    let safe_owner: String = owner_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let name = sanitize_md_filename(file_name, fallback_title);
+    md_notes_dir(data_dir).join(safe_owner).join(name)
+}
+
+pub fn sync_md_files_to_disk(data_dir: &Path, state: &HotState) {
+    let root = md_notes_dir(data_dir);
+    let mut active_owners = std::collections::HashMap::<String, (String, String)>::new();
+    for b in &state.buckets {
+        for t in &b.tasks {
+            if t.has_markdown() {
+                let name = sanitize_md_filename(&t.md_file_name, &t.title);
+                active_owners.insert(t.id.clone(), (name, t.md_content.clone()));
+            }
+            for s in &t.subtasks {
+                if s.has_markdown() {
+                    let name = sanitize_md_filename(&s.md_file_name, &s.title);
+                    active_owners.insert(s.id.clone(), (name, s.md_content.clone()));
+                }
+            }
+        }
+    }
+
+    if let Ok(entries) = fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                let owner_name = entry.file_name().to_string_lossy().to_string();
+                if !active_owners.contains_key(&owner_name) {
+                    let _ = fs::remove_dir_all(&path);
+                }
+            }
+        }
+    }
+
+    for (owner_id, (file_name, content)) in active_owners {
+        let dir = root.join(&owner_id);
+        let target = dir.join(&file_name);
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p != target {
+                    let _ = fs::remove_file(p);
+                }
+            }
+        }
+        let _ = fs::create_dir_all(&dir);
+        let needs_write = fs::read_to_string(&target)
+            .map(|cur| cur != content)
+            .unwrap_or(true);
+        if needs_write {
+            let _ = fs::write(&target, content.as_bytes());
+        }
+    }
+}
+
+pub fn get_external_md_link(data_dir: &Path, owner_id: &str) -> Option<PathBuf> {
+    let raw = get_meta(data_dir, META_LOCAL_MD_LINKS_JSON)?;
+    let map: BTreeMap<String, String> = serde_json::from_str(&raw).ok()?;
+    map.get(owner_id)
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
+pub fn set_external_md_link(data_dir: &Path, owner_id: &str, path: Option<&Path>) {
+    let mut map: BTreeMap<String, String> = get_meta(data_dir, META_LOCAL_MD_LINKS_JSON)
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    match path {
+        Some(p) => {
+            map.insert(owner_id.to_string(), p.to_string_lossy().to_string());
+        }
+        None => {
+            map.remove(owner_id);
+        }
+    }
+    if let Ok(json) = serde_json::to_string(&map) {
+        set_meta(data_dir, META_LOCAL_MD_LINKS_JSON, &json);
+    }
 }

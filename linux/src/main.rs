@@ -1,6 +1,7 @@
 mod app;
 mod crypto;
 mod editor;
+mod markdown_editor;
 mod models;
 mod storage;
 mod style;

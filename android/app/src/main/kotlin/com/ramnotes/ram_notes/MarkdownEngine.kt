@@ -1,0 +1,618 @@
+package com.ramnotes.ram_notes
+
+import org.commonmark.Extension
+import org.commonmark.ext.autolink.AutolinkExtension
+import org.commonmark.ext.footnotes.FootnotesExtension
+import org.commonmark.ext.gfm.strikethrough.StrikethroughExtension
+import org.commonmark.ext.gfm.tables.TablesExtension
+import org.commonmark.ext.heading.anchor.HeadingAnchorExtension
+import org.commonmark.ext.ins.InsExtension
+import org.commonmark.ext.task.list.items.TaskListItemsExtension
+import org.commonmark.ext.front.matter.YamlFrontMatterExtension
+import org.commonmark.ext.front.matter.YamlFrontMatterVisitor
+import org.commonmark.node.AbstractVisitor
+import org.commonmark.node.Code
+import org.commonmark.node.FencedCodeBlock
+import org.commonmark.node.Heading
+import org.commonmark.node.IndentedCodeBlock
+import org.commonmark.node.Node
+import org.commonmark.node.SoftLineBreak
+import org.commonmark.node.Text
+import org.commonmark.parser.IncludeSourceSpans
+import org.commonmark.parser.Parser
+import org.commonmark.renderer.html.HtmlRenderer
+
+data class MarkdownHeading(
+    val level: Int,
+    val title: String,
+    val slug: String,
+    val lineIndex: Int
+)
+
+/**
+ * Full CommonMark + GFM + Footnotes + Math + YAML Frontmatter + Callouts engine
+ * backed by `org.commonmark`. Pure JVM-safe so it is unit-tested directly without Android mocks.
+ */
+object MarkdownEngine {
+    private val extensions: List<Extension> = listOf(
+        TablesExtension.create(),
+        StrikethroughExtension.create(),
+        TaskListItemsExtension.create(),
+        AutolinkExtension.create(),
+        HeadingAnchorExtension.create(),
+        FootnotesExtension.create(),
+        InsExtension.create(),
+        YamlFrontMatterExtension.create()
+    )
+
+    private val parser: Parser = Parser.builder()
+        .extensions(extensions)
+        .includeSourceSpans(IncludeSourceSpans.BLOCKS)
+        .build()
+
+    private val renderer: HtmlRenderer = HtmlRenderer.builder()
+        .extensions(extensions)
+        .escapeHtml(false)
+        .sanitizeUrls(true)
+        .build()
+
+    fun slugify(text: String): String {
+        val sb = StringBuilder()
+        var lastDash = false
+        for (ch in text.trim().lowercase()) {
+            if (ch.isLetterOrDigit() && ch.code < 128) {
+                sb.append(ch)
+                lastDash = false
+            } else if ((ch.isWhitespace() || ch == '-' || ch == '_') && !lastDash && sb.isNotEmpty()) {
+                sb.append('-')
+                lastDash = true
+            }
+        }
+        return sb.toString().trim('-')
+    }
+
+    fun extractHeadings(markdown: String): List<MarkdownHeading> {
+        val doc = parser.parse(markdown)
+        val out = mutableListOf<MarkdownHeading>()
+        val seen = mutableMapOf<String, Int>()
+
+        doc.accept(object : AbstractVisitor() {
+            override fun visit(heading: Heading) {
+                val textBuf = StringBuilder()
+                heading.accept(object : AbstractVisitor() {
+                    override fun visit(text: Text) {
+                        textBuf.append(text.literal)
+                    }
+
+                    override fun visit(code: Code) {
+                        textBuf.append(code.literal)
+                    }
+
+                    override fun visit(softLineBreak: SoftLineBreak) {
+                        textBuf.append(' ')
+                    }
+                })
+                val title = textBuf.toString().trim()
+                if (title.isNotEmpty()) {
+                    val base = slugify(title).ifEmpty { "section" }
+                    val count = seen[base] ?: 0
+                    val slug = if (count == 0) base else "$base-$count"
+                    seen[base] = count + 1
+                    val lineIdx = heading.sourceSpans.firstOrNull()?.lineIndex ?: 0
+                    out.add(MarkdownHeading(heading.level, title, slug, lineIdx))
+                }
+            }
+        })
+        return out
+    }
+
+    /**
+     * Toggles the N-th GFM task list checkbox (`- [ ]` / `- [x]`) in raw Markdown source.
+     */
+    fun toggleTaskCheckbox(markdown: String, checkboxIndex: Int, checked: Boolean): String {
+        if (checkboxIndex < 0) return markdown
+        val lines = markdown.split("\n").toMutableList()
+        var inFence = false
+        var fenceMarker = ""
+        var currentIdx = 0
+        val taskLineRegex = Regex("""^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s+.*)$""")
+
+        for (i in lines.indices) {
+            val trimmed = lines[i].trimStart()
+            if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+                val marker = trimmed.take(3)
+                if (!inFence) {
+                    inFence = true
+                    fenceMarker = marker
+                } else if (marker == fenceMarker) {
+                    inFence = false
+                    fenceMarker = ""
+                }
+                continue
+            }
+            if (inFence) continue
+
+            val match = taskLineRegex.matchEntire(lines[i])
+            if (match != null) {
+                if (currentIdx == checkboxIndex) {
+                    val mark = if (checked) "x" else " "
+                    lines[i] = "${match.groupValues[1]}$mark${match.groupValues[3]}"
+                    return lines.joinToString("\n")
+                }
+                currentIdx++
+            }
+        }
+        return markdown
+    }
+
+    fun renderBodyHtml(markdown: String): String {
+        if (markdown.isBlank()) {
+            return "<p class=\"md-empty\">Empty Markdown document. Switch to <b>Edit</b> or <b>Split</b> to start writing, or tap <b>Import</b>.</p>"
+        }
+
+        val (preProcessed, mathPlaceholders) = protectMathBlocks(markdown)
+        val doc = parser.parse(preProcessed)
+
+        val frontmatterHtml = buildFrontmatterHtml(doc)
+        var html = renderer.render(doc)
+        html = sanitizeUnsafeTags(html)
+        html = applyHighlightSyntax(html)
+        html = restoreMathBlocks(html, mathPlaceholders)
+        html = transformCallouts(html)
+        html = instrumentTaskCheckboxes(html)
+        html = wrapCodeBlocks(html)
+
+        return frontmatterHtml + html
+    }
+
+    fun renderFullHtml(markdown: String, isDark: Boolean): String {
+        val body = renderBodyHtml(markdown)
+        val bg = if (isDark) "#0B1220" else "#F8FAFC"
+        val card = if (isDark) "#111B2E" else "#FFFFFF"
+        val alt = if (isDark) "#1E293B" else "#F1F5F9"
+        val border = if (isDark) "#1E3A8A" else "#CBD5E1"
+        val text = if (isDark) "#F8FAFC" else "#0F172A"
+        val muted = if (isDark) "#94A3B8" else "#475569"
+        val accent = if (isDark) "#60A5FA" else "#2563EB"
+        val codeBg = if (isDark) "#162238" else "#F1F5F9"
+        val inlineCodeFg = if (isDark) "#FDBA74" else "#B45309"
+        val markBg = if (isDark) "#713F12" else "#FEF08A"
+        val kw = if (isDark) "#C084FC" else "#7E22CE"
+        val str = if (isDark) "#4ADE80" else "#15803D"
+        val com = if (isDark) "#94A3B8" else "#64748B"
+        val num = if (isDark) "#FB923C" else "#C2410C"
+        val typ = if (isDark) "#38BDF8" else "#0369A1"
+
+        return """
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<style>
+  :root { color-scheme: ${if (isDark) "dark" else "light"}; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 16px 16px 40px 16px;
+    background: $bg;
+    color: $text;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 15px;
+    line-height: 1.62;
+    word-wrap: break-word;
+  }
+  .md-empty { color: $muted; font-style: italic; }
+  h1, h2, h3, h4, h5, h6 {
+    margin: 1.15em 0 0.45em 0;
+    line-height: 1.28;
+    font-weight: 700;
+  }
+  h1 { font-size: 1.75em; padding-bottom: 6px; border-bottom: 1px solid $border; }
+  h2 { font-size: 1.4em; padding-bottom: 4px; border-bottom: 1px solid $border; }
+  h3 { font-size: 1.18em; }
+  h4 { font-size: 1.05em; }
+  p { margin: 0.6em 0; }
+  a { color: $accent; text-decoration: underline; }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.88em;
+    background: $codeBg;
+    color: $inlineCodeFg;
+    padding: 2px 5px;
+    border-radius: 5px;
+  }
+  .md-code-card {
+    margin: 12px 0;
+    border: 1px solid $border;
+    border-radius: 10px;
+    background: $card;
+    overflow: hidden;
+  }
+  .md-code-hdr {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 5px 12px;
+    background: $alt;
+    border-bottom: 1px solid $border;
+    font-size: 12px;
+    font-weight: 700;
+    color: $muted;
+  }
+  .md-copy-btn {
+    background: $card;
+    color: $text;
+    border: 1px solid $border;
+    border-radius: 6px;
+    padding: 2px 9px;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .md-code-card pre {
+    margin: 0;
+    padding: 12px;
+    overflow-x: auto;
+    background: $card;
+  }
+  .md-code-card pre code {
+    background: transparent;
+    color: $text;
+    padding: 0;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  blockquote {
+    margin: 10px 0;
+    padding: 8px 14px;
+    border-left: 4px solid $accent;
+    background: $alt;
+    border-radius: 0 8px 8px 0;
+    color: $text;
+  }
+  blockquote > :first-child { margin-top: 0; }
+  blockquote > :last-child { margin-bottom: 0; }
+  .md-callout-note { border-left-color: #2563EB; }
+  .md-callout-tip { border-left-color: #16A34A; }
+  .md-callout-important { border-left-color: #9333EA; }
+  .md-callout-warning { border-left-color: #D97706; }
+  .md-callout-caution { border-left-color: #DC2626; }
+  .md-callout-badge {
+    display: inline-block;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.6px;
+    margin-bottom: 4px;
+    color: $accent;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 12px 0;
+    display: block;
+    overflow-x: auto;
+  }
+  th, td {
+    border: 1px solid $border;
+    padding: 7px 11px;
+  }
+  th {
+    background: $alt;
+    font-weight: 700;
+  }
+  tr:nth-child(even) td {
+    background: ${if (isDark) "#162238" else "#F8FAFC"};
+  }
+  ul, ol { padding-left: 22px; margin: 6px 0; }
+  li { margin: 3px 0; }
+  input[type="checkbox"] {
+    width: 16px;
+    height: 16px;
+    accent-color: $accent;
+    vertical-align: middle;
+    margin-right: 6px;
+  }
+  hr {
+    border: none;
+    border-top: 1px solid $border;
+    margin: 16px 0;
+  }
+  mark {
+    background: $markBg;
+    color: $text;
+    padding: 1px 4px;
+    border-radius: 3px;
+  }
+  kbd {
+    font-family: ui-monospace, monospace;
+    font-size: 0.85em;
+    padding: 2px 6px;
+    border: 1px solid $border;
+    border-bottom-width: 2px;
+    border-radius: 5px;
+    background: $alt;
+  }
+  img {
+    max-width: 100%;
+    height: auto;
+    border-radius: 8px;
+  }
+  details {
+    background: $card;
+    border: 1px solid $border;
+    border-radius: 8px;
+    padding: 8px 12px;
+    margin: 8px 0;
+  }
+  summary {
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .md-frontmatter {
+    background: $alt;
+    border: 1px solid $border;
+    border-radius: 10px;
+    padding: 8px 12px;
+    margin-bottom: 14px;
+    font-size: 13px;
+  }
+  .md-frontmatter-title {
+    font-size: 11px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    color: $muted;
+    margin-bottom: 4px;
+  }
+  .md-math-inline {
+    font-family: "Times New Roman", Georgia, serif;
+    background: $codeBg;
+    padding: 1px 5px;
+    border-radius: 4px;
+  }
+  .md-math-block {
+    margin: 12px 0;
+    padding: 12px 16px;
+    background: $card;
+    border: 1px solid $border;
+    border-radius: 10px;
+    text-align: center;
+    font-family: "Times New Roman", Georgia, serif;
+    font-size: 1.08em;
+    overflow-x: auto;
+  }
+  .footnotes {
+    margin-top: 22px;
+    padding-top: 10px;
+    border-top: 1px solid $border;
+    font-size: 0.9em;
+    color: $muted;
+  }
+  .syn-kw { color: $kw; font-weight: 700; }
+  .syn-str { color: $str; }
+  .syn-com { color: $com; font-style: italic; }
+  .syn-num { color: $num; }
+  .syn-typ { color: $typ; }
+</style>
+</head>
+<body>
+$body
+<script>
+(function() {
+  var kws = new Set(["fn","let","mut","pub","struct","enum","impl","trait","for","while","loop","if","else","match","return","use","mod","crate","where","async","await","fun","val","var","class","object","interface","data","sealed","override","def","import","from","as","with","try","except","finally","lambda","yield","function","const","export","default","switch","case","break","continue","new","SELECT","FROM","WHERE","INSERT","INTO","VALUES","UPDATE","SET","DELETE","CREATE","TABLE","ALTER","JOIN","ON","ORDER","BY","GROUP","true","false","null","None","Some","Ok","Err","self","Self","this","super"]);
+  document.querySelectorAll('.md-code-card pre code').forEach(function(block) {
+    var src = block.textContent || '';
+    var out = '';
+    var i = 0;
+    function esc(s) { return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+    while (i < src.length) {
+      var ch = src[i];
+      if ((ch === '/' && src[i+1] === '/') || (ch === '-' && src[i+1] === '-') || ch === '#') {
+        var s = i; while (i < src.length && src[i] !== '\n') i++;
+        out += '<span class="syn-com">' + esc(src.slice(s, i)) + '</span>'; continue;
+      }
+      if (ch === '/' && src[i+1] === '*') {
+        var s = i; i += 2; while (i + 1 < src.length && !(src[i] === '*' && src[i+1] === '/')) i++;
+        i = Math.min(i + 2, src.length);
+        out += '<span class="syn-com">' + esc(src.slice(s, i)) + '</span>'; continue;
+      }
+      if (ch === '"' || ch === "'") {
+        var q = ch, s = i; i++;
+        while (i < src.length) {
+          if (src[i] === '\\' && i + 1 < src.length) { i += 2; continue; }
+          if (src[i] === q) { i++; break; }
+          i++;
+        }
+        out += '<span class="syn-str">' + esc(src.slice(s, i)) + '</span>'; continue;
+      }
+      if (/[0-9]/.test(ch) && (i === 0 || !/[A-Za-z0-9_]/.test(src[i-1]))) {
+        var s = i; while (i < src.length && /[A-Za-z0-9_.]/.test(src[i])) i++;
+        out += '<span class="syn-num">' + esc(src.slice(s, i)) + '</span>'; continue;
+      }
+      if (/[A-Za-z_]/.test(ch)) {
+        var s = i; while (i < src.length && /[A-Za-z0-9_]/.test(src[i])) i++;
+        var w = src.slice(s, i);
+        if (kws.has(w)) out += '<span class="syn-kw">' + esc(w) + '</span>';
+        else if (/^[A-Z]/.test(w)) out += '<span class="syn-typ">' + esc(w) + '</span>';
+        else out += esc(w);
+        continue;
+      }
+      out += esc(ch);
+      i++;
+    }
+    block.innerHTML = out;
+  });
+})();
+function mdCopyCode(btn) {
+  var card = btn.closest('.md-code-card');
+  var code = card ? card.querySelector('pre code') : null;
+  if (code && window.MdBridge) {
+    window.MdBridge.copyCode(code.textContent || '');
+    btn.textContent = 'Copied!';
+    setTimeout(function(){ btn.textContent = 'Copy'; }, 1400);
+  }
+}
+function mdScrollToAnchor(slug) {
+  var el = document.getElementById(slug);
+  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+</script>
+</body>
+</html>
+        """.trimIndent()
+    }
+
+    private fun buildFrontmatterHtml(doc: Node): String {
+        val visitor = YamlFrontMatterVisitor()
+        doc.accept(visitor)
+        if (visitor.data.isEmpty()) return ""
+        val rows = visitor.data.entries.joinToString("") { (k, vals) ->
+            "<div><b>${escapeHtml(k)}:</b> ${escapeHtml(vals.joinToString(", "))}</div>"
+        }
+        return "<div class=\"md-frontmatter\"><div class=\"md-frontmatter-title\">Frontmatter</div>$rows</div>"
+    }
+
+    private fun protectMathBlocks(markdown: String): Pair<String, List<Pair<Boolean, String>>> {
+        val placeholders = mutableListOf<Pair<Boolean, String>>()
+        val out = StringBuilder()
+        var i = 0
+        var inFence = false
+        var fenceChar = ' '
+        while (i < markdown.length) {
+            if ((i == 0 || markdown[i - 1] == '\n') &&
+                (markdown.startsWith("```", i) || markdown.startsWith("~~~", i))
+            ) {
+                val ch = markdown[i]
+                if (!inFence) {
+                    inFence = true
+                    fenceChar = ch
+                } else if (ch == fenceChar) {
+                    inFence = false
+                }
+            }
+            if (!inFence && markdown.startsWith("$$", i)) {
+                val end = markdown.indexOf("$$", i + 2)
+                if (end > i + 2) {
+                    val idx = placeholders.size
+                    placeholders.add(true to markdown.substring(i + 2, end).trim())
+                    out.append("MDMATHBLOCKPLACEHOLDER${idx}END")
+                    i = end + 2
+                    continue
+                }
+            }
+            if (!inFence && markdown[i] == '$' && (i == 0 || markdown[i - 1] != '\\')) {
+                val end = markdown.indexOf('$', i + 1)
+                if (end > i + 1 && !markdown.substring(i + 1, end).contains('\n')) {
+                    val idx = placeholders.size
+                    placeholders.add(false to markdown.substring(i + 1, end).trim())
+                    out.append("MDMATHINLINEPLACEHOLDER${idx}END")
+                    i = end + 1
+                    continue
+                }
+            }
+            out.append(markdown[i])
+            i++
+        }
+        return out.toString() to placeholders
+    }
+
+    private fun restoreMathBlocks(html: String, placeholders: List<Pair<Boolean, String>>): String {
+        var res = html
+        placeholders.forEachIndexed { idx, (isBlock, raw) ->
+            val formatted = escapeHtml(formatMathUnicode(raw))
+            if (isBlock) {
+                res = res.replace(
+                    "<p>MDMATHBLOCKPLACEHOLDER${idx}END</p>",
+                    "<div class=\"md-math-block\">$formatted</div>"
+                )
+                res = res.replace(
+                    "MDMATHBLOCKPLACEHOLDER${idx}END",
+                    "<div class=\"md-math-block\">$formatted</div>"
+                )
+            } else {
+                res = res.replace(
+                    "MDMATHINLINEPLACEHOLDER${idx}END",
+                    "<span class=\"md-math-inline\">$formatted</span>"
+                )
+            }
+        }
+        return res
+    }
+
+    fun formatMathUnicode(raw: String): String {
+        var s = raw.trim()
+        val replacements = listOf(
+            "\\alpha" to "α", "\\beta" to "β", "\\gamma" to "γ", "\\delta" to "δ",
+            "\\epsilon" to "ε", "\\theta" to "θ", "\\lambda" to "λ", "\\mu" to "μ",
+            "\\pi" to "π", "\\sigma" to "σ", "\\phi" to "φ", "\\omega" to "ω",
+            "\\Delta" to "Δ", "\\Sigma" to "Σ", "\\Omega" to "Ω", "\\infty" to "∞",
+            "\\sum" to "∑", "\\prod" to "∏", "\\int" to "∫", "\\sqrt" to "√",
+            "\\partial" to "∂", "\\nabla" to "∇", "\\times" to "×", "\\cdot" to "·",
+            "\\div" to "÷", "\\pm" to "±", "\\leq" to "≤", "\\geq" to "≥",
+            "\\neq" to "≠", "\\approx" to "≈", "\\equiv" to "≡", "\\in" to "∈",
+            "\\notin" to "∉", "\\subset" to "⊂", "\\subseteq" to "⊆",
+            "\\cup" to "∪", "\\cap" to "∩", "\\forall" to "∀", "\\exists" to "∃",
+            "\\rightarrow" to "→", "\\leftarrow" to "←", "\\Rightarrow" to "⇒",
+            "\\Leftrightarrow" to "⇔", "\\to" to "→", "\\land" to "∧",
+            "\\lor" to "∨", "\\neg" to "¬", "\\ldots" to "…", "\\cdots" to "⋯"
+        )
+        for ((pat, rep) in replacements) {
+            s = s.replace(pat, rep)
+        }
+        return s
+    }
+
+    private fun sanitizeUnsafeTags(html: String): String {
+        return html
+            .replace(Regex("""(?is)<script\b[^>]*>.*?</script>"""), "")
+            .replace(Regex("""(?is)<iframe\b[^>]*>.*?</iframe>"""), "")
+            .replace(Regex("""(?is)\son[a-z]+\s*=\s*"[^"]*""""), "")
+            .replace(Regex("""(?is)\son[a-z]+\s*=\s*'[^']*'"""), "")
+    }
+
+    private fun applyHighlightSyntax(html: String): String {
+        // Apply ==highlight== outside <pre>/<code> tags
+        val parts = html.split(Regex("""(?=<pre>|<code>)|(?<=</pre>|</code>)"""))
+        return parts.joinToString("") { part ->
+            if (part.startsWith("<pre>") || part.startsWith("<code>")) {
+                part
+            } else {
+                part.replace(Regex("""==([^=\n]+)=="""), "<mark>$1</mark>")
+            }
+        }
+    }
+
+    private fun transformCallouts(html: String): String {
+        val regex = Regex("""<blockquote>\s*<p>\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:<br\s*/?>|\s)*""")
+        return regex.replace(html) { m ->
+            val kind = m.groupValues[1]
+            "<blockquote class=\"md-callout-${kind.lowercase()}\"><div class=\"md-callout-badge\">$kind</div><p>"
+        }
+    }
+
+    private fun instrumentTaskCheckboxes(html: String): String {
+        var idx = 0
+        val regex = Regex("""<input\s+type="checkbox"([^>]*)>""")
+        return regex.replace(html) { m ->
+            val attrs = m.groupValues[1].replace("disabled=\"\"", "").replace("disabled", "")
+            val cur = idx++
+            "<input type=\"checkbox\"$attrs onclick=\"if(window.MdBridge)window.MdBridge.toggleTask($cur, this.checked)\">"
+        }
+    }
+
+    private fun wrapCodeBlocks(html: String): String {
+        val regex = Regex("""<pre><code(?:\s+class="language-([^"]*)")?>([\s\S]*?)</code></pre>""")
+        return regex.replace(html) { m ->
+            val lang = m.groupValues[1].ifBlank { "code" }
+            val codeHtml = m.groupValues[2]
+            "<div class=\"md-code-card\"><div class=\"md-code-hdr\"><span>${escapeHtml(lang)}</span><button class=\"md-copy-btn\" onclick=\"mdCopyCode(this)\">Copy</button></div><pre><code class=\"language-${escapeHtml(lang)}\">$codeHtml</code></pre></div>"
+        }
+    }
+
+    private fun escapeHtml(raw: String): String = raw
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+}

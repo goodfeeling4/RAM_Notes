@@ -1,4 +1,5 @@
 use crate::editor::open_task_editor;
+use crate::markdown_editor::{open_markdown_editor, MarkdownTarget};
 use crate::models::{new_id, now_ms, sort_subtasks_in_place, HotState, TaskBucket, ThemePreference};
 use crate::storage::{
     clear_trusted_peers, default_data_dir, get_meta, list_trusted_peers, load_state, open_db,
@@ -439,6 +440,7 @@ fn build_task_card(
     if task.has_sub_notes() {
         let toggle_lbl = if task.is_sub_notes_visible { "▾" } else { "▸" };
         let toggle_btn = Button::with_label(toggle_lbl);
+        toggle_btn.set_valign(Align::Center);
         toggle_btn.add_css_class("icon-btn");
         toggle_btn.set_tooltip_text(Some("Show/hide sub-notes"));
         let b_id = bucket_id.to_string();
@@ -460,6 +462,7 @@ fn build_task_card(
     }
 
     let edit_btn = Button::with_label("✎");
+    edit_btn.set_valign(Align::Center);
     edit_btn.add_css_class("icon-btn");
     edit_btn.set_tooltip_text(Some("Edit task"));
     {
@@ -510,6 +513,7 @@ fn build_task_card(
     }
 
     let pin_btn = Button::with_label("📌");
+    pin_btn.set_valign(Align::Center);
     pin_btn.add_css_class(if task.is_pinned {
         "pin-btn-active"
     } else {
@@ -534,10 +538,66 @@ fn build_task_card(
         });
     }
 
+    let md_btn = Button::with_label("MD");
+    md_btn.set_valign(Align::Center);
+    md_btn.add_css_class(if task.has_markdown() {
+        "md-btn-linked"
+    } else {
+        "md-btn"
+    });
+    md_btn.set_tooltip_text(Some(if task.has_markdown() {
+        "Open linked .md editor & preview"
+    } else {
+        "Create or link .md file"
+    }));
+    {
+        let b_id = bucket_id.to_string();
+        let t_clone = task.clone();
+        let ctx_c = ctx.clone();
+        md_btn.connect_clicked(move |_| {
+            let parent_win: Window = ctx_c.main_window.clone().upcast();
+            let theme = ctx_c.state.borrow().theme;
+            let data_dir = ctx_c.data_dir.clone();
+            let ctx_save = ctx_c.clone();
+            let b_id_save = b_id.clone();
+            let t_id_save = t_clone.id.clone();
+            let target = MarkdownTarget {
+                owner_id: t_clone.id.clone(),
+                owner_title: t_clone.title.clone(),
+                is_subtask: false,
+                parent_task_title: None,
+                file_name: t_clone.md_file_name.clone(),
+                content: t_clone.md_content.clone(),
+            };
+            open_markdown_editor(
+                &parent_win,
+                data_dir,
+                theme,
+                target,
+                Rc::new(move |file_name, content| {
+                    {
+                        let mut st = ctx_save.state.borrow_mut();
+                        st.update_task_markdown(
+                            &b_id_save,
+                            &t_id_save,
+                            file_name,
+                            content,
+                            now_ms(),
+                        );
+                        let _ = save_state(&ctx_save.data_dir, &st);
+                    }
+                    render(&ctx_save);
+                }),
+            );
+        });
+    }
+
+    header_row.append(&md_btn);
     header_row.append(&pin_btn);
     header_row.append(&edit_btn);
     if !task.is_pinned {
         let del_btn = Button::with_label("✕");
+        del_btn.set_valign(Align::Center);
         del_btn.add_css_class("icon-btn");
         del_btn.set_tooltip_text(Some("Delete (moves to 30-day history)"));
         {
@@ -620,6 +680,7 @@ fn build_task_card(
             });
 
             let edit_sub_btn = Button::with_label("✎");
+            edit_sub_btn.set_valign(Align::Center);
             edit_sub_btn.add_css_class("icon-btn");
             edit_sub_btn.set_tooltip_text(Some("Edit subtask"));
             {
@@ -670,7 +731,66 @@ fn build_task_card(
                 });
             }
 
+            let md_sub_btn = Button::with_label("MD");
+            md_sub_btn.set_valign(Align::Center);
+            md_sub_btn.add_css_class(if sub.has_markdown() {
+                "md-btn-linked"
+            } else {
+                "md-btn"
+            });
+            md_sub_btn.set_tooltip_text(Some(if sub.has_markdown() {
+                "Open linked .md editor & preview"
+            } else {
+                "Create or link .md file to subtask"
+            }));
+            {
+                let b_id = bucket_id.to_string();
+                let t_id = task.id.clone();
+                let t_title = task.title.clone();
+                let sub_clone = sub.clone();
+                let ctx_c = ctx.clone();
+                md_sub_btn.connect_clicked(move |_| {
+                    let parent_win: Window = ctx_c.main_window.clone().upcast();
+                    let theme = ctx_c.state.borrow().theme;
+                    let data_dir = ctx_c.data_dir.clone();
+                    let ctx_save = ctx_c.clone();
+                    let b_id_save = b_id.clone();
+                    let t_id_save = t_id.clone();
+                    let s_id_save = sub_clone.id.clone();
+                    let target = MarkdownTarget {
+                        owner_id: sub_clone.id.clone(),
+                        owner_title: sub_clone.title.clone(),
+                        is_subtask: true,
+                        parent_task_title: Some(t_title.clone()),
+                        file_name: sub_clone.md_file_name.clone(),
+                        content: sub_clone.md_content.clone(),
+                    };
+                    open_markdown_editor(
+                        &parent_win,
+                        data_dir,
+                        theme,
+                        target,
+                        Rc::new(move |file_name, content| {
+                            {
+                                let mut st = ctx_save.state.borrow_mut();
+                                st.update_subtask_markdown(
+                                    &b_id_save,
+                                    &t_id_save,
+                                    &s_id_save,
+                                    file_name,
+                                    content,
+                                    now_ms(),
+                                );
+                                let _ = save_state(&ctx_save.data_dir, &st);
+                            }
+                            render(&ctx_save);
+                        }),
+                    );
+                });
+            }
+
             row.append(&chk);
+            row.append(&md_sub_btn);
             row.append(&edit_sub_btn);
             sub_box.append(&row);
         }

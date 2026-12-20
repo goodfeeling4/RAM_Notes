@@ -46,13 +46,21 @@ class RamNotesRepository(
                         updatedAtMs = nowMs,
                         titleUpdatedAtMs = nowMs,
                         takeTimeUpdatedAtMs = nowMs,
-                        doneUpdatedAtMs = nowMs
+                        doneUpdatedAtMs = nowMs,
+                        mdFileName = sub.mdFileName,
+                        mdContent = sub.mdContent,
+                        mdUpdatedAtMs = sub.mdUpdatedAtMs
                     )
                 } else {
                     val titleTs = if (cleanTitle != prev.title) nowMs else prev.effectiveTitleTs()
                     val timeTs = if (cleanMins != prev.takeTimeMinutes) nowMs else prev.effectiveTakeTimeTs()
                     val doneTs = if (sub.done != prev.done) nowMs else prev.effectiveDoneTs()
-                    val updatedTs = maxOf(prev.updatedAtMs, titleTs, timeTs, doneTs)
+                    val (mdName, mdBody, mdTs) = if (sub.mdUpdatedAtMs > prev.mdUpdatedAtMs) {
+                        Triple(sub.mdFileName, sub.mdContent, sub.mdUpdatedAtMs)
+                    } else {
+                        Triple(prev.mdFileName, prev.mdContent, prev.mdUpdatedAtMs)
+                    }
+                    val updatedTs = maxOf(prev.updatedAtMs, titleTs, timeTs, doneTs, mdTs)
                     SubTask(
                         id = resolvedId,
                         title = cleanTitle,
@@ -62,7 +70,10 @@ class RamNotesRepository(
                         updatedAtMs = updatedTs,
                         titleUpdatedAtMs = titleTs,
                         takeTimeUpdatedAtMs = timeTs,
-                        doneUpdatedAtMs = doneTs
+                        doneUpdatedAtMs = doneTs,
+                        mdFileName = mdName,
+                        mdContent = mdBody,
+                        mdUpdatedAtMs = mdTs
                     )
                 }
             }
@@ -314,7 +325,8 @@ class RamNotesRepository(
                 deadlineTs,
                 bucketTs,
                 importantTs,
-                pinnedTs
+                pinnedTs,
+                existingTask.mdUpdatedAtMs
             )
             for (s in nextSubtasks) nextUpdated = maxOf(nextUpdated, s.effectiveUpdatedAtMs())
             for (ds in nextDelSubtasks) nextUpdated = maxOf(nextUpdated, ds.deletedAtMs)
@@ -650,6 +662,106 @@ class RamNotesRepository(
             buckets = nextBuckets,
             deletedBuckets = state.deletedBuckets.filterNot { it.id in touchedBucketIds }
         )
+    }
+
+    fun updateTaskMarkdown(
+        taskId: String,
+        fileName: String,
+        content: String,
+        bucketId: String? = null
+    ): HotState = mutate { state, nowMs ->
+        val touchedBucketIds = mutableSetOf<String>()
+        val nextBuckets = state.buckets.map { bucket ->
+            if (bucketId == null || bucket.id == bucketId) {
+                var matched = false
+                val nextTasks = bucket.tasks.map { task ->
+                    if (task.id == taskId) {
+                        matched = true
+                        task.copy(
+                            mdFileName = fileName,
+                            mdContent = content,
+                            mdUpdatedAtMs = nowMs,
+                            updatedAtMs = maxOf(task.updatedAtMs, nowMs)
+                        )
+                    } else {
+                        task
+                    }
+                }
+                if (matched) {
+                    touchedBucketIds.add(bucket.id)
+                    bucket.copy(tasks = nextTasks, updatedAtMs = maxOf(bucket.updatedAtMs, nowMs))
+                } else {
+                    bucket
+                }
+            } else {
+                bucket
+            }
+        }
+        if (touchedBucketIds.isEmpty()) {
+            state
+        } else {
+            state.copy(
+                buckets = nextBuckets,
+                deletedBuckets = state.deletedBuckets.filterNot { it.id in touchedBucketIds }
+            )
+        }
+    }
+
+    fun updateSubTaskMarkdown(
+        taskId: String,
+        subTaskId: String,
+        fileName: String,
+        content: String,
+        bucketId: String? = null
+    ): HotState = mutate { state, nowMs ->
+        val touchedBucketIds = mutableSetOf<String>()
+        val nextBuckets = state.buckets.map { bucket ->
+            if (bucketId == null || bucket.id == bucketId) {
+                var taskMatched = false
+                val nextTasks = bucket.tasks.map { task ->
+                    if (task.id == taskId) {
+                        var subMatched = false
+                        val nextSubs = task.subtasks.map { sub ->
+                            if (sub.id == subTaskId) {
+                                subMatched = true
+                                sub.copy(
+                                    mdFileName = fileName,
+                                    mdContent = content,
+                                    mdUpdatedAtMs = nowMs,
+                                    updatedAtMs = maxOf(sub.updatedAtMs, nowMs)
+                                )
+                            } else {
+                                sub
+                            }
+                        }
+                        if (subMatched) {
+                            taskMatched = true
+                            task.copy(subtasks = nextSubs, updatedAtMs = maxOf(task.updatedAtMs, nowMs))
+                        } else {
+                            task
+                        }
+                    } else {
+                        task
+                    }
+                }
+                if (taskMatched) {
+                    touchedBucketIds.add(bucket.id)
+                    bucket.copy(tasks = nextTasks, updatedAtMs = maxOf(bucket.updatedAtMs, nowMs))
+                } else {
+                    bucket
+                }
+            } else {
+                bucket
+            }
+        }
+        if (touchedBucketIds.isEmpty()) {
+            state
+        } else {
+            state.copy(
+                buckets = nextBuckets,
+                deletedBuckets = state.deletedBuckets.filterNot { it.id in touchedBucketIds }
+            )
+        }
     }
 
     fun setTimerPreset(minutes: Int, recordUsage: Boolean = false): HotState {

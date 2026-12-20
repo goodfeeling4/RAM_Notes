@@ -911,4 +911,71 @@ class RamNotesRepositoryTest {
         val afterCreate = repo.createBucket("Fourth").first
         assertEquals(listOf("Second", "Third", "First", "Fourth"), afterCreate.buckets.map { it.name })
     }
+
+    @Test
+    fun markdownAttachment_linksTaskAndSubtaskPersistsToDiskAndMergesCommutatively() {
+        val deadline = nowMs + 86_400_000L
+        val added = repo.addTask(
+            title = "Design API",
+            takeTimeMinutes = 30,
+            deadlineAtMs = deadline,
+            subtasks = listOf(SubTask(id = "", title = "Schema", takeTimeMinutes = 15))
+        )
+        val task = added.orderedTasks.first()
+        val sub = task.subtasks.first()
+        assertFalse(task.hasMarkdown)
+        assertFalse(sub.hasMarkdown)
+
+        advanceMinutes(1)
+        repo.updateTaskMarkdown(task.id, "design-api.md", "# API\n\n- [ ] Auth")
+        advanceMinutes(1)
+        val afterMd = repo.updateSubTaskMarkdown(task.id, sub.id, "schema.md", "## SQLite")
+
+        val tWithMd = afterMd.orderedTasks.first()
+        val sWithMd = tWithMd.subtasks.first()
+        assertTrue(tWithMd.hasMarkdown)
+        assertTrue(sWithMd.hasMarkdown)
+        assertEquals("design-api.md", tWithMd.mdFileName)
+        assertEquals("schema.md", sWithMd.mdFileName)
+
+        // Materialized real .md files on disk
+        val taskFile = MarkdownFileStore.docDiskFile(tempDir, task.id, "design-api.md", task.title)
+        val subFile = MarkdownFileStore.docDiskFile(tempDir, sub.id, "schema.md", sub.title)
+        assertTrue(taskFile.exists())
+        assertTrue(subFile.exists())
+        assertEquals("# API\n\n- [ ] Auth", taskFile.readText())
+        assertEquals("## SQLite", subFile.readText())
+
+        // Editing task/subtask metadata preserves attached .md documents
+        advanceMinutes(2)
+        val afterTaskEdit = repo.updateTask(
+            taskId = task.id,
+            title = "Design API v2",
+            description = "Notes",
+            takeTimeMinutes = 45,
+            deadlineAtMs = deadline + 3_600_000L,
+            subtasks = listOf(sWithMd.copy(title = "SQLite Schema", takeTimeMinutes = 20))
+        ).orderedTasks.first()
+        assertEquals("design-api.md", afterTaskEdit.mdFileName)
+        assertEquals("# API\n\n- [ ] Auth", afterTaskEdit.mdContent)
+        assertEquals("schema.md", afterTaskEdit.subtasks.first().mdFileName)
+        assertEquals("## SQLite", afterTaskEdit.subtasks.first().mdContent)
+
+        // Commutative CRDT merge with stale remote preserves newer .md attachment
+        val staleRemote = HotState(
+            buckets = listOf(
+                TaskBucket(
+                    id = afterMd.buckets.first().id,
+                    name = afterMd.buckets.first().name,
+                    tasks = listOf(task.copy(title = "Older Remote", updatedAtMs = nowMs + 600_000L))
+                )
+            )
+        )
+        val reloaded = HotStateStore(tempDir) { nowMs }.read()
+        val ab = reloaded.mergeWith(staleRemote, nowMs)
+        val ba = staleRemote.mergeWith(reloaded, nowMs)
+        assertEquals(ab, ba)
+        assertEquals("design-api.md", ab.orderedTasks.first().mdFileName)
+        assertEquals("## SQLite", ab.orderedTasks.first().subtasks.first().mdContent)
+    }
 }

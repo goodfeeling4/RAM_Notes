@@ -70,44 +70,54 @@
         <!-- ImageView (non-focusable) with borderless icon ripple just like in app -->
         <ImageView
             android:id="@+id/widget_item_toggle_subnotes"
-            android:layout_width="30dp"
-            android:layout_height="30dp"
-            android:layout_marginStart="4dp"
+            android:layout_width="36dp"
+            android:layout_height="38dp"
+            android:layout_marginStart="2dp"
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:contentDescription="Show or hide sub-notes"
-            android:padding="5dp"
+            android:padding="7dp"
             android:src="@drawable/ic_show_notes" />
 
         <ImageView
+            android:id="@+id/widget_item_md"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:layout_marginStart="2dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Open linked Markdown file"
+            android:padding="7dp"
+            android:src="@drawable/ic_markdown" />
+
+        <ImageView
             android:id="@+id/widget_item_pin"
-            android:layout_width="30dp"
-            android:layout_height="30dp"
+            android:layout_width="36dp"
+            android:layout_height="38dp"
             android:layout_marginStart="2dp"
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:contentDescription="Pin or unpin task"
-            android:padding="6dp"
+            android:padding="7dp"
             android:src="@drawable/ic_pin_off"
             android:visibility="gone" />
 
         <ImageView
             android:id="@+id/widget_item_edit"
-            android:layout_width="30dp"
-            android:layout_height="30dp"
+            android:layout_width="36dp"
+            android:layout_height="38dp"
             android:layout_marginStart="2dp"
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:contentDescription="Edit task"
-            android:padding="6dp"
+            android:padding="7dp"
             android:src="@drawable/ic_edit"
             android:visibility="gone" />
 
         <ImageView
             android:id="@+id/widget_item_done"
-            android:layout_width="30dp"
-            android:layout_height="30dp"
+            android:layout_width="36dp"
+            android:layout_height="38dp"
             android:layout_marginStart="2dp"
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:contentDescription="Complete task"
-            android:padding="6dp"
+            android:padding="7dp"
             android:src="@drawable/ic_done_dark" />
     </LinearLayout>
 

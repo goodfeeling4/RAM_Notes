@@ -30,22 +30,22 @@
 
                 <ImageButton
                     android:id="@+id/btn_bucket_drag_handle"
-                    android:layout_width="24dp"
-                    android:layout_height="30dp"
+                    android:layout_width="32dp"
+                    android:layout_height="38dp"
                     android:alpha="0.7"
                     android:background="?android:attr/selectableItemBackgroundBorderless"
                     android:contentDescription="Drag to reorder bucket"
-                    android:padding="2dp"
+                    android:padding="4dp"
                     android:src="@drawable/ic_drag_handle"
                     android:visibility="gone" />
 
                 <ImageButton
                     android:id="@+id/btn_bucket_pin_widget"
-                    android:layout_width="30dp"
-                    android:layout_height="30dp"
+                    android:layout_width="38dp"
+                    android:layout_height="38dp"
                     android:background="?android:attr/selectableItemBackgroundBorderless"
                     android:contentDescription="Add home screen widget for this bucket"
-                    android:padding="5dp"
+                    android:padding="7dp"
                     android:src="@drawable/ic_widgets" />
             </LinearLayout>
 
@@ -131,12 +131,12 @@
 
             <ImageButton
                 android:id="@+id/btn_bucket_delete"
-                android:layout_width="30dp"
-                android:layout_height="30dp"
+                android:layout_width="38dp"
+                android:layout_height="38dp"
                 android:layout_gravity="end|center_vertical"
                 android:background="?android:attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Delete bucket"
-                android:padding="6dp"
+                android:padding="8dp"
                 android:src="@drawable/ic_close" />
         </FrameLayout>
 
@@ -173,13 +173,13 @@
     <!-- Bottom-right floating "+" pill matching home screen widget -->
     <ImageButton
         android:id="@+id/btn_bucket_add_task"
-        android:layout_width="34dp"
-        android:layout_height="34dp"
+        android:layout_width="44dp"
+        android:layout_height="44dp"
         android:layout_gravity="bottom|end"
         android:background="@drawable/widget_pill_accent"
         android:contentDescription="Add task to bucket"
         android:foreground="?android:attr/selectableItemBackgroundBorderless"
-        android:padding="5dp"
+        android:padding="9dp"
         android:src="@drawable/ic_add_note" />
 
 </FrameLayout>
