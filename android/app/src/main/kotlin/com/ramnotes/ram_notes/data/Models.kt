@@ -358,7 +358,7 @@ data class TaskNote(
     fun formattedTakeTime(): String = formatMinutesLabel(takeTimeMinutes)
 
     fun formattedDeadline(nowMs: Long): String {
-        val formatted = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date(deadlineAtMs))
+        val formatted = DEADLINE_FMT.get()!!.format(Date(deadlineAtMs))
         return if (deadlineAtMs <= nowMs) {
             "Overdue · $formatted"
         } else {
@@ -611,6 +611,11 @@ data class TaskNote(
         const val BLUE_G = 99
         const val BLUE_B = 235
 
+        private val DEADLINE_FMT = object : ThreadLocal<SimpleDateFormat>() {
+            override fun initialValue(): SimpleDateFormat =
+                SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
+        }
+
         fun fromJson(json: JSONObject): TaskNote {
             val rawSubtasks = json.optJSONArray("subtasks")
             val parsedSubtasks = mutableListOf<SubTask>()
@@ -663,7 +668,9 @@ data class TaskBucket(
     val tasks: List<TaskNote> = emptyList(),
     val createdAtMs: Long = 0L,
     val updatedAtMs: Long = 0L,
-    val nameUpdatedAtMs: Long = 0L
+    val nameUpdatedAtMs: Long = 0L,
+    val sortOrder: Int = 0,
+    val orderUpdatedAtMs: Long = 0L
 ) {
     fun effectiveNameTs(): Long = pickFieldTs(nameUpdatedAtMs, updatedAtMs, createdAtMs)
 
@@ -690,6 +697,8 @@ data class TaskBucket(
             .put("createdAtMs", createdAtMs)
             .put("updatedAtMs", updatedAtMs)
             .put("nameUpdatedAtMs", nameUpdatedAtMs)
+            .put("sortOrder", sortOrder)
+            .put("orderUpdatedAtMs", orderUpdatedAtMs)
     }
 
     companion object {
@@ -702,7 +711,9 @@ data class TaskBucket(
             tasks = tasks,
             createdAtMs = 0L,
             updatedAtMs = 0L,
-            nameUpdatedAtMs = 0L
+            nameUpdatedAtMs = 0L,
+            sortOrder = 0,
+            orderUpdatedAtMs = 0L
         )
 
         fun fromJson(json: JSONObject): TaskBucket {
@@ -725,7 +736,9 @@ data class TaskBucket(
                 tasks = parsedTasks,
                 createdAtMs = json.optLong("createdAtMs", 0L),
                 updatedAtMs = json.optLong("updatedAtMs", 0L),
-                nameUpdatedAtMs = json.optLong("nameUpdatedAtMs", 0L)
+                nameUpdatedAtMs = json.optLong("nameUpdatedAtMs", 0L),
+                sortOrder = json.optInt("sortOrder", 0),
+                orderUpdatedAtMs = json.optLong("orderUpdatedAtMs", 0L)
             )
         }
     }
@@ -746,7 +759,7 @@ data class DeletedTaskEntry(
     }
 
     fun formattedDeletedMeta(nowMs: Long): String {
-        val formatted = SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(deletedAtMs))
+        val formatted = DELETED_DATE_FMT.get()!!.format(Date(deletedAtMs))
         if (task.isPinned) {
             return "Deleted $formatted · Pinned"
         }
@@ -764,6 +777,11 @@ data class DeletedTaskEntry(
         const val RETENTION_DAYS = 30
         const val DAY_MS = 24L * 60L * 60L * 1000L
         const val RETENTION_MS = RETENTION_DAYS * DAY_MS
+
+        private val DELETED_DATE_FMT = object : ThreadLocal<SimpleDateFormat>() {
+            override fun initialValue(): SimpleDateFormat =
+                SimpleDateFormat("MMM d", Locale.getDefault())
+        }
 
         fun fromJson(json: JSONObject): DeletedTaskEntry? {
             val taskObj = json.optJSONObject("task") ?: return null
@@ -894,21 +912,25 @@ data class HotState(
             var name: String,
             var createdAtMs: Long,
             var updatedAtMs: Long,
-            var nameUpdatedAtMs: Long
+            var nameUpdatedAtMs: Long,
+            var sortOrder: Int,
+            var orderUpdatedAtMs: Long
         )
 
         val bucketMeta = linkedMapOf<String, BucketMeta>()
         for (src in listOf(this, remote)) {
             for (b in src.buckets) {
                 val bNameTs = b.effectiveNameTs()
-                val bEffUpdated = maxOf(b.updatedAtMs, b.createdAtMs, bNameTs)
+                val bEffUpdated = maxOf(b.updatedAtMs, b.createdAtMs, bNameTs, b.orderUpdatedAtMs)
                 val existing = bucketMeta[b.id]
                 if (existing == null) {
                     bucketMeta[b.id] = BucketMeta(
                         name = b.name,
                         createdAtMs = b.createdAtMs,
                         updatedAtMs = bEffUpdated,
-                        nameUpdatedAtMs = bNameTs
+                        nameUpdatedAtMs = bNameTs,
+                        sortOrder = b.sortOrder,
+                        orderUpdatedAtMs = b.orderUpdatedAtMs
                     )
                 } else {
                     if (bNameTs > existing.nameUpdatedAtMs ||
@@ -917,8 +939,19 @@ data class HotState(
                         existing.name = b.name
                         existing.nameUpdatedAtMs = bNameTs
                     }
+                    if (b.orderUpdatedAtMs > existing.orderUpdatedAtMs ||
+                        (b.orderUpdatedAtMs == existing.orderUpdatedAtMs && b.sortOrder < existing.sortOrder)
+                    ) {
+                        existing.sortOrder = b.sortOrder
+                        existing.orderUpdatedAtMs = b.orderUpdatedAtMs
+                    }
                     existing.createdAtMs = minNonZero(existing.createdAtMs, b.createdAtMs)
-                    existing.updatedAtMs = maxOf(existing.updatedAtMs, bEffUpdated, existing.nameUpdatedAtMs)
+                    existing.updatedAtMs = maxOf(
+                        existing.updatedAtMs,
+                        bEffUpdated,
+                        existing.nameUpdatedAtMs,
+                        existing.orderUpdatedAtMs
+                    )
                 }
             }
         }
@@ -1036,7 +1069,9 @@ data class HotState(
                         tasks = tasks,
                         createdAtMs = meta.createdAtMs,
                         updatedAtMs = revivedUpdated,
-                        nameUpdatedAtMs = meta.nameUpdatedAtMs
+                        nameUpdatedAtMs = meta.nameUpdatedAtMs,
+                        sortOrder = meta.sortOrder,
+                        orderUpdatedAtMs = meta.orderUpdatedAtMs
                     )
                 )
             } else {
@@ -1047,7 +1082,9 @@ data class HotState(
                         tasks = tasks,
                         createdAtMs = meta.createdAtMs,
                         updatedAtMs = meta.updatedAtMs,
-                        nameUpdatedAtMs = meta.nameUpdatedAtMs
+                        nameUpdatedAtMs = meta.nameUpdatedAtMs,
+                        sortOrder = meta.sortOrder,
+                        orderUpdatedAtMs = meta.orderUpdatedAtMs
                     )
                 )
             }
@@ -1071,7 +1108,14 @@ data class HotState(
             )
         }
 
-        mergedBuckets.sortWith(compareBy<TaskBucket>({ it.createdAtMs }, { it.id }))
+        mergedBuckets.sortWith(
+            compareBy<TaskBucket>(
+                { if (it.orderUpdatedAtMs > 0L) 0 else 1 },
+                { if (it.orderUpdatedAtMs > 0L) it.sortOrder else 0 },
+                { it.createdAtMs },
+                { it.id }
+            )
+        )
         mergedHistory.sortWith(compareByDescending<DeletedTaskEntry> { it.deletedAtMs }.thenBy { it.task.id })
 
         val mergedDelBuckets = delBucketsMap.entries

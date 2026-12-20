@@ -27,7 +27,9 @@ class RamNotesDbHelper(context: Context) :
                 name TEXT NOT NULL,
                 created_at_ms INTEGER NOT NULL DEFAULT 0,
                 updated_at_ms INTEGER NOT NULL DEFAULT 0,
-                name_updated_at_ms INTEGER NOT NULL DEFAULT 0
+                name_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                order_updated_at_ms INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -144,6 +146,8 @@ class RamNotesDbHelper(context: Context) :
         val alters = listOf(
             "ALTER TABLE buckets ADD COLUMN updated_at_ms INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE buckets ADD COLUMN name_updated_at_ms INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE buckets ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE buckets ADD COLUMN order_updated_at_ms INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE tasks ADD COLUMN title_updated_at_ms INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE tasks ADD COLUMN description_updated_at_ms INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE tasks ADD COLUMN take_time_updated_at_ms INTEGER NOT NULL DEFAULT 0",
@@ -394,7 +398,10 @@ class RamNotesDbHelper(context: Context) :
         }
 
         val buckets = mutableListOf<TaskBucket>()
-        db.rawQuery("SELECT id, name, created_at_ms, updated_at_ms, name_updated_at_ms FROM buckets ORDER BY rowid ASC", null).use { c ->
+        db.rawQuery(
+            "SELECT id, name, created_at_ms, updated_at_ms, name_updated_at_ms, sort_order, order_updated_at_ms FROM buckets ORDER BY rowid ASC",
+            null
+        ).use { c ->
             while (c.moveToNext()) {
                 val id = c.getString(0)
                 buckets.add(
@@ -404,7 +411,9 @@ class RamNotesDbHelper(context: Context) :
                         tasks = tasksByBucket.remove(id).orEmpty(),
                         createdAtMs = c.getLong(2),
                         updatedAtMs = c.getLong(3),
-                        nameUpdatedAtMs = c.getLong(4)
+                        nameUpdatedAtMs = c.getLong(4),
+                        sortOrder = c.getInt(5),
+                        orderUpdatedAtMs = c.getLong(6)
                     )
                 )
             }
@@ -479,6 +488,8 @@ class RamNotesDbHelper(context: Context) :
                     put("created_at_ms", b.createdAtMs)
                     put("updated_at_ms", b.updatedAtMs)
                     put("name_updated_at_ms", b.nameUpdatedAtMs)
+                    put("sort_order", b.sortOrder)
+                    put("order_updated_at_ms", b.orderUpdatedAtMs)
                 }
                 db.insert("buckets", null, bCv)
 
@@ -592,6 +603,6 @@ class RamNotesDbHelper(context: Context) :
 
     companion object {
         const val DB_NAME = "ram_notes.db"
-        const val DB_VERSION = 9
+        const val DB_VERSION = 10
     }
 }

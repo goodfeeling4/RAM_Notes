@@ -122,15 +122,34 @@ private class TaskBucketRemoteViewsFactory(
         views.setTextColor(R.id.widget_item_deadline, secondaryColor)
 
         views.setViewVisibility(R.id.widget_item_edit, View.GONE)
-        if (task.isPinned) {
-            views.setViewVisibility(R.id.widget_item_pin, View.VISIBLE)
-            views.setImageViewResource(
-                R.id.widget_item_pin,
-                if (useLightText) R.drawable.ic_pin_on_white else R.drawable.ic_pin_on
-            )
-        } else {
-            views.setViewVisibility(R.id.widget_item_pin, View.GONE)
+        views.setViewVisibility(R.id.widget_item_pin, View.VISIBLE)
+        views.setImageViewResource(
+            R.id.widget_item_pin,
+            when {
+                task.isPinned && useLightText -> R.drawable.ic_pin_on_white
+                task.isPinned -> R.drawable.ic_pin_on
+                useLightText -> R.drawable.ic_pin_off_white
+                else -> R.drawable.ic_pin_off
+            }
+        )
+        views.setContentDescription(
+            R.id.widget_item_pin,
+            if (task.isPinned) "Unpin task" else "Pin task"
+        )
+        val pinFillIn = Intent().apply {
+            putExtra(RamNotesWidgetProvider.EXTRA_SUB_ACTION, RamNotesWidgetProvider.SUB_ACTION_TOGGLE_PIN)
+            putExtra(RamNotesWidgetProvider.EXTRA_BUCKET_ID, currentBucketId)
+            putExtra(RamNotesWidgetProvider.EXTRA_TASK_ID, task.id)
         }
+        views.setOnClickFillInIntent(R.id.widget_item_pin, pinFillIn)
+
+        val editFillIn = Intent().apply {
+            putExtra(RamNotesWidgetProvider.EXTRA_SUB_ACTION, RamNotesWidgetProvider.SUB_ACTION_EDIT_TASK)
+            putExtra(RamNotesWidgetProvider.EXTRA_BUCKET_ID, currentBucketId)
+            putExtra(RamNotesWidgetProvider.EXTRA_TASK_ID, task.id)
+        }
+        views.setOnClickFillInIntent(R.id.widget_item_text_tap, editFillIn)
+
         views.setViewVisibility(
             R.id.widget_item_important_dot,
             if (task.isImportant) View.VISIBLE else View.GONE
@@ -150,6 +169,7 @@ private class TaskBucketRemoteViewsFactory(
                 views.setViewVisibility(R.id.widget_item_subnotes, View.VISIBLE)
                 views.setTextViewText(R.id.widget_item_subnotes, task.description)
                 views.setTextColor(R.id.widget_item_subnotes, secondaryColor)
+                views.setOnClickFillInIntent(R.id.widget_item_subnotes, editFillIn)
             } else {
                 views.setViewVisibility(R.id.widget_item_subnotes, View.GONE)
             }
@@ -242,7 +262,20 @@ private class TaskBucketRemoteViewsFactory(
             putExtra(RamNotesWidgetProvider.EXTRA_TASK_ID, parent.id)
             putExtra(RamNotesWidgetProvider.EXTRA_SUBTASK_ID, subTask.id)
         }
-        views.setOnClickFillInIntent(R.id.widget_subtask_row, toggleSubTaskFillIn)
+        views.setOnClickFillInIntent(R.id.widget_subtask_toggle_tap, toggleSubTaskFillIn)
+
+        views.setViewVisibility(R.id.widget_subtask_edit, View.VISIBLE)
+        views.setImageViewResource(
+            R.id.widget_subtask_edit,
+            if (useLightText) R.drawable.ic_edit_white else R.drawable.ic_edit
+        )
+        val editSubTaskFillIn = Intent().apply {
+            putExtra(RamNotesWidgetProvider.EXTRA_SUB_ACTION, RamNotesWidgetProvider.SUB_ACTION_EDIT_TASK)
+            putExtra(RamNotesWidgetProvider.EXTRA_BUCKET_ID, currentBucketId)
+            putExtra(RamNotesWidgetProvider.EXTRA_TASK_ID, parent.id)
+            putExtra(RamNotesWidgetProvider.EXTRA_SUBTASK_ID, subTask.id)
+        }
+        views.setOnClickFillInIntent(R.id.widget_subtask_edit, editSubTaskFillIn)
 
         return views
     }

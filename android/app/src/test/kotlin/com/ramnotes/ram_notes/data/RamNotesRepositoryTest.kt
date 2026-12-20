@@ -812,4 +812,103 @@ class RamNotesRepositoryTest {
         repo.recordTimerUsage(45)
         assertEquals(15 to 45, repo.getLastAndCurrentTimerMinutes())
     }
+
+    @Test
+    fun subtasks_editTitleAndTime_preservesIdDoneAndCreatedTimestamp() {
+        val deadline = nowMs + 2L * 86_400_000L
+        val added = repo.addTask(
+            title = "Ship feature",
+            takeTimeMinutes = 60,
+            manualTakeTime = true,
+            deadlineAtMs = deadline,
+            subtasks = listOf(
+                SubTask(id = "", title = "Write code", takeTimeMinutes = 20),
+                SubTask(id = "", title = "Verify", takeTimeMinutes = 10)
+            )
+        )
+        val task = added.orderedTasks.first()
+        val verifySub = task.orderedSubTasks.first { it.title == "Verify" }
+        val writeSub = task.orderedSubTasks.first { it.title == "Write code" }
+        val origCreated = verifySub.createdAtMs
+
+        advanceMinutes(5)
+        val afterCheck = repo.toggleSubTaskDone(task.id, verifySub.id).orderedTasks.first()
+        val checkedVerify = afterCheck.subtasks.first { it.id == verifySub.id }
+        val origDoneTs = checkedVerify.doneUpdatedAtMs
+        assertTrue(checkedVerify.done)
+
+        advanceMinutes(5)
+        val editedSubs = listOf(
+            writeSub,
+            checkedVerify.copy(title = "Verify on device", takeTimeMinutes = 25)
+        )
+        val updated = repo.updateTask(
+            taskId = task.id,
+            title = task.title,
+            description = task.description,
+            takeTimeMinutes = task.takeTimeMinutes,
+            manualTakeTime = task.manualTakeTime,
+            deadlineAtMs = task.deadlineAtMs,
+            subtasks = editedSubs
+        ).orderedTasks.first()
+
+        assertEquals(2, updated.subtasks.size)
+        assertTrue(updated.deletedSubtasks.isEmpty())
+        val updatedVerify = updated.subtasks.first { it.id == verifySub.id }
+        assertEquals("Verify on device", updatedVerify.title)
+        assertEquals(25, updatedVerify.takeTimeMinutes)
+        assertTrue(updatedVerify.done)
+        assertEquals(origCreated, updatedVerify.createdAtMs)
+        assertEquals(origDoneTs, updatedVerify.doneUpdatedAtMs)
+        assertEquals(nowMs, updatedVerify.titleUpdatedAtMs)
+        assertEquals(nowMs, updatedVerify.takeTimeUpdatedAtMs)
+    }
+
+    @Test
+    fun reorderBuckets_persistsAndSurvivesMerge() {
+        val defaultId = repo.loadState().buckets.first().id
+        repo.renameBucket(defaultId, "First")
+        advanceMinutes(1)
+        val (_, second) = repo.createBucket("Second")
+        advanceMinutes(1)
+        val (_, third) = repo.createBucket("Third")
+
+        assertEquals(listOf("First", "Second", "Third"), repo.loadState().buckets.map { it.name })
+
+        // Same order is a no-op
+        assertEquals(
+            listOf("First", "Second", "Third"),
+            repo.reorderBuckets(listOf(defaultId, second.id, third.id)).buckets.map { it.name }
+        )
+
+        // Drag Third to top -> [Third, First, Second]
+        advanceMinutes(1)
+        val afterReorder = repo.reorderBuckets(listOf(third.id, defaultId, second.id))
+        assertEquals(listOf("Third", "First", "Second"), afterReorder.buckets.map { it.name })
+
+        // Persists across reload
+        val reloaded = HotStateStore(tempDir) { nowMs }.read()
+        assertEquals(listOf("Third", "First", "Second"), reloaded.buckets.map { it.name })
+
+        // Merging with an older remote state (createdAt order, no explicit sortOrder) preserves local order
+        val staleRemote = HotState(
+            buckets = listOf(
+                TaskBucket(id = defaultId, name = "First", createdAtMs = 1L, updatedAtMs = 1L),
+                TaskBucket(id = second.id, name = "Second", createdAtMs = 2L, updatedAtMs = 2L),
+                TaskBucket(id = third.id, name = "Third", createdAtMs = 3L, updatedAtMs = 3L)
+            )
+        )
+        val merged = reloaded.mergeWith(staleRemote, nowMs)
+        assertEquals(listOf("Third", "First", "Second"), merged.buckets.map { it.name })
+
+        // Partial id list preserves any unmentioned bucket at the end
+        advanceMinutes(1)
+        val afterPartial = repo.reorderBuckets(listOf(second.id))
+        assertEquals(listOf("Second", "Third", "First"), afterPartial.buckets.map { it.name })
+
+        // Newly added bucket appends at the bottom
+        advanceMinutes(1)
+        val afterCreate = repo.createBucket("Fourth").first
+        assertEquals(listOf("Second", "Third", "First", "Fourth"), afterCreate.buckets.map { it.name })
+    }
 }

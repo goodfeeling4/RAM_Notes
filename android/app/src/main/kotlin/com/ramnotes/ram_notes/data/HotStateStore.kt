@@ -17,6 +17,9 @@ class HotStateStore(
 ) {
     private val listeners = CopyOnWriteArraySet<(HotState) -> Unit>()
 
+    @Volatile
+    private var cachedState: HotState? = null
+
     fun addListener(listener: (HotState) -> Unit) {
         listeners.add(listener)
     }
@@ -102,20 +105,31 @@ class HotStateStore(
     }
 
     fun read(): HotState {
+        cachedState?.let { return it }
         return withFileLock {
-            readHotLocked()
+            cachedState ?: readHotLocked().also { cachedState = it }
         }
     }
 
     fun update(transform: (HotState, Long) -> HotState): HotState {
+        var changed = false
         val updated = withFileLock {
             val nowMs = nowProvider()
-            val base = readHotLocked()
+            val base = cachedState ?: readHotLocked()
             val next = transform(base, nowMs)
-            writeHotLocked(next)
-            next
+            if (next == base) {
+                cachedState = base
+                base
+            } else {
+                writeHotLocked(next)
+                cachedState = next
+                changed = true
+                next
+            }
         }
-        notifyListeners(updated)
+        if (changed) {
+            notifyListeners(updated)
+        }
         return updated
     }
 

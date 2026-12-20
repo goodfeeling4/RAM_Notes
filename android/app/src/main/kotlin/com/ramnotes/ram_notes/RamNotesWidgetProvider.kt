@@ -51,6 +51,34 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
                             repo.toggleTaskSubNotes(taskId, bucketId = bucketId)
                         }
                     }
+                    SUB_ACTION_TOGGLE_PIN -> {
+                        val taskId = intent.getStringExtra(EXTRA_TASK_ID).orEmpty()
+                        if (taskId.isNotEmpty()) {
+                            repo.toggleTaskPinned(taskId, bucketId = bucketId)
+                        }
+                    }
+                    SUB_ACTION_EDIT_TASK -> {
+                        val taskId = intent.getStringExtra(EXTRA_TASK_ID).orEmpty()
+                        val subTaskId = intent.getStringExtra(EXTRA_SUBTASK_ID)
+                        if (taskId.isNotEmpty()) {
+                            val editIntent = Intent(context, QuickCaptureActivity::class.java).apply {
+                                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                                data = Uri.parse(
+                                    if (!subTaskId.isNullOrBlank()) {
+                                        "ramnotes://widget/edit/$taskId/$subTaskId"
+                                    } else {
+                                        "ramnotes://widget/edit/$taskId"
+                                    }
+                                )
+                                putExtra(QuickCaptureActivity.EXTRA_BUCKET_ID, bucketId)
+                                putExtra(QuickCaptureActivity.EXTRA_EDIT_TASK_ID, taskId)
+                                if (!subTaskId.isNullOrBlank()) {
+                                    putExtra(QuickCaptureActivity.EXTRA_EDIT_SUBTASK_ID, subTaskId)
+                                }
+                            }
+                            context.startActivity(editIntent)
+                        }
+                    }
                     SUB_ACTION_DELETE_TASK -> {
                         val taskId = intent.getStringExtra(EXTRA_TASK_ID).orEmpty()
                         if (taskId.isNotEmpty()) {
@@ -90,6 +118,8 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
         const val EXTRA_SUBTASK_ID = "extra_subtask_id"
 
         const val SUB_ACTION_TOGGLE_SUBNOTES = "toggle_subnotes"
+        const val SUB_ACTION_TOGGLE_PIN = "toggle_pin"
+        const val SUB_ACTION_EDIT_TASK = "edit_task"
         const val SUB_ACTION_DELETE_TASK = "delete_task"
         const val SUB_ACTION_TOGGLE_SUBTASK = "toggle_subtask"
 

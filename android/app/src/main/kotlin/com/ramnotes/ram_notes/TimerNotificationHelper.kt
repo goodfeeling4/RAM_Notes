@@ -31,6 +31,9 @@ object TimerNotificationHelper {
     private const val NOTIFICATION_ID = 4748
     private const val WAVE_BITMAP_WIDTH = 720
     private const val WAVE_BITMAP_HEIGHT = 128
+    private const val WAVE_TICK_STEPS = 80
+    private const val MIN_TICK_INTERVAL_MS = 15_000L
+    private const val MAX_TICK_INTERVAL_MS = 30_000L
 
     // Distinct micro-badge colors (high contrast inside the translucent dark badge pill)
     private const val COLOR_REMAINING_TIME = 0xFF7DD3FC.toInt() // Sky cyan
@@ -65,7 +68,7 @@ object TimerNotificationHelper {
         val isDone = frac <= 0.002f || timer.isCompleted(nowMs)
         val isDark = isNightMode(context)
         val zoneId = TimerColorWave.zoneIdForFraction(if (isDone) 0f else frac)
-        val edgeStep = (frac * WAVE_BITMAP_WIDTH).toInt()
+        val edgeStep = (frac * WAVE_TICK_STEPS).toInt()
         val staticSecKey = if (timer.isRunning && !isDone) -1 else timer.effectiveRemainingSeconds(nowMs)
         val renderKey = "$zoneId:${timer.durationMinutes}:$edgeStep:${timer.isRunning}:$isDone:$isDark:$staticSecKey"
 
@@ -288,9 +291,10 @@ object TimerNotificationHelper {
         val remainingMs = (endsAtMs - nowMs).coerceAtLeast(0L)
         if (remainingMs <= 0L) return
 
-        // Aim for ~1px movement per update, clamped to 1s–2.5s so motion is smooth and lag-free.
-        val msPerPixel = (timer.totalSeconds * 1000L) / WAVE_BITMAP_WIDTH
-        val intervalMs = msPerPixel.coerceIn(1_000L, 2_500L)
+        // Quantized step updates (15s–30s) cut AlarmManager wakeups & bitmap redraws drastically;
+        // the live Chronometer keeps the digital countdown ticking every second at 0% app CPU.
+        val msPerStep = (timer.totalSeconds * 1000L) / WAVE_TICK_STEPS
+        val intervalMs = msPerStep.coerceIn(MIN_TICK_INTERVAL_MS, MAX_TICK_INTERVAL_MS)
         val delayMs = minOf(intervalMs, remainingMs)
         val triggerAtElapsed = SystemClock.elapsedRealtime() + delayMs
 

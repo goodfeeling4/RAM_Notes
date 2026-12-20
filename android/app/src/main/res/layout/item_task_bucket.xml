@@ -15,28 +15,47 @@
 
         <!-- Header: Editable Bucket Name centered at top of the bucket -->
         <FrameLayout
+            android:id="@+id/bucket_header_bar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:minHeight="34dp"
             android:paddingBottom="8dp">
 
-            <ImageButton
-                android:id="@+id/btn_bucket_pin_widget"
-                android:layout_width="30dp"
-                android:layout_height="30dp"
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
                 android:layout_gravity="start|center_vertical"
-                android:background="?android:attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Add home screen widget for this bucket"
-                android:padding="5dp"
-                android:src="@drawable/ic_widgets" />
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <ImageButton
+                    android:id="@+id/btn_bucket_drag_handle"
+                    android:layout_width="24dp"
+                    android:layout_height="30dp"
+                    android:alpha="0.7"
+                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Drag to reorder bucket"
+                    android:padding="2dp"
+                    android:src="@drawable/ic_drag_handle"
+                    android:visibility="gone" />
+
+                <ImageButton
+                    android:id="@+id/btn_bucket_pin_widget"
+                    android:layout_width="30dp"
+                    android:layout_height="30dp"
+                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Add home screen widget for this bucket"
+                    android:padding="5dp"
+                    android:src="@drawable/ic_widgets" />
+            </LinearLayout>
 
             <LinearLayout
                 android:id="@+id/bucket_title_display"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_gravity="center"
-                android:layout_marginStart="38dp"
-                android:layout_marginEnd="38dp"
+                android:layout_marginStart="58dp"
+                android:layout_marginEnd="58dp"
                 android:background="?android:attr/selectableItemBackground"
                 android:gravity="center"
                 android:orientation="horizontal"
@@ -72,7 +91,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_gravity="center"
-                android:layout_marginStart="36dp"
+                android:layout_marginStart="58dp"
                 android:layout_marginEnd="36dp"
                 android:gravity="center"
                 android:orientation="horizontal"

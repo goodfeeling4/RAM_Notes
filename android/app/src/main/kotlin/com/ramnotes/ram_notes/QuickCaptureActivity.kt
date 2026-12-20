@@ -5,76 +5,148 @@ import android.content.Context
 import android.os.Build
 import android.os.Bundle
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
+import android.widget.Toast
 import com.ramnotes.ram_notes.data.RamNotesRepository
+import com.ramnotes.ram_notes.data.TaskNote
 
 /**
- * Translucent floating add-task overlay launched by a bucket widget `+` button or Quick Settings tile.
+ * Translucent floating add/edit-task overlay launched by a bucket widget `+` button,
+ * tapping a widget task/subtask to edit without opening the main app, or Quick Settings tile.
  */
 class QuickCaptureActivity : Activity() {
 
     private lateinit var binder: TaskFormBinder
+    private var editingTask: TaskNote? = null
+    private var editingBucketId: String? = null
     private var submitted = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        val repo = RamNotesRepository.getInstance(applicationContext)
+        val state = repo.loadState()
+        val editTaskId = intent.getStringExtra(EXTRA_EDIT_TASK_ID)
+        val editSubTaskId = intent.getStringExtra(EXTRA_EDIT_SUBTASK_ID)
+        val requestedBucketId = intent.getStringExtra(EXTRA_BUCKET_ID)
+
+        if (!editTaskId.isNullOrBlank()) {
+            val ownerBucket = state.findBucketContainingTask(editTaskId)
+            val foundTask = ownerBucket?.tasks?.firstOrNull { it.id == editTaskId }
+            if (ownerBucket == null || foundTask == null) {
+                Toast.makeText(this, "Task no longer exists", Toast.LENGTH_SHORT).show()
+                closeOverlay()
+                return
+            }
+            editingTask = foundTask
+            editingBucketId = ownerBucket.id
+        }
+
+        val isEditing = editingTask != null
+        val isEditingSubtask = isEditing && !editSubTaskId.isNullOrBlank()
+        val initialSoftState = if (!isEditing || isEditingSubtask) {
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
+        } else {
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN
+        }
         @Suppress("DEPRECATION")
-        window.setSoftInputMode(
-            WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or
-                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-        )
+        window.setSoftInputMode(initialSoftState or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         setContentView(R.layout.activity_quick_capture)
 
         val scrim = findViewById<View>(R.id.quick_capture_scrim)
         val formView = findViewById<View>(R.id.quick_capture_form)
+        val actionsBar = findViewById<View>(R.id.quick_capture_actions)
         val cancelBtn = findViewById<View>(R.id.quick_capture_cancel)
         val saveBtn = findViewById<View>(R.id.quick_capture_save)
-
-        val repo = RamNotesRepository.getInstance(applicationContext)
-        val state = repo.loadState()
-        val initialBucketId = intent.getStringExtra(EXTRA_BUCKET_ID)
 
         binder = TaskFormBinder(
             context = this,
             rootView = formView,
-            existing = null,
+            existing = editingTask,
             buckets = state.buckets,
-            initialBucketId = initialBucketId
+            initialBucketId = editingBucketId ?: requestedBucketId,
+            initialEditSubTaskId = editSubTaskId
         )
+
+        scrim.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            if (scrim.height <= 0 || actionsBar.height <= 0) return@addOnLayoutChangeListener
+            val maxFormHeight = (
+                scrim.height - scrim.paddingTop - scrim.paddingBottom - actionsBar.height
+                ).coerceAtLeast(0)
+            if (maxFormHeight <= 0) return@addOnLayoutChangeListener
+            val lp = formView.layoutParams ?: return@addOnLayoutChangeListener
+            val widthSpec = View.MeasureSpec.makeMeasureSpec(
+                (scrim.width - scrim.paddingStart - scrim.paddingEnd).coerceAtLeast(0),
+                View.MeasureSpec.EXACTLY
+            )
+            val heightSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            formView.measure(widthSpec, heightSpec)
+            val desired = if (formView.measuredHeight > maxFormHeight) {
+                maxFormHeight
+            } else {
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            }
+            if (lp.height != desired) {
+                lp.height = desired
+                formView.layoutParams = lp
+            }
+        }
 
         scrim.setOnClickListener { closeOverlay() }
         cancelBtn.setOnClickListener { closeOverlay() }
         saveBtn.setOnClickListener { submitAndClose() }
 
-        binder.titleInput.requestFocus()
-        binder.titleInput.post { showKeyboard() }
+        if (!isEditing) {
+            binder.titleInput.requestFocus()
+            binder.titleInput.post { showKeyboard(binder.titleInput) }
+        } else if (isEditingSubtask) {
+            binder.subtaskTitleInput.post { showKeyboard(binder.subtaskTitleInput) }
+        }
     }
 
-    private fun showKeyboard() {
+    private fun showKeyboard(target: View) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.insetsController?.show(WindowInsets.Type.ime())
         }
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-        imm?.showSoftInput(binder.titleInput, InputMethodManager.SHOW_IMPLICIT)
+        imm?.showSoftInput(target, InputMethodManager.SHOW_IMPLICIT)
     }
 
     private fun submitAndClose() {
         if (submitted) return
         val form = binder.readFormOrNull() ?: return
         submitted = true
-        RamNotesRepository.getInstance(applicationContext).addTask(
-            title = form.title,
-            description = form.description,
-            takeTimeMinutes = form.takeTimeMinutes,
-            manualTakeTime = form.manualTakeTime,
-            deadlineAtMs = form.deadlineAtMs,
-            subtasks = form.subtasks,
-            bucketId = form.bucketId,
-            isImportant = form.isImportant,
-            isPinned = form.isPinned
-        )
+        val repo = RamNotesRepository.getInstance(applicationContext)
+        val existing = editingTask
+        if (existing == null) {
+            repo.addTask(
+                title = form.title,
+                description = form.description,
+                takeTimeMinutes = form.takeTimeMinutes,
+                manualTakeTime = form.manualTakeTime,
+                deadlineAtMs = form.deadlineAtMs,
+                subtasks = form.subtasks,
+                bucketId = form.bucketId,
+                isImportant = form.isImportant,
+                isPinned = form.isPinned
+            )
+        } else {
+            repo.updateTask(
+                taskId = existing.id,
+                title = form.title,
+                description = form.description,
+                takeTimeMinutes = form.takeTimeMinutes,
+                manualTakeTime = form.manualTakeTime,
+                deadlineAtMs = form.deadlineAtMs,
+                subtasks = form.subtasks,
+                targetBucketId = form.bucketId ?: editingBucketId,
+                isImportant = form.isImportant,
+                isPinned = form.isPinned
+            )
+        }
         closeOverlay()
     }
 
@@ -90,5 +162,7 @@ class QuickCaptureActivity : Activity() {
 
     companion object {
         const val EXTRA_BUCKET_ID = "extra_bucket_id"
+        const val EXTRA_EDIT_TASK_ID = "extra_edit_task_id"
+        const val EXTRA_EDIT_SUBTASK_ID = "extra_edit_subtask_id"
     }
 }

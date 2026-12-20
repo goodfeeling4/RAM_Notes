@@ -16,6 +16,7 @@ pub fn open_task_editor(
     buckets: &[TaskBucket],
     initial_bucket_id: &str,
     existing: Option<TaskNote>,
+    initial_edit_subtask_id: Option<String>,
     on_save: Rc<dyn Fn(String, TaskNote)>,
 ) {
     let is_edit = existing.is_some();
@@ -218,9 +219,14 @@ pub fn open_task_editor(
 
     let add_sub_btn = Button::with_label("+ Add");
     add_sub_btn.add_css_class("pill-btn");
+    let cancel_edit_sub_btn = Button::with_label("✕");
+    cancel_edit_sub_btn.add_css_class("icon-btn");
+    cancel_edit_sub_btn.set_tooltip_text(Some("Cancel editing subtask"));
+    cancel_edit_sub_btn.set_visible(false);
     add_sub_row.append(&sub_title_entry);
     add_sub_row.append(&sub_time_dropdown);
     add_sub_row.append(&add_sub_btn);
+    add_sub_row.append(&cancel_edit_sub_btn);
     root.append(&add_sub_row);
 
     // 6. Deadline section
@@ -404,20 +410,34 @@ pub fn open_task_editor(
         }
     };
 
+    let editing_subtask_id: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let preferred_sub_minutes: Rc<RefCell<Option<u32>>> = Rc::new(RefCell::new(None));
+
     let sync_constraints: Rc<dyn Fn()> = {
         let is_main_manual = is_main_manual.clone();
         let draft_subtasks = draft_subtasks.clone();
+        let editing_subtask_id = editing_subtask_id.clone();
+        let preferred_sub_minutes = preferred_sub_minutes.clone();
         let main_time_options = main_time_options.clone();
         let last_valid_main = last_valid_main.clone();
         let suppress_main_signal = suppress_main_signal.clone();
         let take_time_dropdown = take_time_dropdown.clone();
         let sub_time_options = sub_time_options.clone();
         let sub_time_dropdown = sub_time_dropdown.clone();
+        let sub_title_entry = sub_title_entry.clone();
+        let add_sub_btn = add_sub_btn.clone();
 
         Rc::new(move || {
+            let active_edit_id = editing_subtask_id.borrow().clone();
             let subs_sum: u32 = draft_subtasks
                 .borrow()
                 .iter()
+                .map(|s| s.take_time_minutes)
+                .sum();
+            let other_subs_sum: u32 = draft_subtasks
+                .borrow()
+                .iter()
+                .filter(|s| active_edit_id.as_deref() != Some(s.id.as_str()))
                 .map(|s| s.take_time_minutes)
                 .sum();
 
@@ -443,11 +463,21 @@ pub fn open_task_editor(
             }
 
             let main_mins = *last_valid_main.borrow();
-            let remaining = main_mins.saturating_sub(subs_sum);
+            let remaining = main_mins.saturating_sub(other_subs_sum);
+            let preferred = preferred_sub_minutes.borrow_mut().take();
+            let base_opts = {
+                let mut opts = TAKE_TIME_PRESETS.to_vec();
+                if let Some(pref) = preferred {
+                    if pref > 0 && !opts.contains(&pref) {
+                        opts.push(pref);
+                        opts.sort_unstable();
+                    }
+                }
+                opts
+            };
             let allowed: Vec<u32> = if *is_main_manual.borrow() {
-                let filtered: Vec<u32> = TAKE_TIME_PRESETS
-                    .iter()
-                    .copied()
+                let filtered: Vec<u32> = base_opts
+                    .into_iter()
                     .filter(|&m| m <= remaining)
                     .collect();
                 if filtered.is_empty() {
@@ -456,8 +486,31 @@ pub fn open_task_editor(
                     filtered
                 }
             } else {
-                TAKE_TIME_PRESETS.to_vec()
+                base_opts
             };
+
+            let max_reached = *is_main_manual.borrow() && allowed == vec![0];
+            sub_time_dropdown.set_sensitive(!max_reached);
+            add_sub_btn.set_sensitive(!max_reached);
+            if active_edit_id.is_some() {
+                if *is_main_manual.borrow() {
+                    sub_title_entry.set_placeholder_text(Some(&format!(
+                        "Edit subtask ({} max)...",
+                        format_minutes_label(remaining)
+                    )));
+                } else {
+                    sub_title_entry.set_placeholder_text(Some("Edit subtask..."));
+                }
+            } else if max_reached {
+                sub_title_entry.set_placeholder_text(Some("Max main time reached"));
+            } else if *is_main_manual.borrow() {
+                sub_title_entry.set_placeholder_text(Some(&format!(
+                    "Add subtask ({} left)...",
+                    format_minutes_label(remaining)
+                )));
+            } else {
+                sub_title_entry.set_placeholder_text(Some("Add subtask..."));
+            }
 
             *sub_time_options.borrow_mut() = allowed.clone();
             let labels: Vec<String> = allowed
@@ -472,21 +525,79 @@ pub fn open_task_editor(
                 .collect();
             let refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
             sub_time_dropdown.set_model(Some(&StringList::new(&refs)));
+            let target_mins = preferred.unwrap_or(DEFAULT_SUBTASK_MINUTES);
             let idx = allowed
                 .iter()
-                .position(|&m| m == DEFAULT_SUBTASK_MINUTES)
-                .unwrap_or(0) as u32;
+                .position(|&m| m == target_mins)
+                .or_else(|| allowed.iter().position(|&m| m == DEFAULT_SUBTASK_MINUTES))
+                .unwrap_or(allowed.len().saturating_sub(1)) as u32;
             sub_time_dropdown.set_selected(idx);
         })
     };
 
     let render_subtasks: Rc<dyn Fn()> = Rc::new(|| {});
     let _ = render_subtasks;
-    // Use Rc<RefCell<Option<Rc<dyn Fn()>>>> for self-referential delete button callbacks
+    // Use Rc<RefCell<Option<Rc<dyn Fn()>>>> for self-referential edit/delete button callbacks
     let render_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+
+    let begin_edit_subtask: Rc<dyn Fn(SubTask)> = {
+        let editing_subtask_id = editing_subtask_id.clone();
+        let preferred_sub_minutes = preferred_sub_minutes.clone();
+        let sub_title_entry = sub_title_entry.clone();
+        let add_sub_btn = add_sub_btn.clone();
+        let cancel_edit_sub_btn = cancel_edit_sub_btn.clone();
+        let error_lbl = error_lbl.clone();
+        let sync_constraints = sync_constraints.clone();
+        let render_slot = render_slot.clone();
+
+        Rc::new(move |sub: SubTask| {
+            *editing_subtask_id.borrow_mut() = Some(sub.id.clone());
+            *preferred_sub_minutes.borrow_mut() = Some(sub.take_time_minutes);
+            sub_title_entry.set_text(&sub.title);
+            sub_title_entry.set_position(-1);
+            add_sub_btn.set_label("Save");
+            cancel_edit_sub_btn.set_visible(true);
+            error_lbl.set_visible(false);
+            sync_constraints();
+            if let Some(cb) = render_slot.borrow().as_ref() {
+                cb();
+            }
+            sub_title_entry.grab_focus();
+        })
+    };
+
+    let cancel_edit_subtask: Rc<dyn Fn()> = {
+        let editing_subtask_id = editing_subtask_id.clone();
+        let preferred_sub_minutes = preferred_sub_minutes.clone();
+        let sub_title_entry = sub_title_entry.clone();
+        let add_sub_btn = add_sub_btn.clone();
+        let cancel_edit_sub_btn = cancel_edit_sub_btn.clone();
+        let error_lbl = error_lbl.clone();
+        let sync_constraints = sync_constraints.clone();
+        let render_slot = render_slot.clone();
+
+        Rc::new(move || {
+            *editing_subtask_id.borrow_mut() = None;
+            *preferred_sub_minutes.borrow_mut() = None;
+            sub_title_entry.set_text("");
+            add_sub_btn.set_label("+ Add");
+            cancel_edit_sub_btn.set_visible(false);
+            error_lbl.set_visible(false);
+            sync_constraints();
+            if let Some(cb) = render_slot.borrow().as_ref() {
+                cb();
+            }
+        })
+    };
+
     {
         let draft_subtasks = draft_subtasks.clone();
         let subtasks_list = subtasks_list.clone();
+        let editing_subtask_id = editing_subtask_id.clone();
+        let begin_edit_subtask = begin_edit_subtask.clone();
+        let sub_title_entry = sub_title_entry.clone();
+        let add_sub_btn = add_sub_btn.clone();
+        let cancel_edit_sub_btn = cancel_edit_sub_btn.clone();
         let sync_constraints = sync_constraints.clone();
         let render_slot_c = render_slot.clone();
 
@@ -494,12 +605,16 @@ pub fn open_task_editor(
             while let Some(child) = subtasks_list.first_child() {
                 subtasks_list.remove(&child);
             }
+            let active_id = editing_subtask_id.borrow().clone();
             let subs = draft_subtasks.borrow().clone();
             for sub in subs {
                 let row = GtkBox::new(Orientation::Horizontal, 6);
                 row.add_css_class("subtask-row");
                 if sub.done {
                     row.add_css_class("subtask-done");
+                }
+                if active_id.as_deref() == Some(sub.id.as_str()) {
+                    row.add_css_class("subtask-input");
                 }
                 let lbl = Label::new(Some(&sub.title));
                 lbl.set_hexpand(true);
@@ -509,14 +624,35 @@ pub fn open_task_editor(
                 let badge = Label::new(Some(&sub.formatted_take_time()));
                 badge.add_css_class("time-badge");
 
+                let edit_btn = Button::with_label("✎");
+                edit_btn.add_css_class("icon-btn");
+                edit_btn.set_tooltip_text(Some("Edit subtask"));
+                {
+                    let sub_c = sub.clone();
+                    let begin_c = begin_edit_subtask.clone();
+                    edit_btn.connect_clicked(move |_| {
+                        begin_c(sub_c.clone());
+                    });
+                }
+
                 let del_btn = Button::with_label("✕");
                 del_btn.add_css_class("icon-btn");
                 let sub_id = sub.id.clone();
                 let draft_c = draft_subtasks.clone();
+                let edit_id_c = editing_subtask_id.clone();
+                let entry_c = sub_title_entry.clone();
+                let add_btn_c = add_sub_btn.clone();
+                let cancel_btn_c = cancel_edit_sub_btn.clone();
                 let sync_c = sync_constraints.clone();
                 let slot_c = render_slot_c.clone();
                 del_btn.connect_clicked(move |_| {
                     draft_c.borrow_mut().retain(|s| s.id != sub_id);
+                    if edit_id_c.borrow().as_deref() == Some(sub_id.as_str()) {
+                        *edit_id_c.borrow_mut() = None;
+                        entry_c.set_text("");
+                        add_btn_c.set_label("+ Add");
+                        cancel_btn_c.set_visible(false);
+                    }
                     sync_c();
                     if let Some(cb) = slot_c.borrow().as_ref() {
                         cb();
@@ -525,6 +661,7 @@ pub fn open_task_editor(
 
                 row.append(&lbl);
                 row.append(&badge);
+                row.append(&edit_btn);
                 row.append(&del_btn);
                 subtasks_list.append(&row);
             }
@@ -534,6 +671,16 @@ pub fn open_task_editor(
     sync_constraints();
     if let Some(cb) = render_slot.borrow().as_ref() {
         cb();
+    }
+    if let Some(target_id) = initial_edit_subtask_id.as_deref() {
+        let maybe_sub = draft_subtasks
+            .borrow()
+            .iter()
+            .find(|s| s.id == target_id)
+            .cloned();
+        if let Some(sub) = maybe_sub {
+            begin_edit_subtask(sub);
+        }
     }
 
     {
@@ -587,6 +734,9 @@ pub fn open_task_editor(
         let sub_time_options = sub_time_options.clone();
         let is_main_manual = is_main_manual.clone();
         let draft_subtasks = draft_subtasks.clone();
+        let editing_subtask_id = editing_subtask_id.clone();
+        let add_sub_btn = add_sub_btn.clone();
+        let cancel_edit_sub_btn = cancel_edit_sub_btn.clone();
         let error_lbl = error_lbl.clone();
         let sync_constraints = sync_constraints.clone();
         let render_slot = render_slot.clone();
@@ -594,8 +744,14 @@ pub fn open_task_editor(
 
         Rc::new(move || {
             let title = sub_title_entry.text().trim().to_string();
-            if title.is_empty() {
+            let active_edit_id = editing_subtask_id.borrow().clone();
+            if active_edit_id.is_none() && title.is_empty() {
                 return true;
+            }
+            if active_edit_id.is_some() && title.is_empty() {
+                error_lbl.set_text("Enter a subtask title");
+                error_lbl.set_visible(true);
+                return false;
             }
             let chosen_mins = *sub_time_options
                 .borrow()
@@ -604,6 +760,7 @@ pub fn open_task_editor(
             let current_sum: u32 = draft_subtasks
                 .borrow()
                 .iter()
+                .filter(|s| active_edit_id.as_deref() != Some(s.id.as_str()))
                 .map(|s| s.take_time_minutes)
                 .sum();
             let main_mins = selected_main_minutes();
@@ -623,14 +780,25 @@ pub fn open_task_editor(
             error_lbl.set_visible(false);
             {
                 let mut subs = draft_subtasks.borrow_mut();
-                subs.push(SubTask {
-                    id: new_id("sub"),
-                    title,
-                    take_time_minutes: chosen_mins.max(1),
-                    done: false,
-                    created_at_ms: now_ms(),
-                    ..Default::default()
-                });
+                if let Some(edit_id) = active_edit_id {
+                    if let Some(target) = subs.iter_mut().find(|s| s.id == edit_id) {
+                        target.title = title;
+                        target.take_time_minutes = chosen_mins.max(1);
+                        target.updated_at_ms = now_ms();
+                    }
+                    *editing_subtask_id.borrow_mut() = None;
+                    add_sub_btn.set_label("+ Add");
+                    cancel_edit_sub_btn.set_visible(false);
+                } else {
+                    subs.push(SubTask {
+                        id: new_id("sub"),
+                        title,
+                        take_time_minutes: chosen_mins.max(1),
+                        done: false,
+                        created_at_ms: now_ms(),
+                        ..Default::default()
+                    });
+                }
                 sort_subtasks_in_place(&mut subs);
             }
             sub_title_entry.set_text("");
@@ -641,6 +809,13 @@ pub fn open_task_editor(
             true
         })
     };
+
+    {
+        let cancel = cancel_edit_subtask.clone();
+        cancel_edit_sub_btn.connect_clicked(move |_| {
+            cancel();
+        });
+    }
 
     {
         let append = append_pending_subtask.clone();

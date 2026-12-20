@@ -143,6 +143,7 @@ class DeletedHistoryActivity : Activity() {
         val addTaskBtn = card.findViewById<View>(R.id.btn_bucket_add_task)
 
         pinWidgetBtn.visibility = View.GONE
+        card.findViewById<View>(R.id.btn_bucket_drag_handle).visibility = View.GONE
         titleEditIcon.visibility = View.GONE
         addTaskBtn.visibility = View.GONE
         emptyBucketView.visibility = View.GONE
@@ -325,6 +326,7 @@ class DeletedHistoryActivity : Activity() {
         val checkbox = row.findViewById<ImageView>(R.id.widget_subtask_checkbox)
         val titleView = row.findViewById<TextView>(R.id.widget_subtask_title)
         val timeView = row.findViewById<TextView>(R.id.widget_subtask_time)
+        row.findViewById<View>(R.id.widget_subtask_edit).visibility = View.GONE
 
         val checkboxRes = when {
             subTask.done && useLightText -> R.drawable.ic_checkbox_on_white
