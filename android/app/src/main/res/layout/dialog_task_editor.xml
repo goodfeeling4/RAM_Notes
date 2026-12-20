@@ -195,6 +195,23 @@
                 android:textColor="@color/accent"
                 android:textSize="12sp"
                 android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btn_cancel_edit_subtask"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:background="@drawable/bg_pill_muted"
+                android:contentDescription="Cancel editing subtask"
+                android:paddingStart="9dp"
+                android:paddingTop="9dp"
+                android:paddingEnd="9dp"
+                android:paddingBottom="9dp"
+                android:text="✕"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
         </LinearLayout>
 
         <TextView

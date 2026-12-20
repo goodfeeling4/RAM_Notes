@@ -354,6 +354,7 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
                     &buckets_snap,
                     &b_id,
                     None,
+                    None,
                     Rc::new(move |target_bucket_id, note| {
                         {
                             let mut st = ctx_save.state.borrow_mut();
@@ -476,6 +477,7 @@ fn build_task_card(
                 &buckets_snap,
                 &b_id,
                 Some(task_clone.clone()),
+                None,
                 Rc::new(move |target_bucket_id, updated| {
                     {
                         let mut st = ctx_save.state.borrow_mut();
@@ -617,7 +619,59 @@ fn build_task_card(
                 render(&ctx_c);
             });
 
+            let edit_sub_btn = Button::with_label("✎");
+            edit_sub_btn.add_css_class("icon-btn");
+            edit_sub_btn.set_tooltip_text(Some("Edit subtask"));
+            {
+                let b_id = bucket_id.to_string();
+                let task_clone = task.clone();
+                let sub_id = sub.id.clone();
+                let ctx_c = ctx.clone();
+                edit_sub_btn.connect_clicked(move |_| {
+                    let parent_win: Window = ctx_c.main_window.clone().upcast();
+                    let buckets_snap = ctx_c.state.borrow().buckets.clone();
+                    let ctx_save = ctx_c.clone();
+                    let b_id_save = b_id.clone();
+                    let t_id_save = task_clone.id.clone();
+                    open_task_editor(
+                        &parent_win,
+                        &buckets_snap,
+                        &b_id,
+                        Some(task_clone.clone()),
+                        Some(sub_id.clone()),
+                        Rc::new(move |target_bucket_id, updated| {
+                            {
+                                let mut st = ctx_save.state.borrow_mut();
+                                let ts = now_ms().max(updated.updated_at_ms);
+                                st.deleted_buckets.retain(|db| db.id != target_bucket_id);
+                                if target_bucket_id == b_id_save {
+                                    if let Some(b) = st.buckets.iter_mut().find(|b| b.id == b_id_save) {
+                                        b.updated_at_ms = b.updated_at_ms.max(ts);
+                                        if let Some(t) = b.tasks.iter_mut().find(|t| t.id == t_id_save) {
+                                            *t = updated;
+                                        }
+                                    }
+                                } else {
+                                    if let Some(old_b) = st.buckets.iter_mut().find(|b| b.id == b_id_save) {
+                                        old_b.tasks.retain(|t| t.id != t_id_save);
+                                    }
+                                    if let Some(new_b) =
+                                        st.buckets.iter_mut().find(|b| b.id == target_bucket_id)
+                                    {
+                                        new_b.updated_at_ms = new_b.updated_at_ms.max(ts);
+                                        new_b.tasks.push(updated);
+                                    }
+                                }
+                                let _ = save_state(&ctx_save.data_dir, &st);
+                            }
+                            render(&ctx_save);
+                        }),
+                    );
+                });
+            }
+
             row.append(&chk);
+            row.append(&edit_sub_btn);
             sub_box.append(&row);
         }
 

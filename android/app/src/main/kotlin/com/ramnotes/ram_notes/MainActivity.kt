@@ -13,9 +13,12 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewTreeObserver
 import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -53,11 +56,52 @@ class MainActivity : Activity() {
     private var activeRenameCommit: (() -> Unit)? = null
     private var pendingScrollBucketId: String? = null
 
+    private var isDraggingBucket: Boolean = false
+    private var draggedCard: View? = null
+    private var dragBucketIndex: Int = -1
+    private var dragBucketOrder: MutableList<String> = mutableListOf()
+    private var dragGrabOffsetY: Float = 0f
+    private var dragLastRawY: Float = 0f
+    private var lastTouchDownRawY: Float = 0f
+    private var dragInitialOrder: List<String> = emptyList()
+    private var isSwapPendingPreDraw: Boolean = false
+
+    private val dragAutoScrollRunnable = object : Runnable {
+        override fun run() {
+            if (!isDraggingBucket || draggedCard == null) return
+            val dp = resources.displayMetrics.density
+            val edgePx = 72f * dp
+            val maxStepPx = 18f * dp
+            val scrollLoc = IntArray(2)
+            bucketsScrollView.getLocationOnScreen(scrollLoc)
+            val topEdge = scrollLoc[1] + edgePx
+            val bottomEdge = scrollLoc[1] + bucketsScrollView.height - edgePx
+
+            var scrollDelta = 0
+            if (dragLastRawY < topEdge) {
+                val ratio = ((topEdge - dragLastRawY) / edgePx).coerceIn(0f, 1f)
+                scrollDelta = -(maxStepPx * ratio).toInt().coerceAtLeast(2)
+            } else if (dragLastRawY > bottomEdge) {
+                val ratio = ((dragLastRawY - bottomEdge) / edgePx).coerceIn(0f, 1f)
+                scrollDelta = (maxStepPx * ratio).toInt().coerceAtLeast(2)
+            }
+
+            if (scrollDelta != 0) {
+                val prevY = bucketsScrollView.scrollY
+                bucketsScrollView.scrollBy(0, scrollDelta)
+                if (bucketsScrollView.scrollY != prevY) {
+                    updateDraggedBucketPosition()
+                }
+            }
+            mainHandler.postDelayed(this, 16L)
+        }
+    }
+
     private val stateListener: (HotState) -> Unit = { newState ->
         mainHandler.post {
             if (!isDestroyed) {
                 currentState = newState
-                if (editingBucketId == null) {
+                if (editingBucketId == null && !isDraggingBucket) {
                     renderBuckets(newState)
                 }
             }
@@ -122,7 +166,7 @@ class MainActivity : Activity() {
         super.onStart()
         repo.addListener(stateListener)
         currentState = repo.loadState()
-        if (editingBucketId == null) {
+        if (editingBucketId == null && !isDraggingBucket) {
             renderBuckets(currentState)
         }
         LanSyncManager.triggerAutoPush(this, repo)
@@ -130,7 +174,31 @@ class MainActivity : Activity() {
 
     override fun onStop() {
         super.onStop()
+        if (isDraggingBucket) {
+            finishBucketDrag(animate = false)
+        }
+        mainHandler.removeCallbacks(dragAutoScrollRunnable)
         repo.removeListener(stateListener)
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            lastTouchDownRawY = ev.rawY
+        }
+        if (isDraggingBucket) {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_MOVE -> {
+                    dragLastRawY = ev.rawY
+                    updateDraggedBucketPosition()
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    finishBucketDrag()
+                    return true
+                }
+            }
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     private fun handleIncomingIntent(intent: Intent) {
@@ -176,6 +244,7 @@ class MainActivity : Activity() {
             val card = buildBucketCard(
                 inflater = inflater,
                 bucket = bucket,
+                bucketCount = state.buckets.size,
                 canDelete = canDeleteAnyBucket,
                 nowMs = nowMs,
                 dp = dp
@@ -193,12 +262,15 @@ class MainActivity : Activity() {
     private fun buildBucketCard(
         inflater: LayoutInflater,
         bucket: TaskBucket,
+        bucketCount: Int,
         canDelete: Boolean,
         nowMs: Long,
         dp: Float
     ): View {
         val card = inflater.inflate(R.layout.item_task_bucket, bucketsContainer, false)
 
+        val headerBar = card.findViewById<View>(R.id.bucket_header_bar)
+        val dragHandleBtn = card.findViewById<ImageButton>(R.id.btn_bucket_drag_handle)
         val pinWidgetBtn = card.findViewById<ImageButton>(R.id.btn_bucket_pin_widget)
         val deleteBucketBtn = card.findViewById<ImageButton>(R.id.btn_bucket_delete)
         val titleDisplay = card.findViewById<View>(R.id.bucket_title_display)
@@ -266,6 +338,37 @@ class MainActivity : Activity() {
             requestPinWidgetForBucket(bucket)
         }
 
+        if (bucketCount > 1) {
+            dragHandleBtn.visibility = View.VISIBLE
+            dragHandleBtn.setOnTouchListener { v, event ->
+                if (event.actionMasked == MotionEvent.ACTION_DOWN && !isDraggingBucket) {
+                    activeRenameCommit?.invoke()
+                    startBucketDrag(card, bucket.id, event.rawY)
+                    v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    true
+                } else {
+                    false
+                }
+            }
+            val startLongPressDrag = View.OnLongClickListener { v ->
+                if (editingBucketId == null && !isDraggingBucket) {
+                    v.isPressed = false
+                    startBucketDrag(card, bucket.id, lastTouchDownRawY)
+                    v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    true
+                } else {
+                    false
+                }
+            }
+            headerBar.setOnLongClickListener(startLongPressDrag)
+            titleDisplay.setOnLongClickListener(startLongPressDrag)
+        } else {
+            dragHandleBtn.visibility = View.GONE
+            dragHandleBtn.setOnTouchListener(null)
+            headerBar.setOnLongClickListener(null)
+            titleDisplay.setOnLongClickListener(null)
+        }
+
         if (canDelete) {
             deleteBucketBtn.visibility = View.VISIBLE
             deleteBucketBtn.setOnClickListener {
@@ -299,6 +402,159 @@ class MainActivity : Activity() {
         }
 
         return card
+    }
+
+    private fun startBucketDrag(card: View, bucketId: String, rawY: Float) {
+        val index = bucketsContainer.indexOfChild(card)
+        if (index < 0 || bucketsContainer.childCount <= 1) return
+
+        val loc = IntArray(2)
+        card.getLocationOnScreen(loc)
+
+        isDraggingBucket = true
+        draggedCard = card
+        dragBucketIndex = index
+        dragBucketOrder = currentState.buckets.map { it.id }.toMutableList()
+        dragInitialOrder = dragBucketOrder.toList()
+        dragLastRawY = rawY
+        dragGrabOffsetY = rawY - loc[1]
+        isSwapPendingPreDraw = false
+
+        bucketsScrollView.requestDisallowInterceptTouchEvent(true)
+        val dp = resources.displayMetrics.density
+        card.animate().cancel()
+        card.translationZ = 16f * dp
+        card.animate()
+            .scaleX(1.02f)
+            .scaleY(1.02f)
+            .alpha(0.95f)
+            .setDuration(110L)
+            .start()
+
+        mainHandler.removeCallbacks(dragAutoScrollRunnable)
+        mainHandler.post(dragAutoScrollRunnable)
+        updateDraggedBucketPosition()
+    }
+
+    private fun updateDraggedBucketPosition() {
+        val card = draggedCard ?: return
+        val targetScreenY = dragLastRawY - dragGrabOffsetY
+        val cardLoc = IntArray(2)
+        card.getLocationOnScreen(cardLoc)
+        val baseScreenY = cardLoc[1] - card.translationY
+        card.translationY = targetScreenY - baseScreenY
+
+        if (isSwapPendingPreDraw) return
+
+        val dragCenterY = targetScreenY + card.height / 2f
+        val count = bucketsContainer.childCount
+        var swapTargetIndex = -1
+
+        if (dragBucketIndex > 0) {
+            val prev = bucketsContainer.getChildAt(dragBucketIndex - 1)
+            val prevLoc = IntArray(2)
+            prev.getLocationOnScreen(prevLoc)
+            val prevCenterY = prevLoc[1] + prev.height / 2f
+            if (dragCenterY < prevCenterY) {
+                swapTargetIndex = dragBucketIndex - 1
+            }
+        }
+        if (swapTargetIndex < 0 && dragBucketIndex < count - 1) {
+            val next = bucketsContainer.getChildAt(dragBucketIndex + 1)
+            val nextLoc = IntArray(2)
+            next.getLocationOnScreen(nextLoc)
+            val nextCenterY = nextLoc[1] + next.height / 2f
+            if (dragCenterY > nextCenterY) {
+                swapTargetIndex = dragBucketIndex + 1
+            }
+        }
+
+        if (swapTargetIndex in 0 until count && swapTargetIndex != dragBucketIndex) {
+            val otherCard = bucketsContainer.getChildAt(swapTargetIndex)
+            val otherOldTop = otherCard.top
+            val oldIndex = dragBucketIndex
+
+            val movedId = dragBucketOrder.removeAt(oldIndex)
+            dragBucketOrder.add(swapTargetIndex, movedId)
+
+            bucketsContainer.removeViewAt(oldIndex)
+            bucketsContainer.addView(card, swapTargetIndex)
+            dragBucketIndex = swapTargetIndex
+            isSwapPendingPreDraw = true
+
+            card.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            card.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    card.viewTreeObserver.removeOnPreDrawListener(this)
+                    isSwapPendingPreDraw = false
+
+                    val offset = (otherOldTop - otherCard.top).toFloat()
+                    if (offset != 0f) {
+                        otherCard.animate().cancel()
+                        otherCard.translationY = offset
+                        otherCard.animate()
+                            .translationY(0f)
+                            .setDuration(150L)
+                            .start()
+                    }
+
+                    if (isDraggingBucket && draggedCard === card) {
+                        val locNow = IntArray(2)
+                        card.getLocationOnScreen(locNow)
+                        val baseNow = locNow[1] - card.translationY
+                        card.translationY = (dragLastRawY - dragGrabOffsetY) - baseNow
+                    }
+                    return true
+                }
+            })
+        }
+    }
+
+    private fun finishBucketDrag(animate: Boolean = true) {
+        if (!isDraggingBucket) return
+        mainHandler.removeCallbacks(dragAutoScrollRunnable)
+        bucketsScrollView.requestDisallowInterceptTouchEvent(false)
+
+        val card = draggedCard
+        val finalOrder = dragBucketOrder.toList()
+        val orderChanged = finalOrder != dragInitialOrder
+
+        isDraggingBucket = false
+        draggedCard = null
+        dragBucketIndex = -1
+        dragBucketOrder.clear()
+        dragInitialOrder = emptyList()
+        isSwapPendingPreDraw = false
+
+        val commitAndRender = {
+            if (orderChanged) {
+                currentState = repo.reorderBuckets(finalOrder)
+            }
+            if (!isDestroyed && !isDraggingBucket && editingBucketId == null) {
+                renderBuckets(currentState)
+            }
+        }
+
+        if (card != null && animate) {
+            card.animate().cancel()
+            card.animate()
+                .translationY(0f)
+                .translationZ(0f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .alpha(1f)
+                .setDuration(140L)
+                .withEndAction { commitAndRender() }
+                .start()
+        } else {
+            card?.animate()?.cancel()
+            card?.translationY = 0f
+            card?.translationZ = 0f
+            card?.scaleX = 1f
+            card?.scaleY = 1f
+            card?.alpha = 1f
+            commitAndRender()
+        }
     }
 
     private fun buildWidgetTaskRow(
@@ -435,9 +691,11 @@ class MainActivity : Activity() {
         val useLightText = parentTask.usesLightTextOnCard(nowMs)
         row.setBackgroundResource(RamNotesWidgetService.BLUE_BG_DRAWABLES[level])
 
+        val toggleTap = row.findViewById<View>(R.id.widget_subtask_toggle_tap)
         val checkbox = row.findViewById<ImageView>(R.id.widget_subtask_checkbox)
         val titleView = row.findViewById<TextView>(R.id.widget_subtask_title)
         val timeView = row.findViewById<TextView>(R.id.widget_subtask_time)
+        val editBtn = row.findViewById<ImageView>(R.id.widget_subtask_edit)
 
         val checkboxRes = when {
             subTask.done && useLightText -> R.drawable.ic_checkbox_on_white
@@ -475,9 +733,15 @@ class MainActivity : Activity() {
         timeView.text = subTask.formattedTakeTime()
         timeView.setTextColor(timeColor)
 
-        row.setOnClickListener {
+        toggleTap.setOnClickListener {
             currentState = repo.toggleSubTaskDone(parentTask.id, subTask.id, bucketId = bucketId)
             renderBuckets(currentState)
+        }
+
+        editBtn.visibility = View.VISIBLE
+        editBtn.setImageResource(if (useLightText) R.drawable.ic_edit_white else R.drawable.ic_edit)
+        editBtn.setOnClickListener {
+            showTaskEditorDialog(parentTask, bucketId, editSubTaskId = subTask.id)
         }
         return row
     }
@@ -594,14 +858,19 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun showTaskEditorDialog(existing: TaskNote?, defaultBucketId: String) {
+    private fun showTaskEditorDialog(
+        existing: TaskNote?,
+        defaultBucketId: String,
+        editSubTaskId: String? = null
+    ) {
         val view = LayoutInflater.from(this).inflate(R.layout.dialog_task_editor, null)
         val binder = TaskFormBinder(
             context = this,
             rootView = view,
             existing = existing,
             buckets = currentState.buckets,
-            initialBucketId = defaultBucketId
+            initialBucketId = defaultBucketId,
+            initialEditSubTaskId = editSubTaskId
         )
 
         val dialog = AlertDialog.Builder(this)
@@ -611,6 +880,9 @@ class MainActivity : Activity() {
             .create()
 
         dialog.setOnShowListener {
+            if (!editSubTaskId.isNullOrBlank()) {
+                binder.subtaskTitleInput.post { showKeyboard(binder.subtaskTitleInput) }
+            }
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val form = binder.readFormOrNull() ?: return@setOnClickListener
                 currentState = if (existing == null) {

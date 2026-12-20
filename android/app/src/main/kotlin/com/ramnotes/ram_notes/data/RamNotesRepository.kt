@@ -82,13 +82,21 @@ class RamNotesRepository(
         var createdBucket: TaskBucket? = null
         val updated = mutate { state, nowMs ->
             val resolvedName = cleanName.ifEmpty { "Bucket ${state.buckets.size + 1}" }
+            val hasExplicitOrder = state.buckets.any { it.orderUpdatedAtMs > 0L }
+            val nextSortOrder = if (hasExplicitOrder) {
+                (state.buckets.maxOfOrNull { it.sortOrder } ?: -1) + 1
+            } else {
+                0
+            }
             val bucket = TaskBucket(
                 id = nextId("bucket", nowMs),
                 name = resolvedName,
                 tasks = emptyList(),
                 createdAtMs = nowMs,
                 updatedAtMs = nowMs,
-                nameUpdatedAtMs = nowMs
+                nameUpdatedAtMs = nowMs,
+                sortOrder = nextSortOrder,
+                orderUpdatedAtMs = if (hasExplicitOrder) nowMs else 0L
             )
             createdBucket = bucket
             state.copy(buckets = state.buckets + bucket)
@@ -114,6 +122,36 @@ class RamNotesRepository(
                 }
             }
             if (changed) state.copy(buckets = nextBuckets) else state
+        }
+    }
+
+    fun reorderBuckets(orderedBucketIds: List<String>): HotState {
+        return mutate { state, nowMs ->
+            val byId = state.buckets.associateBy { it.id }
+            val next = mutableListOf<TaskBucket>()
+            val seen = mutableSetOf<String>()
+            for (id in orderedBucketIds) {
+                val bucket = byId[id] ?: continue
+                if (seen.add(id)) {
+                    next.add(bucket)
+                }
+            }
+            for (bucket in state.buckets) {
+                if (seen.add(bucket.id)) {
+                    next.add(bucket)
+                }
+            }
+            if (next.map { it.id } == state.buckets.map { it.id }) {
+                return@mutate state
+            }
+            val stamped = next.mapIndexed { idx, bucket ->
+                bucket.copy(
+                    sortOrder = idx,
+                    orderUpdatedAtMs = nowMs,
+                    updatedAtMs = maxOf(bucket.updatedAtMs, nowMs)
+                )
+            }
+            state.copy(buckets = stamped)
         }
     }
 

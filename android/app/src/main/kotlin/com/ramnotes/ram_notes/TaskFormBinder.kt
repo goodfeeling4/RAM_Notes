@@ -12,6 +12,7 @@ import android.widget.ArrayAdapter
 import android.widget.CheckBox
 import android.widget.DatePicker
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
@@ -46,7 +47,8 @@ class TaskFormBinder(
     rootView: View,
     existing: TaskNote? = null,
     private val buckets: List<TaskBucket> = emptyList(),
-    initialBucketId: String? = null
+    initialBucketId: String? = null,
+    initialEditSubTaskId: String? = null
 ) {
     private val scrollView: ScrollView? = rootView as? ScrollView
     private val bucketRow: View = rootView.findViewById(R.id.task_bucket_row)
@@ -56,9 +58,10 @@ class TaskFormBinder(
     private val importantCheckbox: CheckBox = rootView.findViewById(R.id.task_important_checkbox)
     private val pinnedCheckbox: CheckBox? = rootView.findViewById(R.id.task_pinned_checkbox)
     private val subtasksContainer: LinearLayout = rootView.findViewById(R.id.task_subtasks_list_container)
-    private val subtaskTitleInput: EditText = rootView.findViewById(R.id.subtask_title_input)
+    val subtaskTitleInput: EditText = rootView.findViewById(R.id.subtask_title_input)
     private val subtaskTimeSpinner: Spinner = rootView.findViewById(R.id.subtask_time_spinner)
-    private val addSubtaskBtn: View = rootView.findViewById(R.id.btn_add_subtask)
+    private val addSubtaskBtn: TextView = rootView.findViewById(R.id.btn_add_subtask)
+    private val cancelEditSubtaskBtn: View? = rootView.findViewById(R.id.btn_cancel_edit_subtask)
     private val takeTimeSpinner: Spinner = rootView.findViewById(R.id.task_take_time_spinner)
     private val dateBtn: TextView = rootView.findViewById(R.id.btn_pick_deadline_date)
     private val timeBtn: TextView = rootView.findViewById(R.id.btn_pick_deadline_time)
@@ -72,6 +75,7 @@ class TaskFormBinder(
     private val quick7dBtn: View? = rootView.findViewById(R.id.btn_quick_deadline_7d)
 
     private val subtasksDraft = mutableListOf<SubTask>()
+    private var editingSubtask: SubTask? = null
     private var mainTimeOptions: List<Int>
     private var subtaskTimeOptions: List<Int> = TIME_OPTIONS
     private var isMainTimeManuallySet: Boolean = false
@@ -180,6 +184,7 @@ class TaskFormBinder(
         setupInlineDeadlinePickers()
 
         addSubtaskBtn.setOnClickListener { appendPendingSubtask() }
+        cancelEditSubtaskBtn?.setOnClickListener { cancelEditSubtask() }
         subtaskTitleInput.setOnEditorActionListener { _, actionId, event ->
             val isEnter = event != null &&
                 event.keyCode == KeyEvent.KEYCODE_ENTER &&
@@ -189,6 +194,12 @@ class TaskFormBinder(
                 true
             } else {
                 false
+            }
+        }
+
+        if (!initialEditSubTaskId.isNullOrBlank()) {
+            subtasksDraft.firstOrNull { it.id == initialEditSubTaskId }?.let { target ->
+                beginEditSubtask(target, showKeyboard = false)
             }
         }
     }
@@ -303,14 +314,19 @@ class TaskFormBinder(
         return mainTimeOptions.getOrElse(idx) { TaskNote.DEFAULT_TAKE_TIME_MINUTES }
     }
 
-    private fun syncSubtaskTimeConstraints() {
-        val currentSelection = selectedSubtaskMinutes()
+    private fun syncSubtaskTimeConstraints(preferredMinutes: Int? = null) {
+        val currentSelection = preferredMinutes ?: selectedSubtaskMinutes()
+        val activeEdit = editingSubtask
         if (!isMainTimeManuallySet) {
-            subtaskTimeOptions = TIME_OPTIONS
+            subtaskTimeOptions = if (activeEdit != null && activeEdit.takeTimeMinutes !in TIME_OPTIONS) {
+                (TIME_OPTIONS + activeEdit.takeTimeMinutes).sorted()
+            } else {
+                TIME_OPTIONS
+            }
             subtaskTimeSpinner.isEnabled = true
             addSubtaskBtn.isEnabled = true
             addSubtaskBtn.alpha = 1.0f
-            subtaskTitleInput.hint = "Add subtask..."
+            subtaskTitleInput.hint = if (activeEdit != null) "Edit subtask..." else "Add subtask..."
             val target = if (currentSelection in subtaskTimeOptions) {
                 currentSelection
             } else {
@@ -321,7 +337,7 @@ class TaskFormBinder(
         }
 
         val mainMins = selectedMainMinutes()
-        val currentSum = subtasksDraft.sumOf { it.takeTimeMinutes }
+        val currentSum = subtasksDraft.sumOf { if (it === activeEdit) 0 else it.takeTimeMinutes }
         val remaining = (mainMins - currentSum).coerceAtLeast(0)
 
         if (remaining <= 0) {
@@ -332,12 +348,25 @@ class TaskFormBinder(
             subtaskTitleInput.hint = "Max main time reached"
             setupTimeSpinner(subtaskTimeSpinner, subtaskTimeOptions, 0)
         } else {
-            val filtered = TIME_OPTIONS.filter { it <= remaining }
+            val baseOptions = if (
+                activeEdit != null &&
+                activeEdit.takeTimeMinutes in 1..remaining &&
+                activeEdit.takeTimeMinutes !in TIME_OPTIONS
+            ) {
+                (TIME_OPTIONS + activeEdit.takeTimeMinutes).sorted()
+            } else {
+                TIME_OPTIONS
+            }
+            val filtered = baseOptions.filter { it <= remaining }
             subtaskTimeOptions = if (filtered.isNotEmpty()) filtered else listOf(remaining)
             subtaskTimeSpinner.isEnabled = true
             addSubtaskBtn.isEnabled = true
             addSubtaskBtn.alpha = 1.0f
-            subtaskTitleInput.hint = "Add subtask (${formatMinutesLabel(remaining)} left)..."
+            subtaskTitleInput.hint = if (activeEdit != null) {
+                "Edit subtask (${formatMinutesLabel(remaining)} max)..."
+            } else {
+                "Add subtask (${formatMinutesLabel(remaining)} left)..."
+            }
             val target = when {
                 currentSelection in subtaskTimeOptions -> currentSelection
                 SubTask.DEFAULT_TAKE_TIME_MINUTES in subtaskTimeOptions -> SubTask.DEFAULT_TAKE_TIME_MINUTES
@@ -345,6 +374,34 @@ class TaskFormBinder(
             }
             setupTimeSpinner(subtaskTimeSpinner, subtaskTimeOptions, target)
         }
+    }
+
+    private fun beginEditSubtask(sub: SubTask, showKeyboard: Boolean = true) {
+        editingSubtask = sub
+        subtaskTitleInput.setText(sub.title)
+        subtaskTitleInput.setSelection(sub.title.length)
+        subtaskTitleInput.error = null
+        addSubtaskBtn.text = "Save"
+        cancelEditSubtaskBtn?.visibility = View.VISIBLE
+        syncSubtaskTimeConstraints(preferredMinutes = sub.takeTimeMinutes)
+        renderSubtasksDraft()
+        subtaskTitleInput.requestFocus()
+        if (showKeyboard) {
+            subtaskTitleInput.post {
+                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.showSoftInput(subtaskTitleInput, InputMethodManager.SHOW_IMPLICIT)
+            }
+        }
+    }
+
+    private fun cancelEditSubtask() {
+        editingSubtask = null
+        subtaskTitleInput.setText("")
+        subtaskTitleInput.error = null
+        addSubtaskBtn.text = "+ Add"
+        cancelEditSubtaskBtn?.visibility = View.GONE
+        syncSubtaskTimeConstraints()
+        renderSubtasksDraft()
     }
 
     private fun syncMainTimeIfAuto() {
@@ -369,11 +426,16 @@ class TaskFormBinder(
 
     private fun appendPendingSubtask(): Boolean {
         val rawTitle = subtaskTitleInput.text?.toString()?.trim().orEmpty()
-        if (rawTitle.isEmpty()) return true
-        val mins = selectedSubtaskMinutes()
+        val activeEdit = editingSubtask
+        if (activeEdit == null && rawTitle.isEmpty()) return true
+        if (activeEdit != null && rawTitle.isEmpty()) {
+            subtaskTitleInput.error = "Enter a subtask title"
+            return false
+        }
+        val mins = selectedSubtaskMinutes().coerceAtLeast(1)
         if (isMainTimeManuallySet) {
             val mainMins = selectedMainMinutes()
-            val currentSum = subtasksDraft.sumOf { it.takeTimeMinutes }
+            val currentSum = subtasksDraft.sumOf { if (it === activeEdit) 0 else it.takeTimeMinutes }
             val remaining = mainMins - currentSum
             if (mins > remaining) {
                 val leftLabel = if (remaining > 0) "${formatMinutesLabel(remaining)} left" else "0m left"
@@ -387,15 +449,29 @@ class TaskFormBinder(
             }
         }
         val nowMs = System.currentTimeMillis()
-        subtasksDraft.add(
-            SubTask(
-                id = "",
-                title = rawTitle,
-                takeTimeMinutes = mins,
-                done = false,
-                createdAtMs = nowMs + subtasksDraft.size
+        if (activeEdit != null) {
+            val idx = subtasksDraft.indexOfFirst { it === activeEdit }
+            if (idx >= 0) {
+                subtasksDraft[idx] = activeEdit.copy(
+                    title = rawTitle,
+                    takeTimeMinutes = mins,
+                    updatedAtMs = nowMs
+                )
+            }
+            editingSubtask = null
+            addSubtaskBtn.text = "+ Add"
+            cancelEditSubtaskBtn?.visibility = View.GONE
+        } else {
+            subtasksDraft.add(
+                SubTask(
+                    id = "",
+                    title = rawTitle,
+                    takeTimeMinutes = mins,
+                    done = false,
+                    createdAtMs = nowMs + subtasksDraft.size
+                )
             )
-        )
+        }
         subtaskTitleInput.setText("")
         subtaskTitleInput.error = null
         syncMainTimeIfAuto()
@@ -418,16 +494,18 @@ class TaskFormBinder(
         val dp = context.resources.displayMetrics.density
 
         for (sub in sorted) {
+            val isBeingEdited = sub === editingSubtask
             val row = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setBackgroundResource(R.drawable.bg_input)
+                setBackgroundResource(if (isBeingEdited) R.drawable.bg_input_subtask else R.drawable.bg_input)
                 setPadding((10 * dp).toInt(), (6 * dp).toInt(), (6 * dp).toInt(), (6 * dp).toInt())
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = (6 * dp).toInt() }
-                alpha = if (sub.done) 0.55f else 1f
+                alpha = if (sub.done && !isBeingEdited) 0.55f else 1f
+                setOnClickListener { beginEditSubtask(sub) }
             }
 
             val titleTv = TextView(context).apply {
@@ -447,7 +525,18 @@ class TaskFormBinder(
                 textSize = 11.5f
                 setTypeface(null, android.graphics.Typeface.BOLD)
                 setTextColor(context.getColor(R.color.accent))
-                setPadding((8 * dp).toInt(), 0, (8 * dp).toInt(), 0)
+                setPadding((8 * dp).toInt(), 0, (4 * dp).toInt(), 0)
+            }
+
+            val editBtn = ImageView(context).apply {
+                setImageResource(R.drawable.ic_edit)
+                contentDescription = "Edit subtask"
+                val size = (26 * dp).toInt()
+                val pad = (5 * dp).toInt()
+                layoutParams = LinearLayout.LayoutParams(size, size)
+                setPadding(pad, pad, pad, pad)
+                alpha = if (isBeingEdited) 1f else 0.72f
+                setOnClickListener { beginEditSubtask(sub) }
             }
 
             val removeBtn = TextView(context).apply {
@@ -456,7 +545,14 @@ class TaskFormBinder(
                 setTextColor(context.getColor(R.color.text_secondary))
                 setPadding((8 * dp).toInt(), (4 * dp).toInt(), (8 * dp).toInt(), (4 * dp).toInt())
                 setOnClickListener {
-                    subtasksDraft.remove(sub)
+                    subtasksDraft.removeAll { it === sub }
+                    if (editingSubtask === sub) {
+                        editingSubtask = null
+                        subtaskTitleInput.setText("")
+                        subtaskTitleInput.error = null
+                        addSubtaskBtn.text = "+ Add"
+                        cancelEditSubtaskBtn?.visibility = View.GONE
+                    }
                     syncMainTimeIfAuto()
                     syncSubtaskTimeConstraints()
                     renderSubtasksDraft()
@@ -465,6 +561,7 @@ class TaskFormBinder(
 
             row.addView(titleTv)
             row.addView(timeTv)
+            row.addView(editBtn)
             row.addView(removeBtn)
             subtasksContainer.addView(row)
         }
