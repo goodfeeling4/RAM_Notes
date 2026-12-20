@@ -525,7 +525,7 @@ class RamNotesRepository(
         if (changed) state.copy(deletedHistory = nextHistory) else state
     }
 
-    fun toggleDeletedTaskSubNotes(taskId: String): HotState = mutate { state, nowMs ->
+    fun toggleDeletedTaskSubNotes(taskId: String): HotState = hotStore.update { state, nowMs ->
         val activeHistory = state.activeDeletedHistory(nowMs)
         val nextHistory = activeHistory.map { entry ->
             if (entry.task.id == taskId && entry.task.hasSubNotes) {
@@ -590,7 +590,7 @@ class RamNotesRepository(
         return updated
     }
 
-    fun toggleTaskSubNotes(taskId: String, bucketId: String? = null): HotState = mutate { state, _ ->
+    fun toggleTaskSubNotes(taskId: String, bucketId: String? = null): HotState = mutateLocalOnly { state, _ ->
         val nextBuckets = state.buckets.map { bucket ->
             if (bucketId == null || bucket.id == bucketId) {
                 val nextTasks = bucket.tasks.map { task ->
@@ -770,6 +770,12 @@ class RamNotesRepository(
         val updated = hotStore.update(transform = transform)
         onTasksMutated()
         onLocalAutoSync()
+        return updated
+    }
+
+    private fun mutateLocalOnly(transform: (HotState, Long) -> HotState): HotState {
+        val updated = hotStore.update(transform = transform)
+        onTasksMutated()
         return updated
     }
 

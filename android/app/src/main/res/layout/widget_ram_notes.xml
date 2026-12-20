@@ -15,18 +15,19 @@
         <FrameLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:minHeight="32dp"
+            android:minHeight="40dp"
             android:paddingBottom="8dp">
 
             <ImageButton
                 android:id="@+id/widget_btn_timer"
-                android:layout_width="32dp"
-                android:layout_height="32dp"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
                 android:layout_gravity="start|center_vertical"
                 android:background="@drawable/widget_pill_accent"
                 android:contentDescription="Set timer"
                 android:foreground="?android:attr/selectableItemBackgroundBorderless"
-                android:padding="7dp"
+                android:padding="9dp"
+                android:scaleType="fitCenter"
                 android:src="@drawable/ic_timer" />
 
             <TextView
@@ -34,8 +35,8 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_gravity="center"
-                android:layout_marginStart="38dp"
-                android:layout_marginEnd="38dp"
+                android:layout_marginStart="46dp"
+                android:layout_marginEnd="46dp"
                 android:ellipsize="end"
                 android:gravity="center"
                 android:maxLines="1"
@@ -50,13 +51,14 @@
 
             <ImageButton
                 android:id="@+id/widget_btn_open_app"
-                android:layout_width="32dp"
-                android:layout_height="32dp"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
                 android:layout_gravity="end|center_vertical"
                 android:background="@drawable/widget_pill_accent"
                 android:contentDescription="Open app"
                 android:foreground="?android:attr/selectableItemBackgroundBorderless"
-                android:padding="7dp"
+                android:padding="9dp"
+                android:scaleType="fitCenter"
                 android:src="@drawable/ic_open_app" />
         </FrameLayout>
 
@@ -73,7 +75,7 @@
                 android:divider="@android:color/transparent"
                 android:dividerHeight="6dp"
                 android:listSelector="@android:color/transparent"
-                android:paddingBottom="42dp"
+                android:paddingBottom="50dp"
                 android:scrollbars="none" />
 
             <TextView
@@ -91,13 +93,14 @@
 
     <ImageButton
         android:id="@+id/widget_btn_add_task"
-        android:layout_width="34dp"
-        android:layout_height="34dp"
+        android:layout_width="42dp"
+        android:layout_height="42dp"
         android:layout_gravity="bottom|end"
         android:background="@drawable/widget_pill_accent"
         android:contentDescription="Add task"
         android:foreground="?android:attr/selectableItemBackgroundBorderless"
-        android:padding="5dp"
+        android:padding="7dp"
+        android:scaleType="fitCenter"
         android:src="@drawable/ic_add_note" />
 
 </FrameLayout>

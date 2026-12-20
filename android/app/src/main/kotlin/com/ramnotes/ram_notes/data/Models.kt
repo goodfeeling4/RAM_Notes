@@ -358,7 +358,7 @@ data class TaskNote(
     fun formattedTakeTime(): String = formatMinutesLabel(takeTimeMinutes)
 
     fun formattedDeadline(nowMs: Long): String {
-        val formatted = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date(deadlineAtMs))
+        val formatted = DEADLINE_FMT.get()!!.format(Date(deadlineAtMs))
         return if (deadlineAtMs <= nowMs) {
             "Overdue · $formatted"
         } else {
@@ -611,6 +611,11 @@ data class TaskNote(
         const val BLUE_G = 99
         const val BLUE_B = 235
 
+        private val DEADLINE_FMT = object : ThreadLocal<SimpleDateFormat>() {
+            override fun initialValue(): SimpleDateFormat =
+                SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
+        }
+
         fun fromJson(json: JSONObject): TaskNote {
             val rawSubtasks = json.optJSONArray("subtasks")
             val parsedSubtasks = mutableListOf<SubTask>()
@@ -754,7 +759,7 @@ data class DeletedTaskEntry(
     }
 
     fun formattedDeletedMeta(nowMs: Long): String {
-        val formatted = SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(deletedAtMs))
+        val formatted = DELETED_DATE_FMT.get()!!.format(Date(deletedAtMs))
         if (task.isPinned) {
             return "Deleted $formatted · Pinned"
         }
@@ -772,6 +777,11 @@ data class DeletedTaskEntry(
         const val RETENTION_DAYS = 30
         const val DAY_MS = 24L * 60L * 60L * 1000L
         const val RETENTION_MS = RETENTION_DAYS * DAY_MS
+
+        private val DELETED_DATE_FMT = object : ThreadLocal<SimpleDateFormat>() {
+            override fun initialValue(): SimpleDateFormat =
+                SimpleDateFormat("MMM d", Locale.getDefault())
+        }
 
         fun fromJson(json: JSONObject): DeletedTaskEntry? {
             val taskObj = json.optJSONObject("task") ?: return null

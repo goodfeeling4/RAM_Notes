@@ -134,8 +134,57 @@ object TimerColorWave {
         return minOf(baseWidth, (pxPerWave * 0.22f).coerceAtLeast(1.3f))
     }
 
+    private data class WaveGeometryKey(
+        val widthBits: Int,
+        val heightBits: Int,
+        val padYBits: Int,
+        val minutesBits: Int
+    )
+
+    private class WaveGeometry(
+        val strokePath: Path,
+        val areaPath: Path
+    )
+
+    private data class GradientKey(
+        val widthBits: Int,
+        val alphaBits: Int
+    )
+
+    private data class PillBitmapKey(
+        val width: Int,
+        val height: Int,
+        val radiusBits: Int,
+        val fillColor: Int,
+        val strokeColor: Int,
+        val strokeWidthBits: Int
+    )
+
+    private data class RoundRectKey(
+        val widthBits: Int,
+        val heightBits: Int,
+        val radiusBits: Int
+    )
+
+    private val geometryCache = object : LinkedHashMap<WaveGeometryKey, WaveGeometry>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<WaveGeometryKey, WaveGeometry>?): Boolean =
+            size > 8
+    }
+    private val gradientCache = object : LinkedHashMap<GradientKey, LinearGradient>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<GradientKey, LinearGradient>?): Boolean =
+            size > 16
+    }
+    private val pillCache = object : LinkedHashMap<PillBitmapKey, Bitmap>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<PillBitmapKey, Bitmap>?): Boolean =
+            size > 16
+    }
+    private val roundRectCache = object : LinkedHashMap<RoundRectKey, Path>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<RoundRectKey, Path>?): Boolean =
+            size > 4
+    }
+
     /**
-     * Right-to-left remaining-percentage gradient:
+     * Right-to-left remaining-percentage gradient (cached by width + alpha):
      * x = 0 (left edge) = 0% remaining (Red)
      * x = width (right edge) = 100% remaining (Blue)
      * Draining right -> left removes cool colors first and finishes in Red on the left.
@@ -145,55 +194,66 @@ object TimerColorWave {
         alpha: Float,
         sampleCount: Int = 16
     ): LinearGradient {
-        val colors = IntArray(sampleCount + 1)
-        val positions = FloatArray(sampleCount + 1)
-        for (i in 0..sampleCount) {
-            val pos = i.toFloat() / sampleCount.toFloat()
-            colors[i] = withAlpha(colorForRemainingFraction(pos), alpha)
-            positions[i] = pos
+        val safeW = width.coerceAtLeast(1f)
+        val key = GradientKey(safeW.toBits(), alpha.toBits())
+        synchronized(gradientCache) {
+            gradientCache[key]?.let { return it }
+            val colors = IntArray(sampleCount + 1)
+            val positions = FloatArray(sampleCount + 1)
+            for (i in 0..sampleCount) {
+                val pos = i.toFloat() / sampleCount.toFloat()
+                colors[i] = withAlpha(colorForRemainingFraction(pos), alpha)
+                positions[i] = pos
+            }
+            val grad = LinearGradient(0f, 0f, safeW, 0f, colors, positions, Shader.TileMode.CLAMP)
+            gradientCache[key] = grad
+            return grad
         }
-        return LinearGradient(0f, 0f, width.coerceAtLeast(1f), 0f, colors, positions, Shader.TileMode.CLAMP)
     }
 
-    private fun buildWavePath(
+    /**
+     * Builds and caches both stroke & closed area paths in a single trig pass.
+     */
+    private fun getOrBuildWaveGeometry(
         width: Float,
         height: Float,
         padY: Float,
         totalMinutes: Float
-    ): Path {
-        val path = Path()
-        val midY = height / 2f
-        val maxAmp = (midY - padY).coerceAtLeast(4f)
-        val samples = sampleCountForWaves(waveCountForMinutes(totalMinutes))
-        for (i in 0..samples) {
-            val t = i.toFloat() / samples.toFloat()
-            val x = t * width
-            val y = midY - waveNormalizedY(t, totalMinutes) * maxAmp
-            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+    ): WaveGeometry {
+        val key = WaveGeometryKey(width.toBits(), height.toBits(), padY.toBits(), totalMinutes.toBits())
+        synchronized(geometryCache) {
+            geometryCache[key]?.let { return it }
+            val strokePath = Path()
+            val areaPath = Path()
+            val midY = height / 2f
+            val maxAmp = (midY - padY).coerceAtLeast(4f)
+            val samples = sampleCountForWaves(waveCountForMinutes(totalMinutes))
+            areaPath.moveTo(0f, height)
+            for (i in 0..samples) {
+                val t = i.toFloat() / samples.toFloat()
+                val x = t * width
+                val y = midY - waveNormalizedY(t, totalMinutes) * maxAmp
+                if (i == 0) strokePath.moveTo(x, y) else strokePath.lineTo(x, y)
+                areaPath.lineTo(x, y)
+            }
+            areaPath.lineTo(width, height)
+            areaPath.close()
+            val geom = WaveGeometry(strokePath, areaPath)
+            geometryCache[key] = geom
+            return geom
         }
-        return path
     }
 
-    private fun buildWaveAreaPath(
-        width: Float,
-        height: Float,
-        padY: Float,
-        totalMinutes: Float
-    ): Path {
-        val path = Path()
-        val midY = height / 2f
-        val maxAmp = (midY - padY).coerceAtLeast(4f)
-        val samples = sampleCountForWaves(waveCountForMinutes(totalMinutes))
-        path.moveTo(0f, height)
-        for (i in 0..samples) {
-            val t = i.toFloat() / samples.toFloat()
-            val x = t * width
-            val y = midY - waveNormalizedY(t, totalMinutes) * maxAmp
-            path.lineTo(x, y)
+    private fun getOrBuildRoundRectPath(width: Float, height: Float, cornerRadiusPx: Float): Path {
+        val key = RoundRectKey(width.toBits(), height.toBits(), cornerRadiusPx.toBits())
+        synchronized(roundRectCache) {
+            roundRectCache[key]?.let { return it }
+            val path = Path().apply {
+                addRoundRect(RectF(0f, 0f, width, height), cornerRadiusPx, cornerRadiusPx, Path.Direction.CW)
+            }
+            roundRectCache[key] = path
+            return path
         }
-        path.lineTo(width, height)
-        path.close()
-        return path
     }
 
     /**
@@ -219,7 +279,8 @@ object TimerColorWave {
         val frac = remainingFraction.coerceIn(0f, 1f)
         val waves = waveCountForMinutes(totalMinutes)
         val padY = hf * 0.16f
-        val strokePath = buildWavePath(wf, hf, padY, totalMinutes)
+        val geom = getOrBuildWaveGeometry(wf, hf, padY, totalMinutes)
+        val strokePath = geom.strokePath
         val crestWidth = adaptiveStrokeWidth(wf, waves, (hf * 0.036f).coerceAtLeast(2.6f))
 
         // Subtle ghost track across the full card width
@@ -241,7 +302,7 @@ object TimerColorWave {
         canvas.clipRect(0f, 0f, fillRight, hf)
 
         // Area fill beneath the wave curve using the right-to-left % spectrum
-        val areaPath = buildWaveAreaPath(wf, hf, padY, totalMinutes)
+        val areaPath = geom.areaPath
         val areaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
             shader = buildRightToLeftPercentGradient(wf, if (isDark) 0.34f else 0.25f)
@@ -310,7 +371,7 @@ object TimerColorWave {
         val safeMinutes = durationMinutes.coerceAtLeast(1).toFloat()
         val waves = waveCountForMinutes(safeMinutes)
         val padY = hf * 0.14f
-        val strokePath = buildWavePath(wf, hf, padY, safeMinutes)
+        val strokePath = getOrBuildWaveGeometry(wf, hf, padY, safeMinutes).strokePath
 
         val wavePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -352,15 +413,14 @@ object TimerColorWave {
         val canvas = Canvas(bmp)
         canvas.drawColor(Color.TRANSPARENT)
 
-        val clipPath = Path().apply {
-            addRoundRect(RectF(0f, 0f, wf, hf), cornerRadiusPx, cornerRadiusPx, Path.Direction.CW)
-        }
+        val clipPath = getOrBuildRoundRectPath(wf, hf, cornerRadiusPx)
         canvas.save()
         canvas.clipPath(clipPath)
 
         val waves = waveCountForMinutes(totalMinutes)
         val padY = hf * 0.16f
-        val strokePath = buildWavePath(wf, hf, padY, totalMinutes)
+        val geom = getOrBuildWaveGeometry(wf, hf, padY, totalMinutes)
+        val strokePath = geom.strokePath
         val crestWidth = adaptiveStrokeWidth(wf, waves, (hf * 0.036f).coerceAtLeast(2.4f))
 
         if (!hasActiveCountdown) {
@@ -394,7 +454,7 @@ object TimerColorWave {
             canvas.save()
             canvas.clipRect(0f, 0f, fillRight, hf)
 
-            val areaPath = buildWaveAreaPath(wf, hf, padY, totalMinutes)
+            val areaPath = geom.areaPath
             val areaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.FILL
                 shader = buildRightToLeftPercentGradient(wf, if (isDark) 0.30f else 0.22f)
@@ -438,25 +498,30 @@ object TimerColorWave {
     ): Bitmap {
         val w = width.coerceAtLeast(2)
         val h = height.coerceAtLeast(2)
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        val half = strokeWidthPx / 2f
-        val rect = RectF(half, half, w - half, h - half)
+        val key = PillBitmapKey(w, h, cornerRadiusPx.toBits(), fillColor, strokeColor, strokeWidthPx.toBits())
+        synchronized(pillCache) {
+            pillCache[key]?.let { if (!it.isRecycled) return it }
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            val half = strokeWidthPx / 2f
+            val rect = RectF(half, half, w - half, h - half)
 
-        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            color = fillColor
-        }
-        canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, fillPaint)
-
-        if (strokeWidthPx > 0f && Color.alpha(strokeColor) > 0) {
-            val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeWidth = strokeWidthPx
-                color = strokeColor
+            val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = fillColor
             }
-            canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, strokePaint)
+            canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, fillPaint)
+
+            if (strokeWidthPx > 0f && Color.alpha(strokeColor) > 0) {
+                val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = strokeWidthPx
+                    color = strokeColor
+                }
+                canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, strokePaint)
+            }
+            pillCache[key] = bmp
+            return bmp
         }
-        return bmp
     }
 }

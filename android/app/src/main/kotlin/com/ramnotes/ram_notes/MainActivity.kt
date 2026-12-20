@@ -55,6 +55,7 @@ class MainActivity : Activity() {
     private var editingBucketId: String? = null
     private var activeRenameCommit: (() -> Unit)? = null
     private var pendingScrollBucketId: String? = null
+    private var lastRenderedState: HotState? = null
 
     private var isDraggingBucket: Boolean = false
     private var draggedCard: View? = null
@@ -230,6 +231,10 @@ class MainActivity : Activity() {
     }
 
     private fun renderBuckets(state: HotState) {
+        if (state === lastRenderedState && bucketsContainer.childCount > 0) {
+            return
+        }
+        lastRenderedState = state
         bucketsContainer.removeAllViews()
         bucketCardViews.clear()
 

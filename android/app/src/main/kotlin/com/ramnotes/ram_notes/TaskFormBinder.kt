@@ -568,10 +568,8 @@ class TaskFormBinder(
     }
 
     private fun updateDeadlineLabels() {
-        val dateFmt = SimpleDateFormat("EEE, MMM d, yyyy", Locale.getDefault())
-        val timeFmt = SimpleDateFormat("h:mm a", Locale.getDefault())
-        dateBtn.text = dateFmt.format(deadlineCal.time)
-        timeBtn.text = timeFmt.format(deadlineCal.time)
+        dateBtn.text = DATE_FMT.get()!!.format(deadlineCal.time)
+        timeBtn.text = TIME_FMT.get()!!.format(deadlineCal.time)
     }
 
     private fun selectedBucketId(): String? {
@@ -605,5 +603,13 @@ class TaskFormBinder(
 
     companion object {
         private val TIME_OPTIONS = listOf(5, 10, 15, 20, 25, 30, 45, 60, 90, 120)
+        private val DATE_FMT = object : ThreadLocal<SimpleDateFormat>() {
+            override fun initialValue(): SimpleDateFormat =
+                SimpleDateFormat("EEE, MMM d, yyyy", Locale.getDefault())
+        }
+        private val TIME_FMT = object : ThreadLocal<SimpleDateFormat>() {
+            override fun initialValue(): SimpleDateFormat =
+                SimpleDateFormat("h:mm a", Locale.getDefault())
+        }
     }
 }

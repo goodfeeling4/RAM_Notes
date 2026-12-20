@@ -14,6 +14,9 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlin.math.abs
@@ -24,6 +27,12 @@ object LanSyncManager {
     private val running = AtomicBoolean(false)
     private var serverSocket: ServerSocket? = null
     private val seenNonces = ConcurrentHashMap<String, Long>()
+    private val autoPushLock = Any()
+    private val autoPushExecutor = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "RamNotesAutoPush").apply { isDaemon = true }
+    }
+    private var pendingAutoPush: ScheduledFuture<*>? = null
+    private const val AUTO_PUSH_DEBOUNCE_MS = 750L
 
     fun isServerRunning(): Boolean = running.get()
 
@@ -244,8 +253,13 @@ object LanSyncManager {
         if (!prefs.getBoolean("auto_sync_enabled", true)) return
         val peer = prefs.getString("last_peer", null)?.trim().orEmpty()
         if (peer.isEmpty()) return
-        thread(isDaemon = true, name = "RamNotesAutoPush") {
-            syncWithPeer(peer, repo)
+        synchronized(autoPushLock) {
+            pendingAutoPush?.cancel(false)
+            pendingAutoPush = autoPushExecutor.schedule(
+                { syncWithPeer(peer, repo) },
+                AUTO_PUSH_DEBOUNCE_MS,
+                TimeUnit.MILLISECONDS
+            )
         }
     }
 
