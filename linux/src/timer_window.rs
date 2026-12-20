@@ -1,3 +1,4 @@
+use crate::icons::icon_text_button;
 use crate::models::{format_minutes_label, now_ms, HotState};
 use crate::storage::{get_frequent_timer_presets, record_timer_usage, save_state};
 use crate::tbar::{is_tbar_enabled, set_tbar_enabled, sync_tbar_process};
@@ -289,7 +290,7 @@ pub fn create_timer_window(
     let action_row = GtkBox::new(Orientation::Horizontal, 6);
     action_row.set_margin_top(2);
 
-    let tbar_btn = Button::with_label("Top Bar");
+    let tbar_btn = icon_text_button("ram-timer-symbolic", "Top Bar", 13);
     if is_tbar_enabled(&data_dir) {
         tbar_btn.add_css_class("timer-preset-active");
     } else {
@@ -299,10 +300,10 @@ pub fn create_timer_window(
     let spacer = GtkBox::new(Orientation::Horizontal, 0);
     spacer.set_hexpand(true);
 
-    let stop_btn = Button::with_label("Stop");
-    stop_btn.add_css_class("timer-preset");
+    let stop_btn = icon_text_button("ram-stop-symbolic", "Stop", 13);
+    stop_btn.add_css_class("danger-btn");
 
-    let start_btn = Button::with_label("Start");
+    let start_btn = icon_text_button("ram-play-symbolic", "Start", 13);
     start_btn.add_css_class("timer-preset-active");
 
     action_row.append(&tbar_btn);

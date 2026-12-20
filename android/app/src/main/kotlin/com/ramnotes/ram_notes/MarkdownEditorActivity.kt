@@ -426,17 +426,23 @@ class MarkdownEditorActivity : Activity() {
 
     private fun buildToolbar() {
         val dp = resources.displayMetrics.density
-        fun addTool(label: String, action: () -> Unit) {
+        val iconTint = android.content.res.ColorStateList.valueOf(getColor(R.color.text_secondary))
+        fun addTool(label: String, iconRes: Int? = null, action: () -> Unit) {
             val btn = TextView(this).apply {
                 text = label
-                textSize = 13.5f
+                textSize = 13f
                 setTypeface(null, Typeface.BOLD)
                 gravity = android.view.Gravity.CENTER
-                minWidth = (44 * dp).toInt()
-                minHeight = (40 * dp).toInt()
+                minWidth = (42 * dp).toInt()
+                minHeight = (38 * dp).toInt()
                 setTextColor(getColor(R.color.text_primary))
                 setBackgroundResource(R.drawable.bg_pill_muted)
-                setPadding((13 * dp).toInt(), (8 * dp).toInt(), (13 * dp).toInt(), (8 * dp).toInt())
+                if (iconRes != null) {
+                    setCompoundDrawablesRelativeWithIntrinsicBounds(iconRes, 0, 0, 0)
+                    compoundDrawablePadding = (4 * dp).toInt()
+                    compoundDrawableTintList = iconTint
+                }
+                setPadding((11 * dp).toInt(), (7 * dp).toInt(), (11 * dp).toInt(), (7 * dp).toInt())
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
@@ -454,22 +460,22 @@ class MarkdownEditorActivity : Activity() {
         addTool("S") { wrapSelection("~~", "~~", "strike") }
         addTool("`Code`") { wrapSelection("`", "`", "code") }
         addTool("{ }") { wrapSelection("```\n", "\n```", "// code") }
-        addTool("☑") { prefixCurrentLine("- [ ] ") }
-        addTool("•") { prefixCurrentLine("- ") }
-        addTool("1.") { prefixCurrentLine("1. ") }
-        addTool(">") { prefixCurrentLine("> ") }
-        addTool("Link") { wrapSelection("[", "](https://)", "title") }
-        addTool("Img") { wrapSelection("![", "](https://)", "alt") }
-        addTool("Table") {
+        addTool("Task", R.drawable.ic_checklist) { prefixCurrentLine("- [ ] ") }
+        addTool("List", R.drawable.ic_list_bullet) { prefixCurrentLine("- ") }
+        addTool("1.", R.drawable.ic_list_num) { prefixCurrentLine("1. ") }
+        addTool("Quote", R.drawable.ic_quote) { prefixCurrentLine("> ") }
+        addTool("Link", R.drawable.ic_link) { wrapSelection("[", "](https://)", "title") }
+        addTool("Img", R.drawable.ic_image) { wrapSelection("![", "](https://)", "alt") }
+        addTool("Table", R.drawable.ic_table) {
             insertSnippet("\n| Column 1 | Column 2 | Column 3 |\n| :--- | :---: | ---: |\n| Cell 1 | Cell 2 | Cell 3 |\n")
         }
         addTool("---") { insertSnippet("\n---\n") }
         addTool("∑") { wrapSelection("$$", "$$", "E = mc^2") }
-        addTool("Note") { insertSnippet("\n> [!NOTE]\n> ") }
+        addTool("Note", R.drawable.ic_note) { insertSnippet("\n> [!NOTE]\n> ") }
         addTool("→") { prefixCurrentLine("  ") }
         addTool("←") { unindentCurrentLine() }
-        addTool("↶") { performUndo() }
-        addTool("↷") { performRedo() }
+        addTool("Undo", R.drawable.ic_undo) { performUndo() }
+        addTool("Redo", R.drawable.ic_redo) { performRedo() }
     }
 
     private fun wrapSelection(prefix: String, suffix: String, placeholder: String) {
@@ -675,8 +681,10 @@ class MarkdownEditorActivity : Activity() {
     }
 
     private fun styleModeButton(btn: TextView, active: Boolean) {
-        btn.setBackgroundResource(if (active) R.drawable.bg_pill_solid_accent else R.drawable.bg_pill_muted)
-        btn.setTextColor(if (active) 0xFFFFFFFF.toInt() else getColor(R.color.text_secondary))
+        btn.setBackgroundResource(if (active) R.drawable.bg_segmented_active else R.drawable.bg_segmented_idle)
+        val fg = if (active) 0xFFFFFFFF.toInt() else getColor(R.color.text_secondary)
+        btn.setTextColor(fg)
+        btn.compoundDrawableTintList = android.content.res.ColorStateList.valueOf(fg)
     }
 
     private fun schedulePreviewRefresh() {

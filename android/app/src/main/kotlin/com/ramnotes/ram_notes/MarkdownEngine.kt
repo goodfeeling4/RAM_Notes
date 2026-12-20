@@ -167,13 +167,13 @@ object MarkdownEngine {
 
     fun renderFullHtml(markdown: String, isDark: Boolean): String {
         val body = renderBodyHtml(markdown)
-        val bg = if (isDark) "#0B1220" else "#F8FAFC"
+        val bg = if (isDark) "#0B1220" else "#F5F6F8"
         val card = if (isDark) "#111B2E" else "#FFFFFF"
-        val alt = if (isDark) "#1E293B" else "#F1F5F9"
-        val border = if (isDark) "#1E3A8A" else "#CBD5E1"
+        val alt = if (isDark) "#1E293B" else "#E9EEF5"
+        val border = if (isDark) "#2B3B55" else "#CBD5E1"
         val text = if (isDark) "#F8FAFC" else "#0F172A"
         val muted = if (isDark) "#94A3B8" else "#475569"
-        val accent = if (isDark) "#60A5FA" else "#2563EB"
+        val accent = if (isDark) "#3B82F6" else "#2563EB"
         val codeBg = if (isDark) "#162238" else "#F1F5F9"
         val inlineCodeFg = if (isDark) "#FDBA74" else "#B45309"
         val markBg = if (isDark) "#713F12" else "#FEF08A"

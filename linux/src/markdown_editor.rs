@@ -1,3 +1,4 @@
+use crate::icons::{icon_only_button, icon_text_button, update_icon_text_button};
 use crate::models::ThemePreference;
 use crate::storage::{
     default_md_filename, get_external_md_link, md_doc_disk_path, sanitize_md_filename,
@@ -319,41 +320,41 @@ pub fn open_markdown_editor(
     let mode_box = GtkBox::new(Orientation::Horizontal, 2);
     mode_box.add_css_class("md-segmented");
     mode_box.set_valign(Align::Center);
-    let btn_edit_mode = Button::with_label("Edit");
-    let btn_split_mode = Button::with_label("Split");
-    let btn_preview_mode = Button::with_label("Preview");
+    let btn_edit_mode = icon_text_button("ram-mode-edit-symbolic", "Edit", 13);
+    let btn_split_mode = icon_text_button("ram-mode-split-symbolic", "Split", 13);
+    let btn_preview_mode = icon_text_button("ram-mode-preview-symbolic", "Preview", 13);
     mode_box.append(&btn_edit_mode);
     mode_box.append(&btn_split_mode);
     mode_box.append(&btn_preview_mode);
     top_bar.append(&mode_box);
 
-    let btn_outline = Button::with_label("Outline");
+    let btn_outline = icon_text_button("ram-outline-symbolic", "Outline", 13);
     btn_outline.add_css_class("md-top-btn");
     btn_outline.set_valign(Align::Center);
     btn_outline.set_tooltip_text(Some("Toggle Table of Contents"));
 
     // File actions: Import, Export, Find, Unlink, Save
-    let btn_open_file = Button::with_label("Import");
+    let btn_open_file = icon_text_button("ram-import-symbolic", "Import", 13);
     btn_open_file.add_css_class("md-top-btn");
     btn_open_file.set_valign(Align::Center);
     btn_open_file.set_tooltip_text(Some("Import a .md file from disk"));
 
-    let btn_save_as = Button::with_label("Export");
+    let btn_save_as = icon_text_button("ram-export-symbolic", "Export", 13);
     btn_save_as.add_css_class("md-top-btn");
     btn_save_as.set_valign(Align::Center);
     btn_save_as.set_tooltip_text(Some("Export as a .md file"));
 
-    let btn_find = Button::with_label("Find");
+    let btn_find = icon_text_button("ram-find-symbolic", "Find", 13);
     btn_find.add_css_class("md-top-btn");
     btn_find.set_valign(Align::Center);
     btn_find.set_tooltip_text(Some("Find & Replace (Ctrl+F)"));
 
-    let btn_unlink = Button::with_label("Unlink");
+    let btn_unlink = icon_text_button("ram-unlink-symbolic", "Unlink", 13);
     btn_unlink.add_css_class("md-danger-btn");
     btn_unlink.set_valign(Align::Center);
     btn_unlink.set_tooltip_text(Some("Remove .md attachment from this item"));
 
-    let btn_save = Button::with_label("Save");
+    let btn_save = icon_text_button("ram-save-symbolic", "Save", 13);
     btn_save.add_css_class("md-save-btn");
     btn_save.set_valign(Align::Center);
     btn_save.set_tooltip_text(Some("Save & sync (Ctrl+S)"));
@@ -384,9 +385,9 @@ pub fn open_markdown_editor(
     let replace_entry = Entry::new();
     replace_entry.set_placeholder_text(Some("Replace with..."));
     replace_entry.set_width_chars(20);
-    let btn_find_prev = Button::with_label("↑");
+    let btn_find_prev = icon_only_button("ram-up-symbolic", 13, "Previous match");
     btn_find_prev.add_css_class("icon-btn");
-    let btn_find_next = Button::with_label("↓");
+    let btn_find_next = icon_only_button("ram-down-symbolic", 13, "Next match");
     btn_find_next.add_css_class("icon-btn");
     let btn_replace_one = Button::with_label("Replace");
     btn_replace_one.add_css_class("pill-btn");
@@ -394,7 +395,7 @@ pub fn open_markdown_editor(
     btn_replace_all.add_css_class("pill-btn");
     let find_count_lbl = Label::new(Some(""));
     find_count_lbl.add_css_class("muted-label");
-    let btn_find_close = Button::with_label("✕");
+    let btn_find_close = icon_only_button("ram-close-symbolic", 13, "Close find bar");
     btn_find_close.add_css_class("icon-btn");
 
     find_bar.append(&find_entry);
@@ -490,7 +491,7 @@ pub fn open_markdown_editor(
     disk_path_lbl.add_css_class("muted-label");
     disk_path_lbl.set_ellipsize(pango::EllipsizeMode::Middle);
 
-    let btn_open_folder = Button::with_label("Open Folder");
+    let btn_open_folder = icon_text_button("ram-folder-symbolic", "Open Folder", 13);
     btn_open_folder.add_css_class("icon-btn");
     btn_open_folder.set_tooltip_text(Some("Reveal local .md file folder"));
 
@@ -1197,8 +1198,11 @@ fn handle_smart_markdown_enter(buf: &TextBuffer, view: &TextView) -> bool {
 }
 
 fn build_formatting_toolbar(bar: &GtkBox, buf: &TextBuffer, view: &TextView) {
-    let add_btn = |label: &str, tip: &str, cb: Rc<dyn Fn()>| {
-        let b = Button::with_label(label);
+    let add_btn = |icon_name: Option<&str>, label: &str, tip: &str, cb: Rc<dyn Fn()>| {
+        let b = match icon_name {
+            Some(icon) => icon_text_button(icon, label, 12),
+            None => Button::with_label(label),
+        };
         b.add_css_class("md-tool-btn");
         b.set_tooltip_text(Some(tip));
         b.connect_clicked(move |_| cb());
@@ -1213,6 +1217,7 @@ fn build_formatting_toolbar(bar: &GtkBox, buf: &TextBuffer, view: &TextView) {
         let b = buf.clone();
         let v = view.clone();
         add_btn(
+            None,
             lbl,
             tip,
             Rc::new(move || {
@@ -1222,18 +1227,19 @@ fn build_formatting_toolbar(bar: &GtkBox, buf: &TextBuffer, view: &TextView) {
         );
     }
 
-    for (lbl, pre, suf, ph, tip) in [
-        ("B", "**", "**", "bold", "Bold (Ctrl+B)"),
-        ("I", "*", "*", "italic", "Italic (Ctrl+I)"),
-        ("S", "~~", "~~", "strikethrough", "Strikethrough"),
-        ("`Code`", "`", "`", "code", "Inline code"),
-        ("Link", "[", "](https://)", "title", "Insert link (Ctrl+K)"),
-        ("Img", "![", "](path/to/image.png)", "alt", "Insert image"),
-        ("∑ Math", "$$", "$$", "E = mc^2", "Display math block"),
+    for (icon, lbl, pre, suf, ph, tip) in [
+        (None, "B", "**", "**", "bold", "Bold (Ctrl+B)"),
+        (None, "I", "*", "*", "italic", "Italic (Ctrl+I)"),
+        (None, "S", "~~", "~~", "strikethrough", "Strikethrough"),
+        (None, "`Code`", "`", "`", "code", "Inline code"),
+        (Some("ram-link-symbolic"), "Link", "[", "](https://)", "title", "Insert link (Ctrl+K)"),
+        (Some("ram-image-symbolic"), "Img", "![", "](path/to/image.png)", "alt", "Insert image"),
+        (None, "∑ Math", "$$", "$$", "E = mc^2", "Display math block"),
     ] {
         let b = buf.clone();
         let v = view.clone();
         add_btn(
+            icon,
             lbl,
             tip,
             Rc::new(move || {
@@ -1247,6 +1253,7 @@ fn build_formatting_toolbar(bar: &GtkBox, buf: &TextBuffer, view: &TextView) {
         let b = buf.clone();
         let v = view.clone();
         add_btn(
+            None,
             "{ } Block",
             "Fenced code block",
             Rc::new(move || {
@@ -1256,18 +1263,15 @@ fn build_formatting_toolbar(bar: &GtkBox, buf: &TextBuffer, view: &TextView) {
         );
     }
 
-    for (lbl, snippet, tip) in [
-        ("• List", "- ", "Bullet list"),
-        ("1. List", "1. ", "Numbered list"),
-        ("☑ Task", "- [ ] ", "Task checkbox"),
-        ("> Quote", "> ", "Blockquote"),
+    for (icon, lbl, snippet, tip) in [
+        (Some("ram-list-bullet-symbolic"), "List", "- ", "Bullet list"),
+        (Some("ram-list-num-symbolic"), "Numbered", "1. ", "Numbered list"),
+        (Some("ram-checklist-symbolic"), "Task", "- [ ] ", "Task checkbox"),
+        (Some("ram-quote-symbolic"), "Quote", "> ", "Blockquote"),
+        (Some("ram-note-symbolic"), "Note", "> [!NOTE]\n> ", "GitHub callout note"),
+        (None, "---", "\n---\n", "Horizontal rule"),
         (
-            "Note",
-            "> [!NOTE]\n> ",
-            "GitHub callout note",
-        ),
-        ("---", "\n---\n", "Horizontal rule"),
-        (
+            Some("ram-table-symbolic"),
             "Table",
             "\n| Column 1 | Column 2 | Column 3 |\n| :--- | :---: | ---: |\n| Cell 1 | Cell 2 | Cell 3 |\n",
             "Insert GFM table",
@@ -1276,6 +1280,7 @@ fn build_formatting_toolbar(bar: &GtkBox, buf: &TextBuffer, view: &TextView) {
         let b = buf.clone();
         let v = view.clone();
         add_btn(
+            icon,
             lbl,
             tip,
             Rc::new(move || {
@@ -1295,7 +1300,8 @@ fn build_formatting_toolbar(bar: &GtkBox, buf: &TextBuffer, view: &TextView) {
         let b = buf.clone();
         let v = view.clone();
         add_btn(
-            "↶ Undo",
+            Some("ram-undo-symbolic"),
+            "Undo",
             "Undo",
             Rc::new(move || {
                 if b.can_undo() {
@@ -1309,7 +1315,8 @@ fn build_formatting_toolbar(bar: &GtkBox, buf: &TextBuffer, view: &TextView) {
         let b = buf.clone();
         let v = view.clone();
         add_btn(
-            "↷ Redo",
+            Some("ram-redo-symbolic"),
+            "Redo",
             "Redo",
             Rc::new(move || {
                 if b.can_redo() {
@@ -2719,7 +2726,7 @@ fn build_code_block_widget(lang: &str, code: &str, theme: ThemePreference) -> Gt
     lang_lbl.set_hexpand(true);
     lang_lbl.set_halign(Align::Start);
 
-    let copy_btn = Button::with_label("Copy");
+    let copy_btn = icon_text_button("ram-copy-symbolic", "Copy", 12);
     copy_btn.add_css_class("icon-btn");
     let code_owned = code.trim_end_matches('\n').to_string();
     {
@@ -2728,7 +2735,7 @@ fn build_code_block_widget(lang: &str, code: &str, theme: ThemePreference) -> Gt
         copy_btn.connect_clicked(move |_| {
             if let Some(display) = gdk::Display::default() {
                 display.clipboard().set_text(&c_txt);
-                btn_c.set_label("Copied!");
+                update_icon_text_button(&btn_c, "ram-done-symbolic", "Copied!");
             }
         });
     }

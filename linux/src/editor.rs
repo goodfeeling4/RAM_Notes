@@ -1,3 +1,4 @@
+use crate::icons::{icon_only_button, icon_text_button, update_icon_text_button};
 use crate::models::{
     format_minutes_label, new_id, now_ms, sort_subtasks_in_place, SubTask, TaskBucket, TaskNote,
     DEFAULT_SUBTASK_MINUTES, DEFAULT_TASK_MINUTES, TAKE_TIME_PRESETS,
@@ -217,11 +218,10 @@ pub fn open_task_editor(
         .unwrap_or(1) as u32;
     sub_time_dropdown.set_selected(default_sub_idx);
 
-    let add_sub_btn = Button::with_label("+ Add");
+    let add_sub_btn = icon_text_button("ram-add-symbolic", "Add", 13);
     add_sub_btn.add_css_class("pill-btn");
-    let cancel_edit_sub_btn = Button::with_label("✕");
+    let cancel_edit_sub_btn = icon_only_button("ram-close-symbolic", 13, "Cancel editing subtask");
     cancel_edit_sub_btn.add_css_class("icon-btn");
-    cancel_edit_sub_btn.set_tooltip_text(Some("Cancel editing subtask"));
     cancel_edit_sub_btn.set_visible(false);
     add_sub_row.append(&sub_title_entry);
     add_sub_row.append(&sub_time_dropdown);
@@ -236,10 +236,10 @@ pub fn open_task_editor(
     root.append(&deadline_hdr);
 
     let deadline_btn_row = GtkBox::new(Orientation::Horizontal, 8);
-    let date_btn = Button::new();
+    let date_btn = icon_text_button("ram-calendar-symbolic", "", 14);
     date_btn.add_css_class("pill-btn");
     date_btn.set_hexpand(true);
-    let time_btn = Button::new();
+    let time_btn = icon_text_button("ram-clock-symbolic", "", 14);
     time_btn.add_css_class("pill-btn");
     time_btn.set_hexpand(true);
     deadline_btn_row.append(&date_btn);
@@ -300,8 +300,16 @@ pub fn open_task_editor(
                 .timestamp_millis_opt(ms)
                 .single()
                 .unwrap_or_else(Local::now);
-            date_btn.set_label(&dt.format("%a, %b %-d, %Y").to_string());
-            time_btn.set_label(&dt.format("%-I:%M %p").to_string());
+            update_icon_text_button(
+                &date_btn,
+                "ram-calendar-symbolic",
+                &dt.format("%a, %b %-d, %Y").to_string(),
+            );
+            update_icon_text_button(
+                &time_btn,
+                "ram-clock-symbolic",
+                &dt.format("%-I:%M %p").to_string(),
+            );
             if sync_widgets {
                 calendar.set_year(dt.year());
                 calendar.set_month(dt.month0() as i32);
@@ -555,7 +563,7 @@ pub fn open_task_editor(
             *preferred_sub_minutes.borrow_mut() = Some(sub.take_time_minutes);
             sub_title_entry.set_text(&sub.title);
             sub_title_entry.set_position(-1);
-            add_sub_btn.set_label("Save");
+            update_icon_text_button(&add_sub_btn, "ram-save-symbolic", "Save");
             cancel_edit_sub_btn.set_visible(true);
             error_lbl.set_visible(false);
             sync_constraints();
@@ -580,7 +588,7 @@ pub fn open_task_editor(
             *editing_subtask_id.borrow_mut() = None;
             *preferred_sub_minutes.borrow_mut() = None;
             sub_title_entry.set_text("");
-            add_sub_btn.set_label("+ Add");
+            update_icon_text_button(&add_sub_btn, "ram-add-symbolic", "Add");
             cancel_edit_sub_btn.set_visible(false);
             error_lbl.set_visible(false);
             sync_constraints();
@@ -624,9 +632,8 @@ pub fn open_task_editor(
                 let badge = Label::new(Some(&sub.formatted_take_time()));
                 badge.add_css_class("time-badge");
 
-                let edit_btn = Button::with_label("✎");
+                let edit_btn = icon_only_button("ram-edit-symbolic", 13, "Edit subtask");
                 edit_btn.add_css_class("icon-btn");
-                edit_btn.set_tooltip_text(Some("Edit subtask"));
                 {
                     let sub_c = sub.clone();
                     let begin_c = begin_edit_subtask.clone();
@@ -635,7 +642,7 @@ pub fn open_task_editor(
                     });
                 }
 
-                let del_btn = Button::with_label("✕");
+                let del_btn = icon_only_button("ram-delete-symbolic", 13, "Remove subtask");
                 del_btn.add_css_class("icon-btn");
                 let sub_id = sub.id.clone();
                 let draft_c = draft_subtasks.clone();
@@ -650,7 +657,7 @@ pub fn open_task_editor(
                     if edit_id_c.borrow().as_deref() == Some(sub_id.as_str()) {
                         *edit_id_c.borrow_mut() = None;
                         entry_c.set_text("");
-                        add_btn_c.set_label("+ Add");
+                        update_icon_text_button(&add_btn_c, "ram-add-symbolic", "Add");
                         cancel_btn_c.set_visible(false);
                     }
                     sync_c();
@@ -787,7 +794,7 @@ pub fn open_task_editor(
                         target.updated_at_ms = now_ms();
                     }
                     *editing_subtask_id.borrow_mut() = None;
-                    add_sub_btn.set_label("+ Add");
+                    update_icon_text_button(&add_sub_btn, "ram-add-symbolic", "Add");
                     cancel_edit_sub_btn.set_visible(false);
                 } else {
                     subs.push(SubTask {
@@ -839,9 +846,17 @@ pub fn open_task_editor(
     actions.set_margin_top(8);
     actions.set_margin_bottom(12);
     actions.set_margin_end(18);
-    let cancel_btn = Button::with_label("Cancel");
+    let cancel_btn = icon_text_button("ram-close-symbolic", "Cancel", 14);
     cancel_btn.add_css_class("pill-btn");
-    let save_btn = Button::with_label(if is_edit { "Save" } else { "Add" });
+    let save_btn = icon_text_button(
+        if is_edit {
+            "ram-save-symbolic"
+        } else {
+            "ram-add-symbolic"
+        },
+        if is_edit { "Save" } else { "Add" },
+        14,
+    );
     save_btn.add_css_class("pill-btn-active");
     actions.append(&cancel_btn);
     actions.append(&save_btn);

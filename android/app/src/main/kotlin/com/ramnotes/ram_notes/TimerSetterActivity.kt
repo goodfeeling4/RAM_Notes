@@ -3,7 +3,6 @@ package com.ramnotes.ram_notes
 import android.app.Activity
 import android.content.res.Configuration
 import android.graphics.Bitmap
-import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.view.View
@@ -125,26 +124,15 @@ class TimerSetterActivity : Activity() {
         return mode != Configuration.UI_MODE_NIGHT_NO
     }
 
-    private fun buildPillDrawable(color: Int, fillAlpha: Float, strokeAlpha: Float, radiusDp: Float): GradientDrawable {
-        val density = resources.displayMetrics.density
-        return GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = radiusDp * density
-            setColor(TimerColorWave.withAlpha(color, fillAlpha))
-            setStroke((1f * density).toInt().coerceAtLeast(1), TimerColorWave.withAlpha(color, strokeAlpha))
-        }
-    }
-
     private fun updatePreviewAndChips() {
         val total = selectedMinutes()
         val isDark = isNightMode()
         val safeTotal = total.coerceAtLeast(1)
-        val activeColor = TimerColorWave.COLOR_BLUE
-        val activeTextColor = TimerColorWave.readableTextColor(activeColor, isDark)
 
+        val accentColor = getColor(R.color.accent)
         previewLabel.text = if (total > 0) formatMinutesLabel(total) else "0m"
-        previewLabel.background = buildPillDrawable(activeColor, if (isDark) 0.24f else 0.16f, 0.55f, 14f)
-        previewLabel.setTextColor(activeTextColor)
+        previewLabel.setBackgroundResource(R.drawable.bg_pill_accent)
+        previewLabel.setTextColor(accentColor)
 
         zoneHintLabel.text = if (total > 0) {
             val waves = TimerColorWave.waveCountForMinutes(safeTotal.toFloat())
@@ -154,8 +142,9 @@ class TimerSetterActivity : Activity() {
             "Pick at least 1 minute"
         }
 
-        startBtn.background = buildPillDrawable(activeColor, if (isDark) 0.26f else 0.16f, 0.60f, 14f)
-        startBtn.setTextColor(activeTextColor)
+        startBtn.setBackgroundResource(R.drawable.bg_pill_solid_accent)
+        startBtn.setTextColor(0xFFFFFFFF.toInt())
+        startBtn.compoundDrawableTintList = android.content.res.ColorStateList.valueOf(0xFFFFFFFF.toInt())
 
         // Update E2 wave header bitmap (full Red 0% -> Blue 100% spectrum)
         val headerWidth = resources.displayMetrics.widthPixels.coerceIn(480, 960)
@@ -170,38 +159,21 @@ class TimerSetterActivity : Activity() {
         currentWaveBitmap?.recycle()
         currentWaveBitmap = nextBitmap
 
-        // Keep preset chips neutral/blue-selected so color strictly reflects % remaining during countdown
-        val neutralFill = if (isDark) 0xFF94A3B8.toInt() else 0xFF475569.toInt()
+        // Keep preset chips unified with Linux timer-preset / timer-preset-active styling
         for ((index, chip) in freqChips.withIndex()) {
             val mins = frequentMinutes.getOrNull(index) ?: continue
-            applyChipStyle(chip, mins == total, activeColor, activeTextColor, neutralFill, isDark)
+            applyChipStyle(chip, mins == total)
         }
-        applyChipStyle(lastBtn, lastUsedMinutes != null && lastUsedMinutes == total, activeColor, activeTextColor, neutralFill, isDark)
-        applyChipStyle(currentBtn, currentUsedMinutes == total, activeColor, activeTextColor, neutralFill, isDark)
+        applyChipStyle(lastBtn, lastUsedMinutes != null && lastUsedMinutes == total)
+        applyChipStyle(currentBtn, currentUsedMinutes == total)
     }
 
     private fun applyChipStyle(
         chip: TextView,
-        selected: Boolean,
-        activeColor: Int,
-        activeTextColor: Int,
-        neutralFill: Int,
-        isDark: Boolean
+        selected: Boolean
     ) {
-        chip.background = buildPillDrawable(
-            color = if (selected) activeColor else neutralFill,
-            fillAlpha = when {
-                selected && isDark -> 0.28f
-                selected -> 0.20f
-                isDark -> 0.12f
-                else -> 0.08f
-            },
-            strokeAlpha = if (selected) 0.85f else 0.28f,
-            radiusDp = 12f
-        )
-        chip.setTextColor(
-            if (selected) activeTextColor else getColor(R.color.text_primary)
-        )
+        chip.setBackgroundResource(if (selected) R.drawable.bg_pill_solid_accent else R.drawable.bg_pill_muted)
+        chip.setTextColor(if (selected) 0xFFFFFFFF.toInt() else getColor(R.color.text_primary))
     }
 
     private fun startSelectedTimer(repo: RamNotesRepository) {

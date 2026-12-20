@@ -284,8 +284,12 @@ class TaskFormBinder(
     }
 
     private fun stylePickerButton(btn: TextView, active: Boolean) {
-        btn.setBackgroundResource(if (active) R.drawable.bg_time_dropdown else R.drawable.bg_input)
-        btn.setTextColor(context.getColor(if (active) R.color.accent else R.color.text_primary))
+        btn.setBackgroundResource(if (active) R.drawable.bg_pill_accent else R.drawable.bg_pill_muted)
+        val fg = context.getColor(if (active) R.color.accent else R.color.text_primary)
+        btn.setTextColor(fg)
+        btn.compoundDrawableTintList = android.content.res.ColorStateList.valueOf(
+            context.getColor(R.color.accent)
+        )
     }
 
     private fun setupTimeSpinner(
@@ -376,12 +380,24 @@ class TaskFormBinder(
         }
     }
 
+    private fun updateAddSubtaskButtonUi(editing: Boolean) {
+        addSubtaskBtn.text = if (editing) "Save" else "Add"
+        addSubtaskBtn.setCompoundDrawablesRelativeWithIntrinsicBounds(
+            if (editing) R.drawable.ic_save else R.drawable.ic_add,
+            0,
+            0,
+            0
+        )
+        addSubtaskBtn.compoundDrawableTintList =
+            android.content.res.ColorStateList.valueOf(context.getColor(R.color.accent))
+    }
+
     private fun beginEditSubtask(sub: SubTask, showKeyboard: Boolean = true) {
         editingSubtask = sub
         subtaskTitleInput.setText(sub.title)
         subtaskTitleInput.setSelection(sub.title.length)
         subtaskTitleInput.error = null
-        addSubtaskBtn.text = "Save"
+        updateAddSubtaskButtonUi(editing = true)
         cancelEditSubtaskBtn?.visibility = View.VISIBLE
         syncSubtaskTimeConstraints(preferredMinutes = sub.takeTimeMinutes)
         renderSubtasksDraft()
@@ -398,7 +414,7 @@ class TaskFormBinder(
         editingSubtask = null
         subtaskTitleInput.setText("")
         subtaskTitleInput.error = null
-        addSubtaskBtn.text = "+ Add"
+        updateAddSubtaskButtonUi(editing = false)
         cancelEditSubtaskBtn?.visibility = View.GONE
         syncSubtaskTimeConstraints()
         renderSubtasksDraft()
@@ -459,7 +475,7 @@ class TaskFormBinder(
                 )
             }
             editingSubtask = null
-            addSubtaskBtn.text = "+ Add"
+            updateAddSubtaskButtonUi(editing = false)
             cancelEditSubtaskBtn?.visibility = View.GONE
         } else {
             subtasksDraft.add(
@@ -531,26 +547,29 @@ class TaskFormBinder(
             val editBtn = ImageView(context).apply {
                 setImageResource(R.drawable.ic_edit)
                 contentDescription = "Edit subtask"
-                val size = (26 * dp).toInt()
-                val pad = (5 * dp).toInt()
+                val size = (34 * dp).toInt()
+                val pad = (8 * dp).toInt()
                 layoutParams = LinearLayout.LayoutParams(size, size)
                 setPadding(pad, pad, pad, pad)
-                alpha = if (isBeingEdited) 1f else 0.72f
+                alpha = if (isBeingEdited) 1f else 0.78f
                 setOnClickListener { beginEditSubtask(sub) }
             }
 
-            val removeBtn = TextView(context).apply {
-                text = "✕"
-                textSize = 13f
-                setTextColor(context.getColor(R.color.text_secondary))
-                setPadding((8 * dp).toInt(), (4 * dp).toInt(), (8 * dp).toInt(), (4 * dp).toInt())
+            val removeBtn = ImageView(context).apply {
+                setImageResource(R.drawable.ic_delete)
+                contentDescription = "Remove subtask"
+                val size = (34 * dp).toInt()
+                val pad = (8 * dp).toInt()
+                layoutParams = LinearLayout.LayoutParams(size, size)
+                setPadding(pad, pad, pad, pad)
+                setColorFilter(context.getColor(R.color.danger))
                 setOnClickListener {
                     subtasksDraft.removeAll { it === sub }
                     if (editingSubtask === sub) {
                         editingSubtask = null
                         subtaskTitleInput.setText("")
                         subtaskTitleInput.error = null
-                        addSubtaskBtn.text = "+ Add"
+                        updateAddSubtaskButtonUi(editing = false)
                         cancelEditSubtaskBtn?.visibility = View.GONE
                     }
                     syncMainTimeIfAuto()
