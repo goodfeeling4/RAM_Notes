@@ -792,4 +792,24 @@ class RamNotesRepositoryTest {
         assertTrue(afterUnpin.activeDeletedHistory(nowMs).isEmpty())
         assertTrue(prunedAfterUnpin.deletedHistory.isEmpty())
     }
+
+    @Test
+    fun timerUsage_tracksLastAndCurrentDistinctly() {
+        // Fresh state falls back to current timer duration and null last
+        val (initialLast, initialCurrent) = repo.getLastAndCurrentTimerMinutes()
+        assertEquals(null, initialLast)
+        assertEquals(25, initialCurrent)
+
+        // First recorded duration sets current, leaves last null
+        repo.recordTimerUsage(15)
+        assertEquals(null to 15, repo.getLastAndCurrentTimerMinutes())
+
+        // Recording a different duration shifts 15 -> last and sets 45 -> current
+        repo.recordTimerUsage(45)
+        assertEquals(15 to 45, repo.getLastAndCurrentTimerMinutes())
+
+        // Repeating the same current duration keeps last distinct at 15
+        repo.recordTimerUsage(45)
+        assertEquals(15 to 45, repo.getLastAndCurrentTimerMinutes())
+    }
 }

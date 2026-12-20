@@ -12,10 +12,77 @@
         android:importantForAccessibility="no"
         android:scaleType="fitXY" />
 
+    <!-- Top corner micro-badges: remaining time (left) & timer state (right) -->
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:paddingStart="8dp"
+        android:paddingTop="3dp"
+        android:paddingEnd="8dp">
+
+        <!-- Top-left: live digital remaining time -->
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="start|center_vertical"
+            android:background="@drawable/notif_corner_badge"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="6dp"
+            android:paddingTop="1dp"
+            android:paddingEnd="6dp"
+            android:paddingBottom="1dp">
+
+            <Chronometer
+                android:id="@+id/notif_remaining_chronometer"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:countDown="true"
+                android:fontFeatureSettings="tnum"
+                android:includeFontPadding="false"
+                android:textColor="#FF7DD3FC"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/notif_remaining_static"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFeatureSettings="tnum"
+                android:includeFontPadding="false"
+                android:text="00:00"
+                android:textColor="#FF7DD3FC"
+                android:textSize="10sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+        </LinearLayout>
+
+        <!-- Top-right: timer state (Running / Stopped / Done) -->
+        <TextView
+            android:id="@+id/notif_state_badge"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="end|center_vertical"
+            android:background="@drawable/notif_corner_badge"
+            android:includeFontPadding="false"
+            android:paddingStart="6dp"
+            android:paddingTop="1dp"
+            android:paddingEnd="6dp"
+            android:paddingBottom="1dp"
+            android:text="● Running"
+            android:textColor="#FF4ADE80"
+            android:textSize="9.5sp"
+            android:textStyle="bold" />
+    </FrameLayout>
+
+    <!-- Bottom tactile action pills -->
     <LinearLayout
         android:id="@+id/notif_actions_row"
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
+        android:layout_height="38dp"
+        android:layout_gravity="bottom"
+        android:layout_marginBottom="4dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingStart="6dp"
@@ -24,7 +91,7 @@
         <TextView
             android:id="@+id/notif_action_play_pause"
             android:layout_width="0dp"
-            android:layout_height="40dp"
+            android:layout_height="34dp"
             android:layout_marginEnd="6dp"
             android:layout_weight="1.15"
             android:background="@drawable/notif_btn_neutral"
@@ -33,13 +100,13 @@
             android:gravity="center"
             android:text="Pause"
             android:textColor="#FF93C5FD"
-            android:textSize="13sp"
+            android:textSize="12.5sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/notif_action_reset"
             android:layout_width="0dp"
-            android:layout_height="40dp"
+            android:layout_height="34dp"
             android:layout_marginEnd="6dp"
             android:layout_weight="1"
             android:background="@drawable/notif_btn_neutral"
@@ -48,13 +115,13 @@
             android:gravity="center"
             android:text="Reset"
             android:textColor="#FFF1F5F9"
-            android:textSize="13sp"
+            android:textSize="12.5sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/notif_action_plus5"
             android:layout_width="0dp"
-            android:layout_height="40dp"
+            android:layout_height="34dp"
             android:layout_marginEnd="6dp"
             android:layout_weight="0.9"
             android:background="@drawable/notif_btn_neutral"
@@ -63,13 +130,13 @@
             android:gravity="center"
             android:text="+5m"
             android:textColor="#FFF1F5F9"
-            android:textSize="13sp"
+            android:textSize="12.5sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/notif_action_open_setter"
             android:layout_width="0dp"
-            android:layout_height="40dp"
+            android:layout_height="34dp"
             android:layout_weight="0.9"
             android:background="@drawable/notif_btn_popup"
             android:clickable="true"
@@ -77,7 +144,7 @@
             android:gravity="center"
             android:text="Set"
             android:textColor="#FFE2E8F0"
-            android:textSize="13sp"
+            android:textSize="12.5sp"
             android:textStyle="bold" />
     </LinearLayout>
 </FrameLayout>

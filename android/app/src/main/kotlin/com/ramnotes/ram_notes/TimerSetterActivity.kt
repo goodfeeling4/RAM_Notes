@@ -25,9 +25,13 @@ class TimerSetterActivity : Activity() {
     private lateinit var previewLabel: TextView
     private lateinit var zoneHintLabel: TextView
     private lateinit var startBtn: TextView
+    private lateinit var lastBtn: TextView
+    private lateinit var currentBtn: TextView
     private lateinit var waveHeader: ImageView
     private lateinit var freqChips: List<TextView>
     private var frequentMinutes: List<Int> = emptyList()
+    private var lastUsedMinutes: Int? = null
+    private var currentUsedMinutes: Int = 25
     private var currentWaveBitmap: Bitmap? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -37,11 +41,16 @@ class TimerSetterActivity : Activity() {
         val repo = RamNotesRepository.getInstance(applicationContext)
         val currentMinutes = repo.loadState().timer.durationMinutes.coerceIn(1, 23 * 60 + 59)
         frequentMinutes = repo.getFrequentTimerPresets(4)
+        val (lastUsed, currentUsed) = repo.getLastAndCurrentTimerMinutes()
+        lastUsedMinutes = lastUsed?.coerceIn(1, 23 * 60 + 59)
+        currentUsedMinutes = currentUsed.coerceIn(1, 23 * 60 + 59)
 
         val scrim = findViewById<View>(R.id.timer_setter_scrim)
         val card = findViewById<View>(R.id.timer_setter_card)
         val cancelBtn = findViewById<View>(R.id.timer_setter_cancel)
         startBtn = findViewById(R.id.timer_setter_start)
+        lastBtn = findViewById(R.id.timer_setter_last_btn)
+        currentBtn = findViewById(R.id.timer_setter_current_btn)
         previewLabel = findViewById(R.id.timer_setter_preview)
         zoneHintLabel = findViewById(R.id.timer_setter_zone_hint)
         waveHeader = findViewById(R.id.timer_setter_wave_header)
@@ -69,20 +78,37 @@ class TimerSetterActivity : Activity() {
             } else {
                 chip.visibility = View.VISIBLE
                 chip.text = formatMinutesLabel(mins)
-                chip.setOnClickListener {
-                    val clamped = mins.coerceIn(1, 23 * 60 + 59)
-                    picker.hour = clamped / 60
-                    picker.minute = clamped % 60
-                    updatePreviewAndChips()
-                }
+                chip.setOnClickListener { applyMinutesToPicker(mins) }
             }
         }
+
+        val lastMins = lastUsedMinutes
+        if (lastMins != null) {
+            lastBtn.text = "Last · ${formatMinutesLabel(lastMins)}"
+            lastBtn.isEnabled = true
+            lastBtn.alpha = 1f
+            lastBtn.setOnClickListener { applyMinutesToPicker(lastMins) }
+        } else {
+            lastBtn.text = "Last · —"
+            lastBtn.isEnabled = false
+            lastBtn.alpha = 0.5f
+        }
+
+        currentBtn.text = "Current · ${formatMinutesLabel(currentUsedMinutes)}"
+        currentBtn.setOnClickListener { applyMinutesToPicker(currentUsedMinutes) }
 
         updatePreviewAndChips()
 
         scrim.setOnClickListener { closeOverlay() }
         cancelBtn.setOnClickListener { closeOverlay() }
         startBtn.setOnClickListener { startSelectedTimer(repo) }
+    }
+
+    private fun applyMinutesToPicker(mins: Int) {
+        val clamped = mins.coerceIn(1, 23 * 60 + 59)
+        picker.hour = clamped / 60
+        picker.minute = clamped % 60
+        updatePreviewAndChips()
     }
 
     override fun onDestroy() {
@@ -148,22 +174,34 @@ class TimerSetterActivity : Activity() {
         val neutralFill = if (isDark) 0xFF94A3B8.toInt() else 0xFF475569.toInt()
         for ((index, chip) in freqChips.withIndex()) {
             val mins = frequentMinutes.getOrNull(index) ?: continue
-            val selected = mins == total
-            chip.background = buildPillDrawable(
-                color = if (selected) activeColor else neutralFill,
-                fillAlpha = when {
-                    selected && isDark -> 0.28f
-                    selected -> 0.20f
-                    isDark -> 0.12f
-                    else -> 0.08f
-                },
-                strokeAlpha = if (selected) 0.85f else 0.28f,
-                radiusDp = 12f
-            )
-            chip.setTextColor(
-                if (selected) activeTextColor else getColor(R.color.text_primary)
-            )
+            applyChipStyle(chip, mins == total, activeColor, activeTextColor, neutralFill, isDark)
         }
+        applyChipStyle(lastBtn, lastUsedMinutes != null && lastUsedMinutes == total, activeColor, activeTextColor, neutralFill, isDark)
+        applyChipStyle(currentBtn, currentUsedMinutes == total, activeColor, activeTextColor, neutralFill, isDark)
+    }
+
+    private fun applyChipStyle(
+        chip: TextView,
+        selected: Boolean,
+        activeColor: Int,
+        activeTextColor: Int,
+        neutralFill: Int,
+        isDark: Boolean
+    ) {
+        chip.background = buildPillDrawable(
+            color = if (selected) activeColor else neutralFill,
+            fillAlpha = when {
+                selected && isDark -> 0.28f
+                selected -> 0.20f
+                isDark -> 0.12f
+                else -> 0.08f
+            },
+            strokeAlpha = if (selected) 0.85f else 0.28f,
+            radiusDp = 12f
+        )
+        chip.setTextColor(
+            if (selected) activeTextColor else getColor(R.color.text_primary)
+        )
     }
 
     private fun startSelectedTimer(repo: RamNotesRepository) {

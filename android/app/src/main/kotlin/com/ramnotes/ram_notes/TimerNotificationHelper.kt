@@ -13,13 +13,16 @@ import android.graphics.Bitmap
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
+import android.view.View
 import android.widget.RemoteViews
 import com.ramnotes.ram_notes.data.RunwayTimerState
 
 /**
- * Renders the minimal, digit-free ADHD wave countdown notification (Concept B):
- * a wavy area wash + glowing crest draining right -> left with the color spectrum
- * anchored Red (0m) on the left to the active duration color on the right.
+ * Renders the ADHD wave countdown notification (Concept B):
+ * - Wavy area wash + glowing crest (1 wave = 2 min) draining right -> left
+ *   with the percentage color spectrum anchored Red (0%) left to Blue (100%) right.
+ * - Top-left compact digital remaining time (live Chronometer when running, static when stopped).
+ * - Top-right compact timer state badge (Running / Stopped / Done) in distinct colors.
  */
 object TimerNotificationHelper {
 
@@ -28,6 +31,16 @@ object TimerNotificationHelper {
     private const val NOTIFICATION_ID = 4748
     private const val WAVE_BITMAP_WIDTH = 720
     private const val WAVE_BITMAP_HEIGHT = 128
+
+    // Distinct micro-badge colors (high contrast inside the translucent dark badge pill)
+    private const val COLOR_REMAINING_TIME = 0xFF7DD3FC.toInt() // Sky cyan
+    private const val COLOR_STATE_RUNNING = 0xFF4ADE80.toInt()  // Emerald green
+    private const val COLOR_STATE_STOPPED = 0xFFFB923C.toInt()  // Warm orange
+    private const val COLOR_STATE_DONE = 0xFFF87171.toInt()     // Coral red
+    private const val COLOR_BTN_PAUSE_DARK = 0xFFF87171.toInt() // Red
+    private const val COLOR_BTN_PAUSE_LIGHT = 0xFFDC2626.toInt()
+    private const val COLOR_BTN_PLAY_DARK = 0xFF60A5FA.toInt()  // Blue
+    private const val COLOR_BTN_PLAY_LIGHT = 0xFF2563EB.toInt()
 
     @Volatile
     private var lastRenderKey: String? = null
@@ -53,7 +66,8 @@ object TimerNotificationHelper {
         val isDark = isNightMode(context)
         val zoneId = TimerColorWave.zoneIdForFraction(if (isDone) 0f else frac)
         val edgeStep = (frac * WAVE_BITMAP_WIDTH).toInt()
-        val renderKey = "$zoneId:${timer.durationMinutes}:$edgeStep:${timer.isRunning}:$isDone:$isDark"
+        val staticSecKey = if (timer.isRunning && !isDone) -1 else timer.effectiveRemainingSeconds(nowMs)
+        val renderKey = "$zoneId:${timer.durationMinutes}:$edgeStep:${timer.isRunning}:$isDone:$isDark:$staticSecKey"
 
         val screenOn = (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)
             ?.isInteractive ?: true
@@ -63,6 +77,7 @@ object TimerNotificationHelper {
             val notification = buildNotification(
                 context = context,
                 timer = timer,
+                nowMs = nowMs,
                 frac = frac,
                 isDone = isDone,
                 isDark = isDark
@@ -84,6 +99,14 @@ object TimerNotificationHelper {
         cancelTickAlarm(context)
     }
 
+    /**
+     * Immediately re-posts the running notification (e.g. if Android 14+ allows swiping it away).
+     */
+    fun forceRepost(context: Context, timer: RunwayTimerState, nowMs: Long) {
+        lastRenderKey = null
+        syncNotification(context, timer, nowMs)
+    }
+
     private fun isNightMode(context: Context): Boolean {
         val mode = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
         return mode != Configuration.UI_MODE_NIGHT_NO
@@ -96,7 +119,7 @@ object TimerNotificationHelper {
                 CHANNEL_NAME,
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Minimal color-coded wave countdown controls for the focus timer."
+                description = "Color-coded wave countdown controls with live remaining time and state."
                 setShowBadge(false)
                 setSound(null, null)
                 enableVibration(false)
@@ -107,18 +130,58 @@ object TimerNotificationHelper {
 
     private fun computeFraction(timer: RunwayTimerState, nowMs: Long): Float {
         if (timer.totalSeconds <= 0) return 0f
-        val remainingMs = if (timer.isRunning && timer.endsAtMs != null) {
+        val remainingMs = computeRemainingMs(timer, nowMs)
+        return (remainingMs.toFloat() / (timer.totalSeconds * 1000f)).coerceIn(0f, 1f)
+    }
+
+    private fun computeRemainingMs(timer: RunwayTimerState, nowMs: Long): Long =
+        if (timer.isRunning && timer.endsAtMs != null) {
             (timer.endsAtMs - nowMs).coerceAtLeast(0L)
         } else {
             timer.effectiveRemainingSeconds(nowMs) * 1000L
         }
-        return (remainingMs.toFloat() / (timer.totalSeconds * 1000f)).coerceIn(0f, 1f)
+
+    private fun bindTopBadges(
+        views: RemoteViews,
+        timer: RunwayTimerState,
+        nowMs: Long,
+        isDone: Boolean
+    ) {
+        // Top-left: digital remaining time (distinct cyan color)
+        views.setTextColor(R.id.notif_remaining_chronometer, COLOR_REMAINING_TIME)
+        views.setTextColor(R.id.notif_remaining_static, COLOR_REMAINING_TIME)
+        if (timer.isRunning && !isDone) {
+            val remainingMs = computeRemainingMs(timer, nowMs)
+            val baseElapsed = SystemClock.elapsedRealtime() + remainingMs
+            views.setViewVisibility(R.id.notif_remaining_chronometer, View.VISIBLE)
+            views.setViewVisibility(R.id.notif_remaining_static, View.GONE)
+            views.setChronometerCountDown(R.id.notif_remaining_chronometer, true)
+            views.setChronometer(R.id.notif_remaining_chronometer, baseElapsed, null, true)
+        } else {
+            views.setViewVisibility(R.id.notif_remaining_chronometer, View.GONE)
+            views.setViewVisibility(R.id.notif_remaining_static, View.VISIBLE)
+            views.setChronometer(R.id.notif_remaining_chronometer, SystemClock.elapsedRealtime(), null, false)
+            views.setTextViewText(
+                R.id.notif_remaining_static,
+                if (isDone) "00:00" else timer.formattedRemaining(nowMs)
+            )
+        }
+
+        // Top-right: timer state badge (distinct colors for Running / Stopped / Done)
+        val (stateText, stateColor) = when {
+            isDone -> "● Done" to COLOR_STATE_DONE
+            timer.isRunning -> "● Running" to COLOR_STATE_RUNNING
+            else -> "● Stopped" to COLOR_STATE_STOPPED
+        }
+        views.setTextViewText(R.id.notif_state_badge, stateText)
+        views.setTextColor(R.id.notif_state_badge, stateColor)
     }
 
     private fun bindNotificationControls(
         views: RemoteViews,
         washBitmap: Bitmap,
         playPauseLabel: String,
+        playPauseBgRes: Int,
         playPauseTextColor: Int,
         playPauseIntent: PendingIntent,
         resetIntent: PendingIntent,
@@ -127,6 +190,7 @@ object TimerNotificationHelper {
     ) {
         views.setImageViewBitmap(R.id.notif_wash_bg, washBitmap)
         views.setTextViewText(R.id.notif_action_play_pause, playPauseLabel)
+        views.setInt(R.id.notif_action_play_pause, "setBackgroundResource", playPauseBgRes)
         views.setTextColor(R.id.notif_action_play_pause, playPauseTextColor)
         views.setOnClickPendingIntent(R.id.notif_action_play_pause, playPauseIntent)
         views.setOnClickPendingIntent(R.id.notif_action_reset, resetIntent)
@@ -137,10 +201,12 @@ object TimerNotificationHelper {
     private fun buildNotification(
         context: Context,
         timer: RunwayTimerState,
+        nowMs: Long,
         frac: Float,
         isDone: Boolean,
         isDark: Boolean
     ): Notification {
+        val showPause = timer.isRunning && !isDone
         val playPauseLabel = when {
             isDone -> "Restart"
             timer.isRunning -> "Pause"
@@ -149,7 +215,12 @@ object TimerNotificationHelper {
 
         val effectiveFrac = if (isDone) 0f else frac
         val accentColor = TimerColorWave.colorForRemainingFraction(effectiveFrac)
-        val playPauseTextColor = TimerColorWave.readableTextColor(accentColor, isDark)
+        val playPauseBgRes = if (showPause) R.drawable.notif_btn_pause else R.drawable.notif_btn_play
+        val playPauseTextColor = if (showPause) {
+            if (isDark) COLOR_BTN_PAUSE_DARK else COLOR_BTN_PAUSE_LIGHT
+        } else {
+            if (isDark) COLOR_BTN_PLAY_DARK else COLOR_BTN_PLAY_LIGHT
+        }
         val waveBitmap = TimerColorWave.renderNotificationWaveWashBitmap(
             width = WAVE_BITMAP_WIDTH,
             height = WAVE_BITMAP_HEIGHT,
@@ -171,10 +242,12 @@ object TimerNotificationHelper {
         )
 
         val collapsedViews = RemoteViews(context.packageName, R.layout.notification_timer_wash_collapsed)
+        bindTopBadges(collapsedViews, timer, nowMs, isDone)
         bindNotificationControls(
             views = collapsedViews,
             washBitmap = waveBitmap,
             playPauseLabel = playPauseLabel,
+            playPauseBgRes = playPauseBgRes,
             playPauseTextColor = playPauseTextColor,
             playPauseIntent = playPauseIntent,
             resetIntent = resetIntent,
@@ -184,15 +257,29 @@ object TimerNotificationHelper {
 
         // Single fixed-height custom view (no setCustomBigContentView) so SystemUI hides the expand chevron.
         // Intentionally NO setContentIntent: only the dedicated "Set" button opens the popup.
-        return Notification.Builder(context, CHANNEL_ID)
+        val builder = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notif_dot)
             .setColor(accentColor)
             .setCustomContentView(collapsedViews)
-            .setOngoing(timer.isRunning && !isDone)
+            .setOngoing(showPause)
             .setOnlyAlertOnce(true)
             .setAutoCancel(false)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .build()
+
+        if (showPause) {
+            // Re-post instantly if swiped away on Android 14+ while the timer is running.
+            builder.setDeleteIntent(
+                timerBroadcastPendingIntent(context, 306, TimerWidgetProvider.ACTION_TIMER_REPOST)
+            )
+        }
+
+        val notification = builder.build()
+        if (showPause) {
+            notification.flags = notification.flags or
+                Notification.FLAG_NO_CLEAR or
+                Notification.FLAG_ONGOING_EVENT
+        }
+        return notification
     }
 
     private fun scheduleNextTick(context: Context, timer: RunwayTimerState, nowMs: Long) {

@@ -67,6 +67,12 @@ class TimerWidgetProvider : AppWidgetProvider() {
                     maybeRefreshWidgetsOnTick(context, repo, timer, nowMs)
                 }
             }
+            ACTION_TIMER_REPOST -> {
+                val (timer, nowMs) = resolveTimerState(repo)
+                if (timer.isRunning && !timer.isCompleted(nowMs)) {
+                    TimerNotificationHelper.forceRepost(context, timer, nowMs)
+                }
+            }
         }
     }
 
@@ -77,6 +83,7 @@ class TimerWidgetProvider : AppWidgetProvider() {
         const val ACTION_TIMER_EXTEND_5M = "com.ramnotes.ram_notes.ACTION_TIMER_EXTEND_5M"
         const val ACTION_TIMER_COMPLETE = "com.ramnotes.ram_notes.ACTION_TIMER_COMPLETE"
         const val ACTION_TIMER_TICK = "com.ramnotes.ram_notes.ACTION_TIMER_TICK"
+        const val ACTION_TIMER_REPOST = "com.ramnotes.ram_notes.ACTION_TIMER_REPOST"
 
         const val EXTRA_PRESET_MINUTES = "extra_preset_minutes"
 

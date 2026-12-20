@@ -104,6 +104,7 @@
                 <action android:name="com.ramnotes.ram_notes.ACTION_TIMER_EXTEND_5M" />
                 <action android:name="com.ramnotes.ram_notes.ACTION_TIMER_COMPLETE" />
                 <action android:name="com.ramnotes.ram_notes.ACTION_TIMER_TICK" />
+                <action android:name="com.ramnotes.ram_notes.ACTION_TIMER_REPOST" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"

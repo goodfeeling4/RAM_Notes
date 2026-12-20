@@ -640,6 +640,12 @@ class RamNotesRepository(
 
     fun recordTimerUsage(minutes: Int) {
         val cleanMinutes = minutes.coerceAtLeast(1)
+        val prevCurrent = getMeta(META_TIMER_CURRENT_MINUTES)?.toIntOrNull()?.takeIf { it > 0 }
+        if (prevCurrent != null && prevCurrent != cleanMinutes) {
+            setMeta(META_TIMER_LAST_MINUTES, prevCurrent.toString())
+        }
+        setMeta(META_TIMER_CURRENT_MINUTES, cleanMinutes.toString())
+
         val raw = getMeta(META_TIMER_FREQ_JSON)
         val obj = try {
             if (raw.isNullOrBlank()) JSONObject() else JSONObject(raw)
@@ -650,6 +656,17 @@ class RamNotesRepository(
         val prevCount = obj.optInt(key, 0)
         obj.put(key, prevCount + 1)
         setMeta(META_TIMER_FREQ_JSON, obj.toString())
+    }
+
+    /**
+     * Returns `(lastUsedMinutes, currentUsedMinutes)` where `lastUsedMinutes` is the
+     * previous distinct duration before the current one (null if none recorded yet).
+     */
+    fun getLastAndCurrentTimerMinutes(): Pair<Int?, Int> {
+        val current = getMeta(META_TIMER_CURRENT_MINUTES)?.toIntOrNull()?.takeIf { it > 0 }
+            ?: loadState().timer.durationMinutes.coerceAtLeast(1)
+        val last = getMeta(META_TIMER_LAST_MINUTES)?.toIntOrNull()?.takeIf { it > 0 }
+        return last to current
     }
 
     /**
@@ -727,6 +744,8 @@ class RamNotesRepository(
 
     companion object {
         private const val META_TIMER_FREQ_JSON = "timer_freq_json"
+        private const val META_TIMER_LAST_MINUTES = "timer_last_minutes"
+        private const val META_TIMER_CURRENT_MINUTES = "timer_current_minutes"
 
         @Volatile
         private var instance: RamNotesRepository? = null

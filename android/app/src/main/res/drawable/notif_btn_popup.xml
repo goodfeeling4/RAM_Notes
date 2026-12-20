@@ -9,10 +9,10 @@
     </item>
     <item>
         <shape android:shape="rectangle">
-            <solid android:color="#2E0F172A" />
+            <solid android:color="#1A0F172A" />
             <stroke
                 android:width="1dp"
-                android:color="#4D94A3B8" />
+                android:color="#3394A3B8" />
             <corners android:radius="14dp" />
         </shape>
     </item>
