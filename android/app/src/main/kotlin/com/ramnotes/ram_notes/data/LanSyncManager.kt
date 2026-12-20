@@ -18,13 +18,19 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import kotlin.math.abs
 
 object LanSyncManager {
     const val DEFAULT_SYNC_PORT = 47474
+    private const val MAX_SYNC_BODY_BYTES = 8 * 1024 * 1024
+    private const val MAX_HEADER_LINE_BYTES = 8 * 1024
+    private const val MAX_HEADER_COUNT = 64
+    private const val MAX_ACTIVE_CONNS = 16
 
     private val running = AtomicBoolean(false)
+    private val activeConnections = AtomicInteger(0)
     private var serverSocket: ServerSocket? = null
     private val seenNonces = ConcurrentHashMap<String, Long>()
     private val autoPushLock = Any()
@@ -90,8 +96,22 @@ object LanSyncManager {
                     } catch (_: Exception) {
                         break
                     }
+                    if (activeConnections.get() >= MAX_ACTIVE_CONNS) {
+                        try {
+                            writeHttpJson(client, "503 Service Unavailable", """{"error":"busy"}""", sign = false)
+                        } catch (_: Exception) {
+                        } finally {
+                            try { client.close() } catch (_: Exception) {}
+                        }
+                        continue
+                    }
+                    activeConnections.incrementAndGet()
                     thread(isDaemon = true) {
-                        handleClient(client, repo, onMerged)
+                        try {
+                            handleClient(client, repo, onMerged)
+                        } finally {
+                            activeConnections.decrementAndGet()
+                        }
                     }
                 }
             } catch (e: Exception) {
@@ -160,8 +180,15 @@ object LanSyncManager {
             val headers = mutableMapOf<String, String>()
             var contentLength = 0
             while (true) {
-                val header = readLineAscii(input) ?: break
+                val header = readLineAscii(input) ?: run {
+                    writeHttpJson(sock, "400 Bad Request", """{"error":"header too large"}""", sign = false)
+                    return
+                }
                 if (header.isEmpty()) break
+                if (headers.size >= MAX_HEADER_COUNT) {
+                    writeHttpJson(sock, "400 Bad Request", """{"error":"too many headers"}""", sign = false)
+                    return
+                }
                 val colon = header.indexOf(':')
                 if (colon > 0) {
                     val k = header.substring(0, colon).trim().lowercase()
@@ -183,12 +210,16 @@ object LanSyncManager {
                         writeHttpJson(sock, "401 Unauthorized", """{"error":"$err"}""", sign = false)
                         return
                     }
+                    val sharedKey = peerPair.second
+                    if (sharedKey.isEmpty()) {
+                        writeHttpJson(sock, "401 Unauthorized", """{"error":"shared key required"}""", sign = false)
+                        return
+                    }
                     val jsonBytes = repo.loadState().toJson().toString().toByteArray(StandardCharsets.UTF_8)
-                    val sharedKey = peerPair.second.ifEmpty { null }
                     writeHttpEncrypted(sock, "200 OK", jsonBytes, encKey = sharedKey)
                 }
                 method == "POST" && path == "/sync" -> {
-                    if (contentLength <= 0 || contentLength > 8 * 1024 * 1024) {
+                    if (contentLength <= 0 || contentLength > MAX_SYNC_BODY_BYTES) {
                         writeHttpJson(sock, "400 Bad Request", """{"error":"invalid body size"}""", sign = false)
                         return
                     }
@@ -202,26 +233,26 @@ object LanSyncManager {
                         return
                     }
                     val sharedKey = peerPair.second
+                    if (sharedKey.isEmpty()) {
+                        writeHttpJson(sock, "401 Unauthorized", """{"error":"shared key required"}""", sign = false)
+                        return
+                    }
                     val reqNonce = headers["x-sync-nonce"].orEmpty()
-                    val plaintextBytes = if (sharedKey.isNotEmpty()) {
-                        val iv = headers["x-sync-iv"].orEmpty()
-                        if (headers["x-sync-enc"] != "aes-256-gcm" || iv.isEmpty()) {
-                            writeHttpJson(sock, "401 Unauthorized", """{"error":"encryption required"}""", sign = false)
-                            return
-                        }
-                        try {
-                            val msgKey = SyncCipher.hkdfDeriveB64(
-                                sharedKey,
-                                reqNonce.toByteArray(StandardCharsets.UTF_8),
-                                "ramnotes-sync-v1".toByteArray(StandardCharsets.UTF_8)
-                            )
-                            SyncCipher.decryptAesGcm(msgKey, iv, bodyBytes)
-                        } catch (_: Exception) {
-                            writeHttpJson(sock, "401 Unauthorized", """{"error":"decryption failed"}""", sign = false)
-                            return
-                        }
-                    } else {
-                        bodyBytes
+                    val iv = headers["x-sync-iv"].orEmpty()
+                    if (headers["x-sync-enc"] != "aes-256-gcm" || iv.isEmpty()) {
+                        writeHttpJson(sock, "401 Unauthorized", """{"error":"encryption required"}""", sign = false)
+                        return
+                    }
+                    val plaintextBytes = try {
+                        val msgKey = SyncCipher.hkdfDeriveB64(
+                            sharedKey,
+                            reqNonce.toByteArray(StandardCharsets.UTF_8),
+                            "ramnotes-sync-v1".toByteArray(StandardCharsets.UTF_8)
+                        )
+                        SyncCipher.decryptAesGcm(msgKey, iv, bodyBytes)
+                    } catch (_: Exception) {
+                        writeHttpJson(sock, "401 Unauthorized", """{"error":"decryption failed"}""", sign = false)
+                        return
                     }
 
                     val remote = try {
@@ -238,7 +269,7 @@ object LanSyncManager {
                         sock,
                         "200 OK",
                         respPlain,
-                        encKey = sharedKey.ifEmpty { null }
+                        encKey = sharedKey
                     )
                 }
                 else -> {
@@ -324,7 +355,8 @@ object LanSyncManager {
                 out.write(pairCt)
                 out.flush()
 
-                val rawBytes = sock.getInputStream().readBytes()
+                val rawBytes = readBoundedBytes(sock.getInputStream(), MAX_SYNC_BODY_BYTES + 64 * 1024)
+                    ?: return Result.failure(IllegalStateException("Pair response exceeded size limit"))
                 val sep = findHeaderEnd(rawBytes)
                 if (sep < 0) return Result.failure(IllegalStateException("Invalid pair response"))
                 val rawHeaders = String(rawBytes, 0, sep, StandardCharsets.US_ASCII)
@@ -338,7 +370,16 @@ object LanSyncManager {
                 val respHeaders = parseHeaders(rawHeaders)
                 val respTs = respHeaders["x-sync-ts"]?.toLongOrNull()
                     ?: return Result.failure(SecurityException("Missing pair response timestamp"))
+                if (abs(System.currentTimeMillis() - respTs) > DeviceIdentity.MAX_CLOCK_SKEW_MS) {
+                    return Result.failure(SecurityException("Pair response timestamp out of window"))
+                }
                 val respNonce = respHeaders["x-sync-nonce"].orEmpty()
+                val respNow = System.currentTimeMillis()
+                if (!checkAndRecordNonce(respNonce, respNow) ||
+                    !repo.checkAndRecordNonce(respNonce, respNow, DeviceIdentity.MAX_CLOCK_SKEW_MS * 2)
+                ) {
+                    return Result.failure(SecurityException("Replayed pair response nonce"))
+                }
                 val respSig = respHeaders["x-sync-sig"].orEmpty()
                 if (!DeviceIdentity.verifySignature(peerPubStd, respTs, respNonce, bodyBytes, respSig)) {
                     return Result.failure(SecurityException("Invalid laptop signature"))
@@ -355,6 +396,7 @@ object LanSyncManager {
                 )
             )
             repo.setMeta("last_sync_peer_id", peerId)
+            repo.setMeta("peer_id_for:$host:$port", peerId)
             Result.success("$host:$port")
         } catch (e: Exception) {
             Result.failure(e)
@@ -375,24 +417,25 @@ object LanSyncManager {
             }
 
             val plaintext = repo.loadState().toJson().toString().toByteArray(StandardCharsets.UTF_8)
-            val wrappedTargetKey = repo.getMeta("last_sync_peer_id")
+            val peerAddrKey = "$host:$port"
+            val expectedPeerId = repo.getMeta("peer_id_for:$peerAddrKey")?.takeIf { it.isNotEmpty() }
+                ?: repo.getMeta("last_sync_peer_id")?.takeIf { it.isNotEmpty() }
+            val wrappedTargetKey = expectedPeerId
                 ?.let { repo.getTrustedPeerKeys(it)?.second }
                 ?.takeIf { it.isNotEmpty() }
                 ?: repo.listTrustedPeers().firstOrNull()?.sharedKeyB64?.takeIf { it.isNotEmpty() }
             val targetKey = wrappedTargetKey?.let { SyncCipher.unwrapKeyFromStorage(it) }?.takeIf { it.isNotEmpty() }
+                ?: return Result.failure(SecurityException("No encrypted paired peer key (scan QR to pair)"))
 
             val nonce = DeviceIdentity.randomHex16()
-            val (contentType, encHeaders, wireBody) = if (targetKey != null) {
-                val msgKey = SyncCipher.hkdfDeriveB64(
-                    targetKey,
-                    nonce.toByteArray(StandardCharsets.UTF_8),
-                    "ramnotes-sync-v1".toByteArray(StandardCharsets.UTF_8)
-                )
-                val (ivB64, ct) = SyncCipher.encryptAesGcm(msgKey, plaintext)
-                Triple("application/octet-stream", "X-Sync-Enc: aes-256-gcm\r\nX-Sync-Iv: $ivB64\r\n", ct)
-            } else {
-                Triple("application/json", "", plaintext)
-            }
+            val msgKey = SyncCipher.hkdfDeriveB64(
+                targetKey,
+                nonce.toByteArray(StandardCharsets.UTF_8),
+                "ramnotes-sync-v1".toByteArray(StandardCharsets.UTF_8)
+            )
+            val (ivB64, wireBody) = SyncCipher.encryptAesGcm(msgKey, plaintext)
+            val contentType = "application/octet-stream"
+            val encHeaders = "X-Sync-Enc: aes-256-gcm\r\nX-Sync-Iv: $ivB64\r\n"
 
             val tsMs = System.currentTimeMillis()
             val sig = DeviceIdentity.signPayload(tsMs, nonce, wireBody)
@@ -416,7 +459,8 @@ object LanSyncManager {
                 out.write(wireBody)
                 out.flush()
 
-                val rawBytes = sock.getInputStream().readBytes()
+                val rawBytes = readBoundedBytes(sock.getInputStream(), MAX_SYNC_BODY_BYTES + 64 * 1024)
+                    ?: return Result.failure(IllegalStateException("Peer response exceeded size limit"))
                 val sep = findHeaderEnd(rawBytes)
                 if (sep < 0) {
                     return Result.failure(IllegalStateException("Invalid HTTP response"))
@@ -430,38 +474,49 @@ object LanSyncManager {
 
                 val respHeaders = parseHeaders(rawHeaders)
                 val peerId = respHeaders["x-device-id"].orEmpty()
+                if (expectedPeerId != null && peerId.isNotEmpty() && peerId != expectedPeerId &&
+                    repo.getTrustedPeerKeys(peerId) == null
+                ) {
+                    return Result.failure(SecurityException("Peer device mismatch (scan QR to pair)"))
+                }
                 val respTs = respHeaders["x-sync-ts"]?.toLongOrNull()
                     ?: return Result.failure(SecurityException("Missing peer timestamp"))
-                if (abs(System.currentTimeMillis() - respTs) > DeviceIdentity.MAX_CLOCK_SKEW_MS) {
+                val respNow = System.currentTimeMillis()
+                if (abs(respNow - respTs) > DeviceIdentity.MAX_CLOCK_SKEW_MS) {
                     return Result.failure(SecurityException("Peer timestamp out of window"))
                 }
                 val respNonce = respHeaders["x-sync-nonce"].orEmpty()
+                if (!checkAndRecordNonce(respNonce, respNow) ||
+                    !repo.checkAndRecordNonce(respNonce, respNow, DeviceIdentity.MAX_CLOCK_SKEW_MS * 2)
+                ) {
+                    return Result.failure(SecurityException("Replayed peer response nonce"))
+                }
                 val respSig = respHeaders["x-sync-sig"].orEmpty()
                 val (peerPub, wrappedKey) = repo.getTrustedPeerKeys(peerId)
                     ?: return Result.failure(SecurityException("Untrusted peer (scan QR to pair)"))
                 val sharedKey = SyncCipher.unwrapKeyFromStorage(wrappedKey)
+                if (sharedKey.isEmpty()) {
+                    return Result.failure(SecurityException("Trusted peer lacks shared encryption key (re-pair)"))
+                }
                 if (!DeviceIdentity.verifySignature(peerPub, respTs, respNonce, bodyBytes, respSig)) {
                     return Result.failure(SecurityException("Invalid peer signature"))
                 }
 
-                val respPlain = if (sharedKey.isNotEmpty()) {
-                    val iv = respHeaders["x-sync-iv"].orEmpty()
-                    if (respHeaders["x-sync-enc"] != "aes-256-gcm" || iv.isEmpty()) {
-                        return Result.failure(SecurityException("Peer response was not encrypted"))
-                    }
-                    val respMsgKey = SyncCipher.hkdfDeriveB64(
-                        sharedKey,
-                        respNonce.toByteArray(StandardCharsets.UTF_8),
-                        "ramnotes-sync-v1".toByteArray(StandardCharsets.UTF_8)
-                    )
-                    SyncCipher.decryptAesGcm(respMsgKey, iv, bodyBytes)
-                } else {
-                    bodyBytes
+                val iv = respHeaders["x-sync-iv"].orEmpty()
+                if (respHeaders["x-sync-enc"] != "aes-256-gcm" || iv.isEmpty()) {
+                    return Result.failure(SecurityException("Peer response was not encrypted"))
                 }
+                val respMsgKey = SyncCipher.hkdfDeriveB64(
+                    sharedKey,
+                    respNonce.toByteArray(StandardCharsets.UTF_8),
+                    "ramnotes-sync-v1".toByteArray(StandardCharsets.UTF_8)
+                )
+                val respPlain = SyncCipher.decryptAesGcm(respMsgKey, iv, bodyBytes)
 
                 val remote = HotState.fromJson(JSONObject(String(respPlain, StandardCharsets.UTF_8)))
                 val merged = repo.mergeRemoteState(remote)
                 repo.setMeta("last_sync_peer_id", peerId)
+                repo.setMeta("peer_id_for:$peerAddrKey", peerId)
                 Result.success(merged)
             }
         } catch (e: Exception) {
@@ -566,9 +621,26 @@ object LanSyncManager {
                 val len = if (prev == '\r'.code && bytes.isNotEmpty()) bytes.size - 1 else bytes.size
                 return String(bytes, 0, len, StandardCharsets.US_ASCII)
             }
+            if (buf.size() >= MAX_HEADER_LINE_BYTES) {
+                return null
+            }
             buf.write(b)
             prev = b
         }
+    }
+
+    private fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val chunk = ByteArray(8192)
+        while (true) {
+            val n = input.read(chunk)
+            if (n <= 0) break
+            if (out.size() + n > maxBytes) {
+                return null
+            }
+            out.write(chunk, 0, n)
+        }
+        return out.toByteArray()
     }
 
     private fun readExact(input: InputStream, count: Int): ByteArray? {

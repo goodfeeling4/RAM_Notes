@@ -626,12 +626,15 @@ pub fn open_markdown_editor(
         })
     };
 
+    let cached_doc_stats = Rc::new(RefCell::new((1usize, 0usize, 0usize)));
+
     {
         let editor_buffer = editor_buffer.clone();
         let preview_box = preview_box.clone();
         let preview_scroll = preview_scroll.clone();
         let outline_box = outline_box.clone();
         let stats_lbl = stats_lbl.clone();
+        let cached_doc_stats_c = cached_doc_stats.clone();
         let editor_view = editor_view.clone();
         let anchor_widgets = anchor_widgets.clone();
         let external_link_path = external_link_path.clone();
@@ -657,7 +660,11 @@ pub fn open_markdown_editor(
         let render_fn: Rc<dyn Fn()> = Rc::new(move || {
             let text = buffer_text(&editor_buffer);
             apply_editor_syntax_highlighting(&editor_buffer, &text);
-            update_stats_label(&stats_lbl, &editor_buffer, &text);
+            let lines = text.lines().count().max(1);
+            let words = text.split_whitespace().count();
+            let chars = text.chars().count();
+            *cached_doc_stats_c.borrow_mut() = (lines, words, chars);
+            update_stats_cursor_only(&stats_lbl, &editor_buffer, (lines, words, chars));
 
             // Rebuild outline
             while let Some(ch) = outline_box.first_child() {
@@ -813,9 +820,9 @@ pub fn open_markdown_editor(
     }
     {
         let stats_lbl = stats_lbl.clone();
+        let cached_doc_stats = cached_doc_stats.clone();
         editor_buffer.connect_cursor_position_notify(move |buf| {
-            let txt = buffer_text(buf);
-            update_stats_label(&stats_lbl, buf, &txt);
+            update_stats_cursor_only(&stats_lbl, buf, *cached_doc_stats.borrow());
         });
     }
 
@@ -1059,10 +1066,7 @@ fn buffer_text(buf: &TextBuffer) -> String {
     buf.text(&buf.start_iter(), &buf.end_iter(), false).to_string()
 }
 
-fn update_stats_label(lbl: &Label, buf: &TextBuffer, text: &str) {
-    let lines = text.lines().count().max(1);
-    let words = text.split_whitespace().count();
-    let chars = text.chars().count();
+fn update_stats_cursor_only(lbl: &Label, buf: &TextBuffer, (lines, words, chars): (usize, usize, usize)) {
     let mark = buf.get_insert();
     let iter = buf.iter_at_mark(&mark);
     let ln = iter.line() + 1;

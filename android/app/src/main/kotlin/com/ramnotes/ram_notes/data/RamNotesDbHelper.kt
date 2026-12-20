@@ -192,7 +192,7 @@ class RamNotesDbHelper(context: Context) :
         return try {
             SyncCipher.unwrapKeyFromStorage(raw)
         } catch (_: Exception) {
-            raw
+            ""
         }
     }
 

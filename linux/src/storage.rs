@@ -4,13 +4,35 @@ use crate::models::{
     TIMER_PRESETS_MINUTES,
 };
 use rusqlite::{params, Connection};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 pub const DB_FILE: &str = "ram_notes.db";
 pub const LEGACY_JSON_FILE: &str = "hot_state.json";
 pub const LEGACY_MIGRATED_FILE: &str = "hot_state.json.migrated";
+const SCHEMA_VERSION: i64 = 11;
+
+#[cfg(unix)]
+fn set_unix_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    if path.exists() {
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+    }
+}
+
+#[cfg(not(unix))]
+fn set_unix_mode(_path: &Path, _mode: u32) {}
+
+fn harden_db_permissions(dir: &Path) {
+    set_unix_mode(dir, 0o700);
+    let db = db_path(dir);
+    set_unix_mode(&db, 0o600);
+    let db_str = db.to_string_lossy();
+    set_unix_mode(Path::new(&format!("{db_str}-wal")), 0o600);
+    set_unix_mode(Path::new(&format!("{db_str}-shm")), 0o600);
+}
 
 pub fn default_data_dir() -> PathBuf {
     if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
@@ -32,20 +54,23 @@ pub fn db_path(dir: &Path) -> PathBuf {
 
 pub fn open_db(dir: &Path) -> rusqlite::Result<Connection> {
     let _ = fs::create_dir_all(dir);
+    set_unix_mode(dir, 0o700);
     let path = db_path(dir);
     let conn = Connection::open(&path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-    }
     conn.execute_batch(
         "PRAGMA journal_mode=WAL;
          PRAGMA synchronous=NORMAL;
          PRAGMA busy_timeout=5000;
          PRAGMA foreign_keys=ON;",
     )?;
-    init_schema(&conn)?;
+    let current_ver: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap_or(0);
+    if current_ver < SCHEMA_VERSION {
+        init_schema(&conn)?;
+        let _ = conn.execute_batch(&format!("PRAGMA user_version={SCHEMA_VERSION};"));
+    }
+    harden_db_permissions(dir);
     Ok(conn)
 }
 
@@ -790,32 +815,82 @@ pub fn md_notes_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("md_notes")
 }
 
-pub fn md_doc_disk_path(data_dir: &Path, owner_id: &str, file_name: &str, fallback_title: &str) -> PathBuf {
-    let safe_owner: String = owner_id
+pub fn sanitize_owner_id(owner_id: &str) -> String {
+    let cleaned: String = owner_id
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
+    let trimmed = cleaned.trim_matches('.');
+    if trimmed.is_empty() {
+        "invalid_owner".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn md_doc_disk_path(data_dir: &Path, owner_id: &str, file_name: &str, fallback_title: &str) -> PathBuf {
+    let safe_owner = sanitize_owner_id(owner_id);
     let name = sanitize_md_filename(file_name, fallback_title);
     md_notes_dir(data_dir).join(safe_owner).join(name)
 }
 
+fn fnv1a_step(hash: &mut u64, bytes: &[u8]) {
+    for &b in bytes {
+        *hash ^= b as u64;
+        *hash = hash.wrapping_mul(0x100000001b3);
+    }
+    *hash ^= 0xff;
+    *hash = hash.wrapping_mul(0x100000001b3);
+}
+
+fn md_sync_cache() -> &'static Mutex<HashMap<PathBuf, u64>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, u64>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 pub fn sync_md_files_to_disk(data_dir: &Path, state: &HotState) {
     let root = md_notes_dir(data_dir);
-    let mut active_owners = std::collections::HashMap::<String, (String, String)>::new();
+    let mut active_owners = BTreeMap::<String, (String, String)>::new();
     for b in &state.buckets {
         for t in &b.tasks {
             if t.has_markdown() {
+                let safe_owner = sanitize_owner_id(&t.id);
                 let name = sanitize_md_filename(&t.md_file_name, &t.title);
-                active_owners.insert(t.id.clone(), (name, t.md_content.clone()));
+                active_owners.insert(safe_owner, (name, t.md_content.clone()));
             }
             for s in &t.subtasks {
                 if s.has_markdown() {
+                    let safe_owner = sanitize_owner_id(&s.id);
                     let name = sanitize_md_filename(&s.md_file_name, &s.title);
-                    active_owners.insert(s.id.clone(), (name, s.md_content.clone()));
+                    active_owners.insert(safe_owner, (name, s.md_content.clone()));
                 }
             }
         }
     }
+
+    let mut fp: u64 = 0xcbf29ce484222325;
+    for (owner, (name, content)) in &active_owners {
+        fnv1a_step(&mut fp, owner.as_bytes());
+        fnv1a_step(&mut fp, name.as_bytes());
+        fnv1a_step(&mut fp, content.as_bytes());
+    }
+    if root.exists() || active_owners.is_empty() {
+        if let Ok(cache) = md_sync_cache().lock() {
+            if cache.get(data_dir) == Some(&fp) {
+                return;
+            }
+        }
+    }
+
+    let _ = fs::create_dir_all(&root);
+    set_unix_mode(&root, 0o700);
+    let root_canon = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
 
     if let Ok(entries) = fs::read_dir(&root) {
         for entry in entries.flatten() {
@@ -829,9 +904,16 @@ pub fn sync_md_files_to_disk(data_dir: &Path, state: &HotState) {
         }
     }
 
-    for (owner_id, (file_name, content)) in active_owners {
-        let dir = root.join(&owner_id);
-        let target = dir.join(&file_name);
+    for (safe_owner, (file_name, content)) in &active_owners {
+        let dir = root.join(safe_owner);
+        let _ = fs::create_dir_all(&dir);
+        set_unix_mode(&dir, 0o700);
+        if let Ok(dir_canon) = fs::canonicalize(&dir) {
+            if !dir_canon.starts_with(&root_canon) {
+                continue;
+            }
+        }
+        let target = dir.join(file_name);
         if let Ok(entries) = fs::read_dir(&dir) {
             for entry in entries.flatten() {
                 let p = entry.path();
@@ -840,13 +922,17 @@ pub fn sync_md_files_to_disk(data_dir: &Path, state: &HotState) {
                 }
             }
         }
-        let _ = fs::create_dir_all(&dir);
         let needs_write = fs::read_to_string(&target)
-            .map(|cur| cur != content)
+            .map(|cur| cur != *content)
             .unwrap_or(true);
         if needs_write {
             let _ = fs::write(&target, content.as_bytes());
         }
+        set_unix_mode(&target, 0o600);
+    }
+
+    if let Ok(mut cache) = md_sync_cache().lock() {
+        cache.insert(data_dir.to_path_buf(), fp);
     }
 }
 
@@ -873,5 +959,46 @@ pub fn set_external_md_link(data_dir: &Path, owner_id: &str, path: Option<&Path>
     }
     if let Ok(json) = serde_json::to_string(&map) {
         set_meta(data_dir, META_LOCAL_MD_LINKS_JSON, &json);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::TaskNote;
+
+    #[test]
+    fn sanitize_owner_id_blocks_path_traversal_and_sets_schema_version() {
+        let dir = std::env::temp_dir().join(format!("ram_notes_storage_sec_{}", now_ms()));
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(sanitize_owner_id("../../.bashrc"), "_______bashrc");
+        let p = md_doc_disk_path(&dir, "../../escape", "../evil.md", "fallback");
+        assert!(p.starts_with(md_notes_dir(&dir)));
+
+        let mut st = HotState::default();
+        st.buckets[0].tasks.push(TaskNote {
+            id: "../../evil_owner".into(),
+            title: "Safe".into(),
+            take_time_minutes: 10,
+            deadline_at_ms: now_ms() + 1000,
+            created_at_ms: now_ms(),
+            updated_at_ms: now_ms(),
+            md_file_name: "../note.md".into(),
+            md_content: "# Hello".into(),
+            md_updated_at_ms: now_ms(),
+            ..Default::default()
+        });
+        save_state(&dir, &st).unwrap();
+        assert!(!dir.join("evil_owner").exists());
+        let expected_path = md_doc_disk_path(&dir, "../../evil_owner", "../note.md", "Safe");
+        assert!(expected_path.starts_with(md_notes_dir(&dir)));
+        assert!(expected_path.exists());
+
+        let conn = open_db(&dir).unwrap();
+        let ver: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(ver, SCHEMA_VERSION);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

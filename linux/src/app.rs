@@ -230,19 +230,34 @@ pub fn run(start_timer_only: bool) {
             });
         }
 
-        // Refresh deadline urgency colors every 60 seconds
+        // Refresh deadline urgency colors every 60 seconds only if history purged or urgency levels shifted
         {
             let ctx = ctx.clone();
             let win_weak = main_window.downgrade();
+            let snapshot_levels = |st: &HotState, ts: i64| -> Vec<(String, u8)> {
+                st.buckets
+                    .iter()
+                    .flat_map(|b| b.tasks.iter())
+                    .map(|t| (t.id.clone(), t.deadline_color_level(ts)))
+                    .collect()
+            };
+            let last_levels = Rc::new(RefCell::new(snapshot_levels(&ctx.state.borrow(), now_ms())));
             gtk4::glib::timeout_add_local(std::time::Duration::from_secs(60), move || {
                 if win_weak.upgrade().is_none() {
                     return gtk4::glib::ControlFlow::Break;
                 }
-                let purged = ctx.state.borrow_mut().purge_expired_history(now_ms());
+                let current_ts = now_ms();
+                let purged = ctx.state.borrow_mut().purge_expired_history(current_ts);
                 if purged {
                     let _ = save_state(&ctx.data_dir, &ctx.state.borrow());
                 }
-                render(&ctx);
+                let cur_levels = snapshot_levels(&ctx.state.borrow(), current_ts);
+                let mut prev = last_levels.borrow_mut();
+                if purged || *prev != cur_levels {
+                    *prev = cur_levels;
+                    drop(prev);
+                    render(&ctx);
+                }
                 gtk4::glib::ControlFlow::Continue
             });
         }

@@ -45,9 +45,13 @@ object MarkdownEngine {
         YamlFrontMatterExtension.create()
     )
 
-    private val parser: Parser = Parser.builder()
+    private val headingParser: Parser = Parser.builder()
         .extensions(extensions)
         .includeSourceSpans(IncludeSourceSpans.BLOCKS)
+        .build()
+
+    private val previewParser: Parser = Parser.builder()
+        .extensions(extensions)
         .build()
 
     private val renderer: HtmlRenderer = HtmlRenderer.builder()
@@ -55,6 +59,27 @@ object MarkdownEngine {
         .escapeHtml(false)
         .sanitizeUrls(true)
         .build()
+
+    private val REGEX_TASK_LINE = Regex("""^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s+.*)$""")
+    private val REGEX_DANGEROUS_BLOCK_TAG =
+        Regex("""(?is)<\s*(script|iframe|object|embed|applet|svg|math|style|form)\b[^>]*>.*?</\s*\1\s*>""")
+    private val REGEX_DANGEROUS_OPEN_OR_VOID_TAG =
+        Regex("""(?is)</?\s*(script|iframe|object|embed|applet|svg|math|style|meta|link|base|form)\b[^>]*>""")
+    private val REGEX_EVENT_HANDLER_ATTR =
+        Regex("""(?is)\s+on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""")
+    private val REGEX_SRCDOC_ATTR =
+        Regex("""(?is)\s+srcdoc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""")
+    private val REGEX_DANGEROUS_URI_QUOTED =
+        Regex("""(?is)\s+(href|src|action|formaction|xlink:href)\s*=\s*(["'])\s*(?:javascript|vbscript|file|data\s*:(?!image/(?:png|jpeg|gif|webp);base64,))[^"']*\2""")
+    private val REGEX_DANGEROUS_URI_UNQUOTED =
+        Regex("""(?is)\s+(href|src|action|formaction|xlink:href)\s*=\s*(?:javascript|vbscript|file|data\s*:(?!image/(?:png|jpeg|gif|webp);base64,))[^\s>]*""")
+    private val REGEX_PRE_CODE_SPLIT = Regex("""(?=<pre>|<code>)|(?<=</pre>|</code>)""")
+    private val REGEX_HIGHLIGHT = Regex("""==([^=\n]+)==""")
+    private val REGEX_CALLOUT =
+        Regex("""<blockquote>\s*<p>\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:<br\s*/?>|\s)*""")
+    private val REGEX_CHECKBOX = Regex("""<input\s+type="checkbox"([^>]*)>""")
+    private val REGEX_CODE_BLOCK =
+        Regex("""<pre><code(?:\s+class="language-([^"]*)")?>([\s\S]*?)</code></pre>""")
 
     fun slugify(text: String): String {
         val sb = StringBuilder()
@@ -72,7 +97,7 @@ object MarkdownEngine {
     }
 
     fun extractHeadings(markdown: String): List<MarkdownHeading> {
-        val doc = parser.parse(markdown)
+        val doc = headingParser.parse(markdown)
         val out = mutableListOf<MarkdownHeading>()
         val seen = mutableMapOf<String, Int>()
 
@@ -115,7 +140,6 @@ object MarkdownEngine {
         var inFence = false
         var fenceMarker = ""
         var currentIdx = 0
-        val taskLineRegex = Regex("""^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s+.*)$""")
 
         for (i in lines.indices) {
             val trimmed = lines[i].trimStart()
@@ -132,7 +156,7 @@ object MarkdownEngine {
             }
             if (inFence) continue
 
-            val match = taskLineRegex.matchEntire(lines[i])
+            val match = REGEX_TASK_LINE.matchEntire(lines[i])
             if (match != null) {
                 if (currentIdx == checkboxIndex) {
                     val mark = if (checked) "x" else " "
@@ -145,13 +169,13 @@ object MarkdownEngine {
         return markdown
     }
 
-    fun renderBodyHtml(markdown: String): String {
+    fun renderBodyHtml(markdown: String, bridgeToken: String = ""): String {
         if (markdown.isBlank()) {
             return "<p class=\"md-empty\">Empty Markdown document. Switch to <b>Edit</b> or <b>Split</b> to start writing, or tap <b>Import</b>.</p>"
         }
 
         val (preProcessed, mathPlaceholders) = protectMathBlocks(markdown)
-        val doc = parser.parse(preProcessed)
+        val doc = previewParser.parse(preProcessed)
 
         val frontmatterHtml = buildFrontmatterHtml(doc)
         var html = renderer.render(doc)
@@ -159,14 +183,14 @@ object MarkdownEngine {
         html = applyHighlightSyntax(html)
         html = restoreMathBlocks(html, mathPlaceholders)
         html = transformCallouts(html)
-        html = instrumentTaskCheckboxes(html)
-        html = wrapCodeBlocks(html)
+        html = instrumentTaskCheckboxes(html, bridgeToken)
+        html = wrapCodeBlocks(html, bridgeToken)
 
         return frontmatterHtml + html
     }
 
-    fun renderFullHtml(markdown: String, isDark: Boolean): String {
-        val body = renderBodyHtml(markdown)
+    fun renderFullHtml(markdown: String, isDark: Boolean, bridgeToken: String = ""): String {
+        val body = renderBodyHtml(markdown, bridgeToken)
         val bg = if (isDark) "#0B1220" else "#F5F6F8"
         val card = if (isDark) "#111B2E" else "#FFFFFF"
         val alt = if (isDark) "#1E293B" else "#E9EEF5"
@@ -399,23 +423,23 @@ object MarkdownEngine {
 <body>
 $body
 <script>
-(function() {
+function mdHighlightCodeBlocks() {
   var kws = new Set(["fn","let","mut","pub","struct","enum","impl","trait","for","while","loop","if","else","match","return","use","mod","crate","where","async","await","fun","val","var","class","object","interface","data","sealed","override","def","import","from","as","with","try","except","finally","lambda","yield","function","const","export","default","switch","case","break","continue","new","SELECT","FROM","WHERE","INSERT","INTO","VALUES","UPDATE","SET","DELETE","CREATE","TABLE","ALTER","JOIN","ON","ORDER","BY","GROUP","true","false","null","None","Some","Ok","Err","self","Self","this","super"]);
   document.querySelectorAll('.md-code-card pre code').forEach(function(block) {
     var src = block.textContent || '';
-    var out = '';
+    var parts = [];
     var i = 0;
     function esc(s) { return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
     while (i < src.length) {
       var ch = src[i];
       if ((ch === '/' && src[i+1] === '/') || (ch === '-' && src[i+1] === '-') || ch === '#') {
         var s = i; while (i < src.length && src[i] !== '\n') i++;
-        out += '<span class="syn-com">' + esc(src.slice(s, i)) + '</span>'; continue;
+        parts.push('<span class="syn-com">' + esc(src.slice(s, i)) + '</span>'); continue;
       }
       if (ch === '/' && src[i+1] === '*') {
         var s = i; i += 2; while (i + 1 < src.length && !(src[i] === '*' && src[i+1] === '/')) i++;
         i = Math.min(i + 2, src.length);
-        out += '<span class="syn-com">' + esc(src.slice(s, i)) + '</span>'; continue;
+        parts.push('<span class="syn-com">' + esc(src.slice(s, i)) + '</span>'); continue;
       }
       if (ch === '"' || ch === "'") {
         var q = ch, s = i; i++;
@@ -424,31 +448,47 @@ $body
           if (src[i] === q) { i++; break; }
           i++;
         }
-        out += '<span class="syn-str">' + esc(src.slice(s, i)) + '</span>'; continue;
+        parts.push('<span class="syn-str">' + esc(src.slice(s, i)) + '</span>'); continue;
       }
-      if (/[0-9]/.test(ch) && (i === 0 || !/[A-Za-z0-9_]/.test(src[i-1]))) {
+      if (ch >= '0' && ch <= '9' && (i === 0 || !/[A-Za-z0-9_]/.test(src[i-1]))) {
         var s = i; while (i < src.length && /[A-Za-z0-9_.]/.test(src[i])) i++;
-        out += '<span class="syn-num">' + esc(src.slice(s, i)) + '</span>'; continue;
+        parts.push('<span class="syn-num">' + esc(src.slice(s, i)) + '</span>'); continue;
       }
-      if (/[A-Za-z_]/.test(ch)) {
+      if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch === '_') {
         var s = i; while (i < src.length && /[A-Za-z0-9_]/.test(src[i])) i++;
         var w = src.slice(s, i);
-        if (kws.has(w)) out += '<span class="syn-kw">' + esc(w) + '</span>';
-        else if (/^[A-Z]/.test(w)) out += '<span class="syn-typ">' + esc(w) + '</span>';
-        else out += esc(w);
+        if (kws.has(w)) parts.push('<span class="syn-kw">' + esc(w) + '</span>');
+        else if (w[0] >= 'A' && w[0] <= 'Z') parts.push('<span class="syn-typ">' + esc(w) + '</span>');
+        else parts.push(esc(w));
         continue;
       }
-      out += esc(ch);
-      i++;
+      var plainStart = i;
+      while (i < src.length) {
+        var c2 = src[i];
+        if ((c2 >= 'A' && c2 <= 'Z') || (c2 >= 'a' && c2 <= 'z') || (c2 >= '0' && c2 <= '9') ||
+            c2 === '_' || c2 === '/' || c2 === '-' || c2 === '#' || c2 === '"' || c2 === "'") {
+          break;
+        }
+        i++;
+      }
+      if (i === plainStart) i++;
+      parts.push(esc(src.slice(plainStart, i)));
     }
-    block.innerHTML = out;
+    block.innerHTML = parts.join('');
   });
-})();
-function mdCopyCode(btn) {
+}
+mdHighlightCodeBlocks();
+function mdUpdateBody(bodyHtml) {
+  var y = window.scrollY;
+  document.body.innerHTML = bodyHtml;
+  mdHighlightCodeBlocks();
+  window.scrollTo(0, y);
+}
+function mdCopyCode(btn, token) {
   var card = btn.closest('.md-code-card');
   var code = card ? card.querySelector('pre code') : null;
   if (code && window.MdBridge) {
-    window.MdBridge.copyCode(code.textContent || '');
+    window.MdBridge.copyCode(code.textContent || '', token || '');
     btn.textContent = 'Copied!';
     setTimeout(function(){ btn.textContent = 'Copy'; }, 1400);
   }
@@ -565,48 +605,53 @@ function mdScrollToAnchor(slug) {
 
     private fun sanitizeUnsafeTags(html: String): String {
         return html
-            .replace(Regex("""(?is)<script\b[^>]*>.*?</script>"""), "")
-            .replace(Regex("""(?is)<iframe\b[^>]*>.*?</iframe>"""), "")
-            .replace(Regex("""(?is)\son[a-z]+\s*=\s*"[^"]*""""), "")
-            .replace(Regex("""(?is)\son[a-z]+\s*=\s*'[^']*'"""), "")
+            .replace(REGEX_DANGEROUS_BLOCK_TAG, "")
+            .replace(REGEX_DANGEROUS_OPEN_OR_VOID_TAG, "")
+            .replace(REGEX_EVENT_HANDLER_ATTR, "")
+            .replace(REGEX_SRCDOC_ATTR, "")
+            .replace(REGEX_DANGEROUS_URI_QUOTED) { m ->
+                " ${m.groupValues[1]}=${m.groupValues[2]}#blocked${m.groupValues[2]}"
+            }
+            .replace(REGEX_DANGEROUS_URI_UNQUOTED) { m ->
+                " ${m.groupValues[1]}=\"#blocked\""
+            }
     }
 
     private fun applyHighlightSyntax(html: String): String {
         // Apply ==highlight== outside <pre>/<code> tags
-        val parts = html.split(Regex("""(?=<pre>|<code>)|(?<=</pre>|</code>)"""))
+        val parts = html.split(REGEX_PRE_CODE_SPLIT)
         return parts.joinToString("") { part ->
             if (part.startsWith("<pre>") || part.startsWith("<code>")) {
                 part
             } else {
-                part.replace(Regex("""==([^=\n]+)=="""), "<mark>$1</mark>")
+                part.replace(REGEX_HIGHLIGHT, "<mark>$1</mark>")
             }
         }
     }
 
     private fun transformCallouts(html: String): String {
-        val regex = Regex("""<blockquote>\s*<p>\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:<br\s*/?>|\s)*""")
-        return regex.replace(html) { m ->
+        return REGEX_CALLOUT.replace(html) { m ->
             val kind = m.groupValues[1]
             "<blockquote class=\"md-callout-${kind.lowercase()}\"><div class=\"md-callout-badge\">$kind</div><p>"
         }
     }
 
-    private fun instrumentTaskCheckboxes(html: String): String {
+    private fun instrumentTaskCheckboxes(html: String, bridgeToken: String): String {
         var idx = 0
-        val regex = Regex("""<input\s+type="checkbox"([^>]*)>""")
-        return regex.replace(html) { m ->
+        val safeToken = escapeHtml(bridgeToken)
+        return REGEX_CHECKBOX.replace(html) { m ->
             val attrs = m.groupValues[1].replace("disabled=\"\"", "").replace("disabled", "")
             val cur = idx++
-            "<input type=\"checkbox\"$attrs onclick=\"if(window.MdBridge)window.MdBridge.toggleTask($cur, this.checked)\">"
+            "<input type=\"checkbox\"$attrs onclick=\"if(window.MdBridge)window.MdBridge.toggleTask($cur, this.checked, '$safeToken')\">"
         }
     }
 
-    private fun wrapCodeBlocks(html: String): String {
-        val regex = Regex("""<pre><code(?:\s+class="language-([^"]*)")?>([\s\S]*?)</code></pre>""")
-        return regex.replace(html) { m ->
+    private fun wrapCodeBlocks(html: String, bridgeToken: String): String {
+        val safeToken = escapeHtml(bridgeToken)
+        return REGEX_CODE_BLOCK.replace(html) { m ->
             val lang = m.groupValues[1].ifBlank { "code" }
             val codeHtml = m.groupValues[2]
-            "<div class=\"md-code-card\"><div class=\"md-code-hdr\"><span>${escapeHtml(lang)}</span><button class=\"md-copy-btn\" onclick=\"mdCopyCode(this)\">Copy</button></div><pre><code class=\"language-${escapeHtml(lang)}\">$codeHtml</code></pre></div>"
+            "<div class=\"md-code-card\"><div class=\"md-code-hdr\"><span>${escapeHtml(lang)}</span><button class=\"md-copy-btn\" onclick=\"mdCopyCode(this, '$safeToken')\">Copy</button></div><pre><code class=\"language-${escapeHtml(lang)}\">$codeHtml</code></pre></div>"
         }
     }
 

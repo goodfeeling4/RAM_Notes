@@ -40,11 +40,15 @@ class MarkdownEngineTest {
             ${'$'}${'$'}
 
             <script>alert('xss')</script>
+            <img src=x onerror=alert(1)>
+            <svg onload="alert(2)"></svg>
+            <iframe src="https://evil.example"></iframe>
+            <a href="javascript:alert(3)">bad link</a>
 
             [^1]: Footnote detail here.
         """.trimIndent()
 
-        val html = MarkdownEngine.renderFullHtml(md, isDark = false)
+        val html = MarkdownEngine.renderFullHtml(md, isDark = false, bridgeToken = "tok123")
 
         assertTrue(html.contains("Frontmatter"))
         assertTrue(html.contains("Spec Doc"))
@@ -57,14 +61,18 @@ class MarkdownEngineTest {
         assertTrue(html.contains("md-callout-note"))
         assertTrue(html.contains("<table>"))
         assertTrue(html.contains("type=\"checkbox\""))
-        assertTrue(html.contains("MdBridge.toggleTask(0, this.checked)"))
-        assertTrue(html.contains("MdBridge.toggleTask(1, this.checked)"))
+        assertTrue(html.contains("MdBridge.toggleTask(0, this.checked, 'tok123')"))
+        assertTrue(html.contains("MdBridge.toggleTask(1, this.checked, 'tok123')"))
         assertTrue(html.contains("md-code-card"))
         assertTrue(html.contains("language-kotlin"))
         assertTrue(html.contains("α + β ≤ ∞"))
         assertTrue(html.contains("∑ x_i → y"))
         assertTrue(html.contains("Footnote detail here."))
         assertFalse(html.contains("<script>alert('xss')</script>"))
+        assertFalse(html.contains("onerror="))
+        assertFalse(html.contains("<svg"))
+        assertFalse(html.contains("<iframe"))
+        assertFalse(html.contains("javascript:alert"))
     }
 
     @Test
