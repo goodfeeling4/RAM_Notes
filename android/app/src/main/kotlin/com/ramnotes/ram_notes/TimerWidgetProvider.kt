@@ -7,6 +7,7 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Build
 import android.view.View
 import android.widget.RemoteViews
@@ -15,10 +16,10 @@ import com.ramnotes.ram_notes.data.RunwayTimerState
 import com.ramnotes.ram_notes.data.formatMinutesLabel
 
 /**
- * Standalone home-screen time-setter widget.
- * Launches the scrollable no-AM/PM TimerSetterActivity overlay and displays
- * the 4 most frequently used durations. Active countdown feedback is shown
- * as a digit-free Full-Card Background Wash Android notification.
+ * Standalone compact 4x1 home-screen timer widget (Concept W1).
+ * Renders the live right-to-left color wave backdrop behind 4 color-coded preset pills
+ * and the Set button (which opens TimerSetterActivity). Active countdown feedback is
+ * mirrored in the digit-free Concept B notification.
  */
 class TimerWidgetProvider : AppWidgetProvider() {
 
@@ -33,7 +34,7 @@ class TimerWidgetProvider : AppWidgetProvider() {
         val frequentPresets = repo.getFrequentTimerPresets(PRESET_SLOT_IDS.size)
         syncTimerAlarm(context, timer)
         TimerNotificationHelper.syncNotification(context, timer, nowMs)
-        val views = buildTimerViews(context, timer, frequentPresets)
+        val views = buildTimerViews(context, timer, nowMs, frequentPresets)
         for (appWidgetId in appWidgetIds) {
             appWidgetManager.updateAppWidget(appWidgetId, views)
         }
@@ -63,6 +64,7 @@ class TimerWidgetProvider : AppWidgetProvider() {
                     repo.completeTimerIfExpired()
                 } else {
                     TimerNotificationHelper.syncNotification(context, timer, nowMs)
+                    maybeRefreshWidgetsOnTick(context, repo, timer, nowMs)
                 }
             }
         }
@@ -77,6 +79,31 @@ class TimerWidgetProvider : AppWidgetProvider() {
         const val ACTION_TIMER_TICK = "com.ramnotes.ram_notes.ACTION_TIMER_TICK"
 
         const val EXTRA_PRESET_MINUTES = "extra_preset_minutes"
+
+        private const val WIDGET_WAVE_WIDTH = 640
+        private const val WIDGET_WAVE_HEIGHT = 112
+        private const val WIDGET_WAVE_RADIUS = 30f
+        private const val WIDGET_TICK_STEPS = 80
+        private const val PILL_BMP_WIDTH = 104
+        private const val PILL_BMP_HEIGHT = 46
+        private const val PILL_RADIUS_PX = 16f
+
+        @Volatile
+        private var lastWidgetRenderKey: String? = null
+
+        private val PRESET_WRAP_IDS = listOf(
+            R.id.widget_preset_wrap_0,
+            R.id.widget_preset_wrap_1,
+            R.id.widget_preset_wrap_2,
+            R.id.widget_preset_wrap_3
+        )
+
+        private val PRESET_BG_IDS = listOf(
+            R.id.widget_preset_bg_0,
+            R.id.widget_preset_bg_1,
+            R.id.widget_preset_bg_2,
+            R.id.widget_preset_bg_3
+        )
 
         private val PRESET_SLOT_IDS = listOf(
             R.id.widget_preset_slot_0,
@@ -95,11 +122,60 @@ class TimerWidgetProvider : AppWidgetProvider() {
             syncTimerAlarm(context, timer)
             TimerNotificationHelper.syncNotification(context, timer, nowMs)
             if (ids.isNotEmpty()) {
-                val views = buildTimerViews(context, timer, frequentPresets)
+                lastWidgetRenderKey = computeWidgetRenderKey(context, timer, nowMs, frequentPresets)
+                val views = buildTimerViews(context, timer, nowMs, frequentPresets)
                 for (id in ids) {
                     manager.updateAppWidget(id, views)
                 }
             }
+        }
+
+        private fun maybeRefreshWidgetsOnTick(
+            context: Context,
+            repo: RamNotesRepository,
+            timer: RunwayTimerState,
+            nowMs: Long
+        ) {
+            val manager = AppWidgetManager.getInstance(context)
+            val component = ComponentName(context, TimerWidgetProvider::class.java)
+            val ids = manager.getAppWidgetIds(component)
+            if (ids.isEmpty()) return
+            val frequentPresets = repo.getFrequentTimerPresets(PRESET_SLOT_IDS.size)
+            val renderKey = computeWidgetRenderKey(context, timer, nowMs, frequentPresets)
+            if (renderKey == lastWidgetRenderKey) return
+            lastWidgetRenderKey = renderKey
+            val views = buildTimerViews(context, timer, nowMs, frequentPresets)
+            for (id in ids) {
+                manager.updateAppWidget(id, views)
+            }
+        }
+
+        private fun computeRemainingFraction(timer: RunwayTimerState, nowMs: Long): Float {
+            if (timer.totalSeconds <= 0) return 0f
+            val remainingMs = if (timer.isRunning && timer.endsAtMs != null) {
+                (timer.endsAtMs - nowMs).coerceAtLeast(0L)
+            } else {
+                timer.effectiveRemainingSeconds(nowMs) * 1000L
+            }
+            return (remainingMs.toFloat() / (timer.totalSeconds * 1000f)).coerceIn(0f, 1f)
+        }
+
+        private fun isNightMode(context: Context): Boolean {
+            val mode = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+            return mode != Configuration.UI_MODE_NIGHT_NO
+        }
+
+        private fun computeWidgetRenderKey(
+            context: Context,
+            timer: RunwayTimerState,
+            nowMs: Long,
+            frequentPresets: List<Int>
+        ): String {
+            val frac = computeRemainingFraction(timer, nowMs)
+            val step = (frac * WIDGET_TICK_STEPS).toInt()
+            val zone = TimerColorWave.zoneIdForFraction(frac)
+            val isDark = isNightMode(context)
+            return "${timer.hasStarted}:${timer.isRunning}:${timer.durationMinutes}:$step:$zone:$isDark:${frequentPresets.joinToString(",")}"
         }
 
         private fun resolveTimerState(repo: RamNotesRepository): Pair<RunwayTimerState, Long> {
@@ -114,9 +190,47 @@ class TimerWidgetProvider : AppWidgetProvider() {
         private fun buildTimerViews(
             context: Context,
             timer: RunwayTimerState,
+            nowMs: Long,
             frequentPresets: List<Int>
         ): RemoteViews {
             val views = RemoteViews(context.packageName, R.layout.widget_timer)
+            val isDark = isNightMode(context)
+            val frac = computeRemainingFraction(timer, nowMs)
+            val hasActiveCountdown = timer.hasStarted
+
+            // W1 live right-to-left % color wave backdrop (1 wave = 2m, Red 0% left -> Blue 100% right)
+            val waveBitmap = TimerColorWave.renderWidgetWaveBitmap(
+                width = WIDGET_WAVE_WIDTH,
+                height = WIDGET_WAVE_HEIGHT,
+                cornerRadiusPx = WIDGET_WAVE_RADIUS,
+                remainingFraction = if (hasActiveCountdown) frac else 0f,
+                totalMinutes = timer.durationMinutes.coerceAtLeast(1).toFloat(),
+                hasActiveCountdown = hasActiveCountdown,
+                isDark = isDark
+            )
+            views.setImageViewBitmap(R.id.widget_timer_wave_bg, waveBitmap)
+
+            // Set button tinted to the live remaining-% color (or calm blue when idle)
+            val liveAccent = if (hasActiveCountdown) {
+                TimerColorWave.colorForRemainingFraction(frac)
+            } else {
+                TimerColorWave.COLOR_BLUE
+            }
+            views.setImageViewBitmap(
+                R.id.widget_timer_setter_bg,
+                TimerColorWave.renderRoundedPillBitmap(
+                    width = PILL_BMP_WIDTH,
+                    height = PILL_BMP_HEIGHT,
+                    cornerRadiusPx = PILL_RADIUS_PX,
+                    fillColor = TimerColorWave.withAlpha(liveAccent, if (isDark) 0.28f else 0.18f),
+                    strokeColor = TimerColorWave.withAlpha(liveAccent, 0.58f),
+                    strokeWidthPx = 2f
+                )
+            )
+            views.setTextColor(
+                R.id.widget_timer_setter_btn,
+                TimerColorWave.readableTextColor(liveAccent, isDark)
+            )
 
             val openSetterIntent = PendingIntent.getActivity(
                 context,
@@ -128,25 +242,49 @@ class TimerWidgetProvider : AppWidgetProvider() {
             )
             views.setOnClickPendingIntent(R.id.widget_timer_setter_btn, openSetterIntent)
 
-            for ((index, viewId) in PRESET_SLOT_IDS.withIndex()) {
+            val neutralPillBase = if (isDark) 0xFF0F172A.toInt() else 0xFFFFFFFF.toInt()
+            val neutralStrokeBase = if (isDark) 0xFFFFFFFF.toInt() else 0xFF0F172A.toInt()
+            for (index in PRESET_SLOT_IDS.indices) {
+                val wrapId = PRESET_WRAP_IDS[index]
+                val bgId = PRESET_BG_IDS[index]
+                val viewId = PRESET_SLOT_IDS[index]
                 val minutes = frequentPresets.getOrNull(index)
                 if (minutes == null) {
-                    views.setViewVisibility(viewId, View.GONE)
+                    views.setViewVisibility(wrapId, View.GONE)
                     continue
                 }
-                views.setViewVisibility(viewId, View.VISIBLE)
+                views.setViewVisibility(wrapId, View.VISIBLE)
                 views.setTextViewText(viewId, formatMinutesLabel(minutes))
+
                 val selected = timer.durationMinutes == minutes
-                views.setInt(
-                    viewId,
-                    "setBackgroundResource",
-                    if (selected) R.drawable.widget_pill_accent else R.drawable.widget_pill_muted
+                val pillFill = if (selected) {
+                    TimerColorWave.withAlpha(liveAccent, if (isDark) 0.30f else 0.20f)
+                } else {
+                    TimerColorWave.withAlpha(neutralPillBase, if (isDark) 0.50f else 0.72f)
+                }
+                val pillStroke = if (selected) {
+                    TimerColorWave.withAlpha(liveAccent, 0.85f)
+                } else {
+                    TimerColorWave.withAlpha(neutralStrokeBase, if (isDark) 0.18f else 0.14f)
+                }
+                views.setImageViewBitmap(
+                    bgId,
+                    TimerColorWave.renderRoundedPillBitmap(
+                        width = PILL_BMP_WIDTH,
+                        height = PILL_BMP_HEIGHT,
+                        cornerRadiusPx = PILL_RADIUS_PX,
+                        fillColor = pillFill,
+                        strokeColor = pillStroke,
+                        strokeWidthPx = if (selected) 2.6f else 1.8f
+                    )
                 )
                 views.setTextColor(
                     viewId,
-                    context.getColor(
-                        if (selected) R.color.widget_accent else R.color.widget_text_secondary
-                    )
+                    if (selected) {
+                        TimerColorWave.readableTextColor(liveAccent, isDark)
+                    } else {
+                        context.getColor(R.color.widget_text_primary)
+                    }
                 )
                 views.setOnClickPendingIntent(
                     viewId,

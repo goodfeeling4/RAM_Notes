@@ -11,12 +11,23 @@
         android:layout_height="match_parent"
         android:orientation="vertical">
 
-        <!-- Header: Centered bucket name + open-app icon button at top-right -->
+        <!-- Header: Timer button at top-left, centered bucket name, open-app button at top-right -->
         <FrameLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:minHeight="32dp"
             android:paddingBottom="8dp">
+
+            <ImageButton
+                android:id="@+id/widget_btn_timer"
+                android:layout_width="32dp"
+                android:layout_height="32dp"
+                android:layout_gravity="start|center_vertical"
+                android:background="@drawable/widget_pill_accent"
+                android:contentDescription="Set timer"
+                android:foreground="?android:attr/selectableItemBackgroundBorderless"
+                android:padding="7dp"
+                android:src="@drawable/ic_timer" />
 
             <TextView
                 android:id="@+id/widget_bucket_title"

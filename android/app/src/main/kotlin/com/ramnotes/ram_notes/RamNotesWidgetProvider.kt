@@ -152,6 +152,22 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
             )
         }
 
+        private fun buildTimerPendingIntent(
+            context: Context,
+            appWidgetId: Int
+        ): PendingIntent {
+            val timerIntent = Intent(context, TimerSetterActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                data = Uri.parse("ramnotes://widget/$appWidgetId/timer")
+            }
+            return PendingIntent.getActivity(
+                context,
+                appWidgetId * 10 + 4,
+                timerIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+
         private fun partiallyUpdateWidgetHeader(
             context: Context,
             manager: AppWidgetManager,
@@ -162,6 +178,10 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
             val views = RemoteViews(context.packageName, R.layout.widget_ram_notes)
             views.setTextViewText(R.id.widget_bucket_title, bucket.name)
 
+            views.setOnClickPendingIntent(
+                R.id.widget_btn_timer,
+                buildTimerPendingIntent(context, appWidgetId)
+            )
             val openAppPending = buildOpenAppPendingIntent(context, appWidgetId, bucket.id)
             views.setOnClickPendingIntent(R.id.widget_btn_open_app, openAppPending)
             views.setOnClickPendingIntent(
@@ -183,6 +203,10 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
 
             views.setTextViewText(R.id.widget_bucket_title, bucket.name)
 
+            views.setOnClickPendingIntent(
+                R.id.widget_btn_timer,
+                buildTimerPendingIntent(context, appWidgetId)
+            )
             val openAppPending = buildOpenAppPendingIntent(context, appWidgetId, bucket.id)
             views.setOnClickPendingIntent(R.id.widget_btn_open_app, openAppPending)
 
