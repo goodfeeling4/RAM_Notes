@@ -597,6 +597,7 @@ class MainActivity : Activity() {
         val takeTimeView = row.findViewById<TextView>(R.id.widget_item_take_time)
         val deadlineView = row.findViewById<TextView>(R.id.widget_item_deadline)
         val toggleBtn = row.findViewById<ImageView>(R.id.widget_item_toggle_subnotes)
+        val mdBtn = row.findViewById<ImageView>(R.id.widget_item_md)
         val pinBtn = row.findViewById<ImageView>(R.id.widget_item_pin)
         val editBtn = row.findViewById<ImageView>(R.id.widget_item_edit)
         val doneBtn = row.findViewById<ImageView>(R.id.widget_item_done)
@@ -641,6 +642,21 @@ class MainActivity : Activity() {
             subnotesView.visibility = View.GONE
         }
 
+        mdBtn.visibility = View.VISIBLE
+        mdBtn.setImageResource(
+            when {
+                task.hasMarkdown && useLightText -> R.drawable.ic_markdown_linked_white
+                task.hasMarkdown -> R.drawable.ic_markdown_linked
+                useLightText -> R.drawable.ic_markdown_white
+                else -> R.drawable.ic_markdown
+            }
+        )
+        mdBtn.contentDescription = if (task.hasMarkdown) "Open linked .md note" else "Create or link .md note"
+        mdBtn.setOnClickListener {
+            activeRenameCommit?.invoke()
+            startActivity(MarkdownEditorActivity.createIntent(this, bucketId, task.id))
+        }
+
         pinBtn.visibility = View.VISIBLE
         pinBtn.setImageResource(
             when {
@@ -672,6 +688,19 @@ class MainActivity : Activity() {
             }
         }
 
+        val dp = resources.displayMetrics.density
+        val actionSizePx = (42 * dp).toInt()
+        val actionPadPx = (9 * dp).toInt()
+        for (btn in listOf(toggleBtn, mdBtn, pinBtn, doneBtn)) {
+            val btnLp = btn.layoutParams
+            if (btnLp != null) {
+                btnLp.width = actionSizePx
+                btnLp.height = actionSizePx
+                btn.layoutParams = btnLp
+            }
+            btn.setPadding(actionPadPx, actionPadPx, actionPadPx, actionPadPx)
+        }
+
         return row
     }
 
@@ -700,6 +729,7 @@ class MainActivity : Activity() {
         val checkbox = row.findViewById<ImageView>(R.id.widget_subtask_checkbox)
         val titleView = row.findViewById<TextView>(R.id.widget_subtask_title)
         val timeView = row.findViewById<TextView>(R.id.widget_subtask_time)
+        val mdBtn = row.findViewById<ImageView>(R.id.widget_subtask_md)
         val editBtn = row.findViewById<ImageView>(R.id.widget_subtask_edit)
 
         val checkboxRes = when {
@@ -743,11 +773,39 @@ class MainActivity : Activity() {
             renderBuckets(currentState)
         }
 
+        mdBtn.visibility = View.VISIBLE
+        mdBtn.setImageResource(
+            when {
+                subTask.hasMarkdown && useLightText -> R.drawable.ic_markdown_linked_white
+                subTask.hasMarkdown -> R.drawable.ic_markdown_linked
+                useLightText -> R.drawable.ic_markdown_white
+                else -> R.drawable.ic_markdown
+            }
+        )
+        mdBtn.contentDescription = if (subTask.hasMarkdown) "Open linked .md note" else "Create or link .md note"
+        mdBtn.setOnClickListener {
+            activeRenameCommit?.invoke()
+            startActivity(MarkdownEditorActivity.createIntent(this, bucketId, parentTask.id, subTask.id))
+        }
+
         editBtn.visibility = View.VISIBLE
         editBtn.setImageResource(if (useLightText) R.drawable.ic_edit_white else R.drawable.ic_edit)
         editBtn.setOnClickListener {
             showTaskEditorDialog(parentTask, bucketId, editSubTaskId = subTask.id)
         }
+        val dp = resources.displayMetrics.density
+        val subActionSizePx = (42 * dp).toInt()
+        val subActionPadPx = (9 * dp).toInt()
+        for (btn in listOf(mdBtn, editBtn)) {
+            val btnLp = btn.layoutParams
+            if (btnLp != null) {
+                btnLp.width = subActionSizePx
+                btnLp.height = subActionSizePx
+                btn.layoutParams = btnLp
+            }
+            btn.setPadding(subActionPadPx, subActionPadPx, subActionPadPx, subActionPadPx)
+        }
+
         return row
     }
 
@@ -819,6 +877,8 @@ class MainActivity : Activity() {
             .create()
 
         dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(getColor(R.color.accent))
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(getColor(R.color.text_secondary))
             input.requestFocus()
             showKeyboard(input)
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
@@ -852,7 +912,7 @@ class MainActivity : Activity() {
             return
         }
         val countText = if (bucket.tasks.size == 1) "1 task" else "${bucket.tasks.size} tasks"
-        AlertDialog.Builder(this)
+        val deleteDialog = AlertDialog.Builder(this)
             .setTitle("Delete \"${bucket.name}\"?")
             .setMessage("This will remove the bucket and its $countText.")
             .setPositiveButton("Delete") { _, _ ->
@@ -860,7 +920,12 @@ class MainActivity : Activity() {
                 renderBuckets(currentState)
             }
             .setNegativeButton("Cancel", null)
-            .show()
+            .create()
+        deleteDialog.setOnShowListener {
+            deleteDialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(getColor(R.color.danger))
+            deleteDialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(getColor(R.color.text_secondary))
+        }
+        deleteDialog.show()
     }
 
     private fun showTaskEditorDialog(
@@ -885,6 +950,8 @@ class MainActivity : Activity() {
             .create()
 
         dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(getColor(R.color.accent))
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(getColor(R.color.text_secondary))
             if (!editSubTaskId.isNullOrBlank()) {
                 binder.subtaskTitleInput.post { showKeyboard(binder.subtaskTitleInput) }
             }
@@ -951,25 +1018,39 @@ class MainActivity : Activity() {
         }
 
         val serverBtn = TextView(this).apply {
-            fun refreshLabel() {
-                text = if (LanSyncManager.isServerRunning()) {
-                    "Stop Phone Sync Server"
-                } else {
-                    "Start Phone Sync Server"
-                }
+            fun applyStateUi(running: Boolean) {
+                text = if (running) "Stop Phone Sync Server" else "Start Phone Sync Server"
+                setBackgroundResource(
+                    if (running) R.drawable.bg_pill_danger else R.drawable.bg_pill_solid_accent
+                )
+                val fg = if (running) getColor(R.color.danger) else 0xFFFFFFFF.toInt()
+                setTextColor(fg)
+                setCompoundDrawablesRelativeWithIntrinsicBounds(
+                    if (running) R.drawable.ic_stop else R.drawable.ic_play,
+                    0,
+                    0,
+                    0
+                )
+                compoundDrawablePadding = (6 * dp).toInt()
+                compoundDrawableTintList = android.content.res.ColorStateList.valueOf(fg)
             }
-            refreshLabel()
-            setBackgroundResource(R.drawable.bg_pill_accent)
-            setTextColor(getColor(R.color.accent))
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            minHeight = (42 * dp).toInt()
             textSize = 13f
             setPadding((14 * dp).toInt(), (9 * dp).toInt(), (14 * dp).toInt(), (9 * dp).toInt())
             gravity = android.view.Gravity.CENTER
+            var uiRunning = LanSyncManager.isServerRunning()
+            var syncCheckRunnable: Runnable? = null
+            applyStateUi(uiRunning)
             setOnClickListener {
-                if (LanSyncManager.isServerRunning()) {
+                syncCheckRunnable?.let { mainHandler.removeCallbacks(it) }
+                if (uiRunning) {
+                    uiRunning = false
                     SyncForegroundService.stop(this@MainActivity)
-                    text = "Start Phone Sync Server"
                     statusTv.text = "Server stopped"
+                    applyStateUi(false)
                 } else {
+                    uiRunning = true
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                         checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
                         android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -977,9 +1058,17 @@ class MainActivity : Activity() {
                         requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 402)
                     }
                     SyncForegroundService.start(this@MainActivity)
-                    text = "Stop Phone Sync Server"
                     statusTv.text = "Background listener active on $localIp:$port"
+                    applyStateUi(true)
                 }
+                val r = Runnable {
+                    if (!isDestroyed && isAttachedToWindow) {
+                        uiRunning = LanSyncManager.isServerRunning()
+                        applyStateUi(uiRunning)
+                    }
+                }
+                syncCheckRunnable = r
+                mainHandler.postDelayed(r, 400L)
             }
         }
 
@@ -1032,9 +1121,17 @@ class MainActivity : Activity() {
                 }
                 val revokeBtn = TextView(this).apply {
                     text = "Revoke"
-                    setTextColor(getColor(R.color.accent))
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                    setBackgroundResource(R.drawable.bg_pill_danger)
+                    val dangerColor = getColor(R.color.danger)
+                    setTextColor(dangerColor)
+                    setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_unlink, 0, 0, 0)
+                    compoundDrawablePadding = (4 * dp).toInt()
+                    compoundDrawableTintList = android.content.res.ColorStateList.valueOf(dangerColor)
+                    gravity = android.view.Gravity.CENTER
+                    minHeight = (36 * dp).toInt()
                     textSize = 12f
-                    setPadding((10 * dp).toInt(), (4 * dp).toInt(), (10 * dp).toInt(), (4 * dp).toInt())
+                    setPadding((10 * dp).toInt(), (5 * dp).toInt(), (11 * dp).toInt(), (5 * dp).toInt())
                     setOnClickListener {
                         repo.revokeTrustedPeer(tp.deviceId)
                         pRow.visibility = View.GONE
@@ -1048,10 +1145,16 @@ class MainActivity : Activity() {
 
         val regenBtn = TextView(this).apply {
             text = "Regenerate Keys (Unpair All)"
-            setBackgroundResource(R.drawable.bg_pill_muted)
-            setTextColor(getColor(R.color.accent))
-            textSize = 12f
-            setPadding((12 * dp).toInt(), (8 * dp).toInt(), (12 * dp).toInt(), (8 * dp).toInt())
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setBackgroundResource(R.drawable.bg_pill_danger)
+            val dangerColor = getColor(R.color.danger)
+            setTextColor(dangerColor)
+            setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_delete, 0, 0, 0)
+            compoundDrawablePadding = (6 * dp).toInt()
+            compoundDrawableTintList = android.content.res.ColorStateList.valueOf(dangerColor)
+            minHeight = (42 * dp).toInt()
+            textSize = 12.5f
+            setPadding((12 * dp).toInt(), (9 * dp).toInt(), (12 * dp).toInt(), (9 * dp).toInt())
             gravity = android.view.Gravity.CENTER
             setOnClickListener {
                 repo.regenerateDeviceKeys()
@@ -1087,6 +1190,9 @@ class MainActivity : Activity() {
             .create()
 
         dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(getColor(R.color.accent))
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.setTextColor(getColor(R.color.accent))
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(getColor(R.color.text_secondary))
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val peer = peerInput.text?.toString()?.trim().orEmpty()
                 if (peer.isEmpty()) {

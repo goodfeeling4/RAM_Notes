@@ -5,14 +5,14 @@
 - **Accents:** Urgency/deadline blue (`#2563EB`), important red dot (`ic_important_dot`), timer zones (Green `>50%`, Amber `<=50%`, Red `<=20%` or completed).
 
 ## Android Surfaces
-- **`MainActivity`:** Bucket list, task cards (important red dot, take-time, deadline, expandable subtasks), `TaskFormBinder` editor, theme toggle, LAN QR Sync (`QrScanActivity` + `SyncForegroundService`), `DeletedHistoryActivity` (30-day restore/purge).
+- **`MainActivity`:** Bucket list, task cards (important red dot, take-time, deadline, expandable subtasks, direct `.md` link button per task & subtask), `MarkdownEditorActivity` (full CommonMark/GFM/math/callout `.md` editor & live WebView previewer), `TaskFormBinder` editor, theme toggle, LAN QR Sync (`QrScanActivity` + `SyncForegroundService`), `DeletedHistoryActivity` (30-day restore/purge).
 - **Home Widgets:**
   - `RamNotesWidgetProvider` + `RamNotesWidgetService` + `WidgetConfigureActivity` (per-widget bucket binding, scrollable tasks/subtasks).
   - `TimerWidgetProvider` (runway timer + presets).
 - **Overlays & System:** `QuickCaptureActivity` (floating add-task), `TimerSetterActivity` (scrollable timer setter), `QuickCaptureTileService` (Quick Settings tile), `TimerNotificationHelper` (progressive color-wash notification).
 
 ## Linux Surfaces & CLI (`ram-notes`)
-- **GTK4 GUI (`app.rs`, `editor.rs`, `timer_window.rs`):** Buckets, tasks, subtasks, task editor (important checkbox, take-time, deadline, subtasks), timer popup, 30-day deleted history, QR Sync dialog + `ram-notesd.service` daemon controls.
+- **GTK4 GUI (`app.rs`, `editor.rs`, `markdown_editor.rs`, `timer_window.rs`):** Buckets, tasks, subtasks, direct `.md` link button on every task & subtask opening full `pulldown-cmark` Markdown editor & live split previewer, task editor (important checkbox, take-time, deadline, subtasks), timer popup, 30-day deleted history, QR Sync dialog + `ram-notesd.service` daemon controls.
 - **CLI Flags:**
   - `--timer`: Launch timer-only window.
   - `--daemon`: Run headless LAN sync server on port `47474`.

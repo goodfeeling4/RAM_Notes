@@ -223,6 +223,12 @@ pub struct SubTask {
     pub take_time_updated_at_ms: i64,
     #[serde(default)]
     pub done_updated_at_ms: i64,
+    #[serde(default)]
+    pub md_file_name: String,
+    #[serde(default)]
+    pub md_content: String,
+    #[serde(default)]
+    pub md_updated_at_ms: i64,
 }
 
 fn default_subtask_minutes() -> u32 {
@@ -267,12 +273,21 @@ impl SubTask {
         pick_field_ts(self.done_updated_at_ms, self.updated_at_ms, self.created_at_ms)
     }
 
+    pub fn has_markdown(&self) -> bool {
+        !self.md_content.trim().is_empty() || !self.md_file_name.trim().is_empty()
+    }
+
+    pub fn effective_md_ts(&self) -> i64 {
+        self.md_updated_at_ms
+    }
+
     pub fn effective_updated_at_ms(&self) -> i64 {
         self.updated_at_ms
             .max(self.created_at_ms)
             .max(self.title_updated_at_ms)
             .max(self.take_time_updated_at_ms)
             .max(self.done_updated_at_ms)
+            .max(self.md_updated_at_ms)
     }
 
     pub fn merge_with(&self, other: &Self) -> Self {
@@ -306,13 +321,26 @@ impl SubTask {
             (other.done, b_done_ts)
         };
 
+        let a_md_ts = self.effective_md_ts();
+        let b_md_ts = other.effective_md_ts();
+        let (md_file_name, md_content, md_updated_at_ms) = if a_md_ts > b_md_ts
+            || (a_md_ts == b_md_ts
+                && (&self.md_content, &self.md_file_name)
+                    >= (&other.md_content, &other.md_file_name))
+        {
+            (self.md_file_name.clone(), self.md_content.clone(), a_md_ts)
+        } else {
+            (other.md_file_name.clone(), other.md_content.clone(), b_md_ts)
+        };
+
         let created_at_ms = min_nonzero(self.created_at_ms, other.created_at_ms);
         let updated_at_ms = self
             .updated_at_ms
             .max(other.updated_at_ms)
             .max(title_updated_at_ms)
             .max(take_time_updated_at_ms)
-            .max(done_updated_at_ms);
+            .max(done_updated_at_ms)
+            .max(md_updated_at_ms);
 
         Self {
             id: self.id.clone(),
@@ -324,6 +352,9 @@ impl SubTask {
             title_updated_at_ms,
             take_time_updated_at_ms,
             done_updated_at_ms,
+            md_file_name,
+            md_content,
+            md_updated_at_ms,
         }
     }
 }
@@ -369,6 +400,12 @@ pub struct TaskNote {
     pub pinned_updated_at_ms: i64,
     #[serde(default)]
     pub is_sub_notes_visible: bool,
+    #[serde(default)]
+    pub md_file_name: String,
+    #[serde(default)]
+    pub md_content: String,
+    #[serde(default)]
+    pub md_updated_at_ms: i64,
     #[serde(default)]
     pub subtasks: Vec<SubTask>,
     #[serde(default)]
@@ -505,6 +542,14 @@ impl TaskNote {
         )
     }
 
+    pub fn has_markdown(&self) -> bool {
+        !self.md_content.trim().is_empty() || !self.md_file_name.trim().is_empty()
+    }
+
+    pub fn effective_md_ts(&self) -> i64 {
+        self.md_updated_at_ms
+    }
+
     pub fn effective_updated_at_ms(&self) -> i64 {
         let mut max_ts = self
             .updated_at_ms
@@ -515,7 +560,8 @@ impl TaskNote {
             .max(self.deadline_updated_at_ms)
             .max(self.bucket_updated_at_ms)
             .max(self.important_updated_at_ms)
-            .max(self.pinned_updated_at_ms);
+            .max(self.pinned_updated_at_ms)
+            .max(self.md_updated_at_ms);
         for sub in &self.subtasks {
             max_ts = max_ts.max(sub.effective_updated_at_ms());
         }
@@ -574,6 +620,9 @@ impl TaskNote {
                 is_pinned,
                 pinned_updated_at_ms: now,
                 is_sub_notes_visible: false,
+                md_file_name: String::new(),
+                md_content: String::new(),
+                md_updated_at_ms: 0,
                 subtasks,
                 deleted_subtasks: Vec::new(),
             };
@@ -643,11 +692,17 @@ impl TaskNote {
                 s.title_updated_at_ms = s_title_ts;
                 s.take_time_updated_at_ms = s_time_ts;
                 s.done_updated_at_ms = s_done_ts;
+                if old.md_updated_at_ms >= s.md_updated_at_ms {
+                    s.md_file_name = old.md_file_name.clone();
+                    s.md_content = old.md_content.clone();
+                    s.md_updated_at_ms = old.md_updated_at_ms;
+                }
                 s.updated_at_ms = old
                     .updated_at_ms
                     .max(s_title_ts)
                     .max(s_time_ts)
-                    .max(s_done_ts);
+                    .max(s_done_ts)
+                    .max(s.md_updated_at_ms);
             } else {
                 if s.created_at_ms <= 0 {
                     s.created_at_ms = now;
@@ -688,7 +743,8 @@ impl TaskNote {
             .max(deadline_ts)
             .max(bucket_ts)
             .max(important_ts)
-            .max(pinned_ts);
+            .max(pinned_ts)
+            .max(prev.md_updated_at_ms);
         for s in &subtasks {
             updated_at_ms = updated_at_ms.max(s.effective_updated_at_ms());
         }
@@ -715,6 +771,9 @@ impl TaskNote {
             is_pinned,
             pinned_updated_at_ms: pinned_ts,
             is_sub_notes_visible: prev.is_sub_notes_visible,
+            md_file_name: prev.md_file_name.clone(),
+            md_content: prev.md_content.clone(),
+            md_updated_at_ms: prev.md_updated_at_ms,
             subtasks,
             deleted_subtasks,
         }
@@ -793,6 +852,18 @@ impl TaskNote {
             (other.is_pinned, b_pin_ts)
         };
 
+        let a_md_ts = self.effective_md_ts();
+        let b_md_ts = other.effective_md_ts();
+        let (md_file_name, md_content, md_updated_at_ms) = if a_md_ts > b_md_ts
+            || (a_md_ts == b_md_ts
+                && (&self.md_content, &self.md_file_name)
+                    >= (&other.md_content, &other.md_file_name))
+        {
+            (self.md_file_name.clone(), self.md_content.clone(), a_md_ts)
+        } else {
+            (other.md_file_name.clone(), other.md_content.clone(), b_md_ts)
+        };
+
         // Merge subtasks + deleted_subtasks tombstones
         let mut del_subs: HashMap<String, i64> = HashMap::new();
         for src in [self, other] {
@@ -849,7 +920,8 @@ impl TaskNote {
             .max(deadline_updated_at_ms)
             .max(bucket_updated_at_ms)
             .max(important_updated_at_ms)
-            .max(pinned_updated_at_ms);
+            .max(pinned_updated_at_ms)
+            .max(md_updated_at_ms);
         for sub in &subtasks {
             updated_at_ms = updated_at_ms.max(sub.effective_updated_at_ms());
         }
@@ -876,6 +948,9 @@ impl TaskNote {
             is_pinned,
             pinned_updated_at_ms,
             is_sub_notes_visible: self.is_sub_notes_visible,
+            md_file_name,
+            md_content,
+            md_updated_at_ms,
             subtasks,
             deleted_subtasks,
         };
@@ -1189,6 +1264,57 @@ impl HotState {
         entry.task.is_pinned = !entry.task.is_pinned;
         entry.task.pinned_updated_at_ms = current_ms;
         entry.task.updated_at_ms = entry.task.updated_at_ms.max(current_ms);
+        true
+    }
+
+    pub fn update_task_markdown(
+        &mut self,
+        bucket_id: &str,
+        task_id: &str,
+        file_name: String,
+        content: String,
+        current_ms: i64,
+    ) -> bool {
+        let Some(bucket) = self.buckets.iter_mut().find(|b| b.id == bucket_id) else {
+            return false;
+        };
+        let Some(task) = bucket.tasks.iter_mut().find(|t| t.id == task_id) else {
+            return false;
+        };
+        task.md_file_name = file_name;
+        task.md_content = content;
+        task.md_updated_at_ms = current_ms;
+        task.updated_at_ms = task.updated_at_ms.max(current_ms);
+        bucket.updated_at_ms = bucket.updated_at_ms.max(current_ms);
+        self.deleted_buckets.retain(|db| db.id != bucket_id);
+        true
+    }
+
+    pub fn update_subtask_markdown(
+        &mut self,
+        bucket_id: &str,
+        task_id: &str,
+        subtask_id: &str,
+        file_name: String,
+        content: String,
+        current_ms: i64,
+    ) -> bool {
+        let Some(bucket) = self.buckets.iter_mut().find(|b| b.id == bucket_id) else {
+            return false;
+        };
+        let Some(task) = bucket.tasks.iter_mut().find(|t| t.id == task_id) else {
+            return false;
+        };
+        let Some(sub) = task.subtasks.iter_mut().find(|s| s.id == subtask_id) else {
+            return false;
+        };
+        sub.md_file_name = file_name;
+        sub.md_content = content;
+        sub.md_updated_at_ms = current_ms;
+        sub.updated_at_ms = sub.updated_at_ms.max(current_ms);
+        task.updated_at_ms = task.updated_at_ms.max(current_ms);
+        bucket.updated_at_ms = bucket.updated_at_ms.max(current_ms);
+        self.deleted_buckets.retain(|db| db.id != bucket_id);
         true
     }
 
@@ -1844,6 +1970,7 @@ mod tests {
             title_updated_at_ms: base_ts,
             take_time_updated_at_ms: base_ts,
             done_updated_at_ms: base_ts,
+            ..Default::default()
         };
         let base_sub2 = SubTask {
             id: "s2".into(),
@@ -1855,6 +1982,7 @@ mod tests {
             title_updated_at_ms: base_ts,
             take_time_updated_at_ms: base_ts,
             done_updated_at_ms: base_ts,
+            ..Default::default()
         };
         let base_task = TaskNote::from_edit(
             None,
@@ -1934,6 +2062,7 @@ mod tests {
             title_updated_at_ms: 20_500,
             take_time_updated_at_ms: 20_500,
             done_updated_at_ms: 20_500,
+            ..Default::default()
         };
         let task_b = TaskNote::from_edit(
             Some(&base_task),
@@ -2061,5 +2190,103 @@ mod tests {
         assert!(st.toggle_deleted_task_pinned("t_pinned", now + 300, now + HISTORY_RETENTION_MS + 5 * 86_400_000 + 1));
         assert!(st.purge_expired_history(now + HISTORY_RETENTION_MS + 5 * 86_400_000 + 2));
         assert!(st.deleted_history.is_empty());
+    }
+
+    #[test]
+    fn markdown_fields_preserve_on_edit_merge_commutatively_and_mirror_to_disk() {
+        let base_ts = 100_000i64;
+        let sub = SubTask {
+            id: "s1".into(),
+            title: "Sub".into(),
+            take_time_minutes: 10,
+            created_at_ms: base_ts,
+            updated_at_ms: base_ts,
+            ..Default::default()
+        };
+        let mut dev_a = HotState::default();
+        dev_a.buckets[0].tasks.push(TaskNote::from_edit(
+            None,
+            "t1".into(),
+            "Spec Task".into(),
+            "".into(),
+            25,
+            false,
+            base_ts + 86_400_000,
+            false,
+            false,
+            false,
+            vec![sub],
+            base_ts,
+        ));
+        let dev_b = dev_a.clone();
+
+        // Device A attaches .md to task and subtask at t=110_000
+        assert!(dev_a.update_task_markdown(
+            TaskBucket::DEFAULT_ID,
+            "t1",
+            "spec.md".into(),
+            "# Architecture\n\n- [ ] Step 1".into(),
+            110_000
+        ));
+        assert!(dev_a.update_subtask_markdown(
+            TaskBucket::DEFAULT_ID,
+            "t1",
+            "s1",
+            "sub-notes.md".into(),
+            "## Subtask Details".into(),
+            111_000
+        ));
+
+        // Device B edits task title & deadline later at t=120_000 without touching markdown
+        let edited_b = TaskNote::from_edit(
+            Some(&dev_b.buckets[0].tasks[0]),
+            "t1".into(),
+            "Spec Task Renamed".into(),
+            "".into(),
+            25,
+            false,
+            base_ts + 172_800_000,
+            false,
+            true,
+            false,
+            dev_b.buckets[0].tasks[0].subtasks.clone(),
+            120_000,
+        );
+        let mut dev_b_edited = dev_b.clone();
+        dev_b_edited.buckets[0].tasks[0] = edited_b;
+
+        let ab = dev_a.merge_with(&dev_b_edited, 130_000);
+        let ba = dev_b_edited.merge_with(&dev_a, 130_000);
+        assert_eq!(ab, ba);
+
+        let merged_t = &ab.buckets[0].tasks[0];
+        assert_eq!(merged_t.title, "Spec Task Renamed");
+        assert!(merged_t.is_important);
+        assert_eq!(merged_t.md_file_name, "spec.md");
+        assert_eq!(merged_t.md_content, "# Architecture\n\n- [ ] Step 1");
+        assert_eq!(merged_t.subtasks[0].md_file_name, "sub-notes.md");
+        assert_eq!(merged_t.subtasks[0].md_content, "## Subtask Details");
+
+        // Save to SQLite + disk mirror and reload
+        let dir = std::env::temp_dir().join(format!("ram_notes_md_test_{}", now_ms()));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::storage::save_state(&dir, &ab).expect("save state");
+        let reloaded = crate::storage::load_state(&dir);
+        assert_eq!(reloaded.buckets[0].tasks[0].md_file_name, "spec.md");
+        assert_eq!(
+            reloaded.buckets[0].tasks[0].subtasks[0].md_file_name,
+            "sub-notes.md"
+        );
+        let task_md_file = crate::storage::md_doc_disk_path(&dir, "t1", "spec.md", "Spec Task");
+        let sub_md_file = crate::storage::md_doc_disk_path(&dir, "s1", "sub-notes.md", "Sub");
+        assert_eq!(
+            std::fs::read_to_string(&task_md_file).unwrap(),
+            "# Architecture\n\n- [ ] Step 1"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&sub_md_file).unwrap(),
+            "## Subtask Details"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

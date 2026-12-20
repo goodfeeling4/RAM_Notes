@@ -2,34 +2,56 @@ use crate::models::{ThemePreference, BLUE_B, BLUE_G, BLUE_R};
 use std::fmt::Write;
 
 pub fn build_css(theme: ThemePreference) -> String {
-    let (bg, card_bg, surface_alt, border, text, muted, accent, teal, amber) = match theme {
+    let (
+        bg,
+        card_bg,
+        surface_alt,
+        border,
+        text,
+        muted,
+        accent,
+        accent_soft,
+        teal,
+        amber,
+        danger,
+        danger_soft,
+        danger_border,
+    ) = match theme {
         ThemePreference::Paper => (
-            "#F6F4EF",
-            "#FFFDF9",
-            "#EDE9E0",
-            "#DCD6CA",
-            "#181A18",
-            "#646860",
-            "#D96B27",
-            "#2E7D6B",
-            "#D9822B",
+            "#F5F6F8",
+            "#FFFFFF",
+            "#E9EEF5",
+            "#CBD5E1",
+            "#0F172A",
+            "#475569",
+            "#2563EB",
+            "#DBEAFE",
+            "#0D9488",
+            "#D97706",
+            "#DC2626",
+            "rgba(220, 38, 38, 0.10)",
+            "rgba(220, 38, 38, 0.40)",
         ),
         ThemePreference::Ink => (
-            "#151715",
-            "#1E211E",
-            "#262A26",
-            "#323732",
-            "#ECEEE9",
-            "#9BA098",
-            "#E88B52",
-            "#58B09C",
-            "#E5A44D",
+            "#0B1220",
+            "#111B2E",
+            "#1E293B",
+            "#2B3B55",
+            "#F8FAFC",
+            "#94A3B8",
+            "#3B82F6",
+            "#1E3A5F",
+            "#2DD4BF",
+            "#F59E0B",
+            "#F87171",
+            "rgba(248, 113, 113, 0.14)",
+            "rgba(248, 113, 113, 0.42)",
         ),
     };
 
     let (main_input_bg, main_input_border, subtask_input_bg, subtask_input_border) = match theme {
-        ThemePreference::Paper => ("#DBEAFE", "#93C5FD", "#D1FAE5", "#6EE7B7"),
-        ThemePreference::Ink => ("#1E3A5F", "#3B82F6", "#13362F", "#10B981"),
+        ThemePreference::Paper => ("#EFF6FF", "#93C5FD", "#ECFDF5", "#6EE7B7"),
+        ThemePreference::Ink => ("#172554", "#3B82F6", "#064E3B", "#10B981"),
     };
 
     let mut css = format!(
@@ -56,53 +78,88 @@ window, .app-root {{
     font-size: 12px;
 }}
 
-.pill-btn {{
+button.pill-btn {{
     background-color: {surface_alt};
+    background-image: none;
     color: {text};
     border: 1px solid {border};
-    border-radius: 999px;
+    border-radius: 10px;
     padding: 4px 12px;
+    min-height: 28px;
+    min-width: 0;
     font-size: 12px;
     font-weight: 600;
 }}
 
-.pill-btn:hover {{
-    border-color: {accent};
+button.pill-btn label,
+button.pill-btn image {{
+    color: {text};
 }}
 
-.pill-btn-active {{
+button.pill-btn:hover {{
+    border-color: {accent};
+    background-color: {accent_soft};
+}}
+
+button.pill-btn-active {{
     background-color: {accent};
+    background-image: none;
     color: #FFFFFF;
     border: 1px solid {accent};
-    border-radius: 999px;
+    border-radius: 10px;
     padding: 4px 12px;
+    min-height: 28px;
+    min-width: 0;
     font-size: 12px;
     font-weight: 700;
 }}
 
+button.pill-btn-active label,
+button.pill-btn-active image {{
+    color: #FFFFFF;
+}}
+
 .icon-btn {{
     background-color: transparent;
-    color: {text};
+    background-image: none;
+    color: {muted};
     border: 1px solid transparent;
     border-radius: 8px;
-    padding: 4px 8px;
-    min-width: 24px;
-    min-height: 24px;
+    padding: 3px 6px;
+    min-width: 26px;
+    min-height: 26px;
+}}
+
+.icon-btn image,
+.icon-btn label {{
+    color: {muted};
 }}
 
 .icon-btn:hover {{
     background-color: {surface_alt};
     border-color: {border};
+    color: {text};
+}}
+
+.icon-btn:hover image,
+.icon-btn:hover label {{
+    color: {text};
 }}
 
 .pin-btn-active {{
-    background-color: {surface_alt};
+    background-color: {accent_soft};
+    background-image: none;
     color: {accent};
     border: 1px solid {accent};
     border-radius: 8px;
-    padding: 4px 8px;
-    min-width: 24px;
-    min-height: 24px;
+    padding: 3px 6px;
+    min-width: 26px;
+    min-height: 26px;
+}}
+
+.pin-btn-active image,
+.pin-btn-active label {{
+    color: {accent};
 }}
 
 .bucket-card {{
@@ -191,24 +248,44 @@ window, .app-root {{
     color: {amber};
 }}
 
-.timer-preset {{
+button.timer-preset {{
     background-color: {surface_alt};
+    background-image: none;
     color: {text};
     border: 1px solid {border};
-    border-radius: 8px;
+    border-radius: 10px;
     padding: 4px 10px;
+    min-height: 26px;
+    min-width: 0;
     font-size: 12px;
     font-weight: 600;
 }}
 
-.timer-preset-active {{
-    background-color: {teal};
+button.timer-preset label,
+button.timer-preset image {{
+    color: {text};
+}}
+
+button.timer-preset:hover {{
+    border-color: {accent};
+}}
+
+button.timer-preset-active {{
+    background-color: {accent};
+    background-image: none;
     color: #FFFFFF;
-    border: 1px solid {teal};
-    border-radius: 8px;
+    border: 1px solid {accent};
+    border-radius: 10px;
     padding: 4px 10px;
+    min-height: 26px;
+    min-width: 0;
     font-size: 12px;
     font-weight: 700;
+}}
+
+button.timer-preset-active label,
+button.timer-preset-active image {{
+    color: #FFFFFF;
 }}
 
 .timer-setter-title {{
@@ -218,10 +295,10 @@ window, .app-root {{
 }}
 
 .timer-setter-preview {{
-    background-color: {surface_alt};
-    color: {teal};
-    border: 1px solid {teal};
-    border-radius: 999px;
+    background-color: {accent_soft};
+    color: {accent};
+    border: 1px solid {accent};
+    border-radius: 10px;
     padding: 3px 10px;
     font-size: 12px;
     font-weight: 700;
@@ -284,8 +361,33 @@ window, .app-root {{
     padding: 8px 12px;
 }}
 
-.danger-btn {{
-    color: #DC2626;
+button.danger-btn {{
+    background-color: {danger_soft};
+    background-image: none;
+    color: {danger};
+    border: 1px solid {danger_border};
+    border-radius: 10px;
+    padding: 4px 10px;
+    min-height: 26px;
+    min-width: 0;
+    font-size: 12px;
+    font-weight: 700;
+}}
+
+button.danger-btn label,
+button.danger-btn image {{
+    color: {danger};
+}}
+
+button.danger-btn:hover {{
+    background-color: #DC2626;
+    border-color: #DC2626;
+    color: #FFFFFF;
+}}
+
+button.danger-btn:hover label,
+button.danger-btn:hover image {{
+    color: #FFFFFF;
 }}
 
 entry.main-task-input {{
@@ -305,6 +407,396 @@ entry.subtask-input {{
     border-radius: 10px;
     padding: 6px 10px;
 }}
+
+.md-btn {{
+    background-color: {surface_alt};
+    background-image: none;
+    color: {muted};
+    border: 1px solid {border};
+    border-radius: 8px;
+    padding: 3px 8px;
+    font-size: 10.5px;
+    font-weight: 700;
+    min-height: 24px;
+    min-width: 0;
+}}
+
+.md-btn label,
+.md-btn image {{
+    color: {muted};
+}}
+
+.md-btn:hover {{
+    border-color: {accent};
+    background-color: {accent_soft};
+    color: {text};
+}}
+
+.md-btn:hover label,
+.md-btn:hover image {{
+    color: {text};
+}}
+
+.md-btn-linked {{
+    background-color: {accent};
+    background-image: none;
+    color: #FFFFFF;
+    border: 1px solid {accent};
+    border-radius: 8px;
+    padding: 3px 8px;
+    font-size: 10.5px;
+    font-weight: 800;
+    min-height: 24px;
+    min-width: 0;
+}}
+
+.md-btn-linked label,
+.md-btn-linked image {{
+    color: #FFFFFF;
+}}
+
+.md-file-pill {{
+    background-color: {accent};
+    color: #FFFFFF;
+    border-radius: 7px;
+    padding: 3px 8px;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.4px;
+}}
+
+.md-filename-entry {{
+    background-color: {surface_alt};
+    color: {text};
+    border: 1px solid {border};
+    border-radius: 9px;
+    padding: 4px 10px;
+    min-height: 28px;
+    font-size: 13px;
+    font-weight: 700;
+}}
+
+.md-segmented {{
+    background-color: {surface_alt};
+    border: 1px solid {border};
+    border-radius: 10px;
+    padding: 3px;
+}}
+
+.md-seg-btn {{
+    background-color: transparent;
+    background-image: none;
+    color: {muted};
+    border: none;
+    border-radius: 7px;
+    padding: 3px 10px;
+    min-height: 24px;
+    min-width: 0;
+    font-size: 12px;
+    font-weight: 600;
+}}
+
+.md-seg-btn label,
+.md-seg-btn image {{
+    color: {muted};
+}}
+
+.md-seg-btn:hover,
+.md-seg-btn:hover label,
+.md-seg-btn:hover image {{
+    color: {text};
+}}
+
+.md-seg-btn-active {{
+    background-color: {accent};
+    background-image: none;
+    color: #FFFFFF;
+    border: none;
+    border-radius: 7px;
+    padding: 3px 10px;
+    min-height: 24px;
+    min-width: 0;
+    font-size: 12px;
+    font-weight: 700;
+}}
+
+.md-seg-btn-active label,
+.md-seg-btn-active image {{
+    color: #FFFFFF;
+}}
+
+button.md-top-btn {{
+    background-color: {surface_alt};
+    background-image: none;
+    color: {text};
+    border: 1px solid {border};
+    border-radius: 9px;
+    padding: 4px 10px;
+    min-height: 26px;
+    min-width: 0;
+    font-size: 12px;
+    font-weight: 600;
+}}
+
+button.md-top-btn label,
+button.md-top-btn image {{
+    color: {text};
+}}
+
+button.md-top-btn:hover {{
+    border-color: {accent};
+    background-color: {accent_soft};
+}}
+
+button.md-top-btn-active {{
+    background-color: {accent};
+    background-image: none;
+    color: #FFFFFF;
+    border: 1px solid {accent};
+    border-radius: 9px;
+    padding: 4px 10px;
+    min-height: 26px;
+    min-width: 0;
+    font-size: 12px;
+    font-weight: 700;
+}}
+
+button.md-top-btn-active label,
+button.md-top-btn-active image {{
+    color: #FFFFFF;
+}}
+
+button.md-save-btn {{
+    background-color: {accent};
+    background-image: none;
+    color: #FFFFFF;
+    border: 1px solid {accent};
+    border-radius: 9px;
+    padding: 4px 14px;
+    min-height: 26px;
+    min-width: 0;
+    font-size: 12px;
+    font-weight: 700;
+}}
+
+button.md-save-btn label,
+button.md-save-btn image {{
+    color: #FFFFFF;
+}}
+
+button.md-danger-btn {{
+    background-color: {danger_soft};
+    background-image: none;
+    color: {danger};
+    border: 1px solid {danger_border};
+    border-radius: 9px;
+    padding: 4px 10px;
+    min-height: 26px;
+    min-width: 0;
+    font-size: 12px;
+    font-weight: 600;
+}}
+
+button.md-danger-btn label,
+button.md-danger-btn image {{
+    color: {danger};
+}}
+
+button.md-danger-btn:hover {{
+    background-color: #DC2626;
+    border-color: #DC2626;
+    color: #FFFFFF;
+}}
+
+button.md-danger-btn:hover label,
+button.md-danger-btn:hover image {{
+    color: #FFFFFF;
+}}
+
+.md-toolbar {{
+    background-color: {surface_alt};
+    border-bottom: 1px solid {border};
+    padding: 5px 10px;
+}}
+
+.md-tool-btn {{
+    background-color: {card_bg};
+    background-image: none;
+    color: {text};
+    border: 1px solid {border};
+    border-radius: 7px;
+    padding: 3px 9px;
+    font-size: 11px;
+    font-weight: 700;
+    min-height: 24px;
+    min-width: 0;
+}}
+
+.md-tool-btn label,
+.md-tool-btn image {{
+    color: {text};
+}}
+
+.md-tool-btn:hover {{
+    border-color: {accent};
+    background-color: {accent_soft};
+}}
+
+.md-find-bar {{
+    background-color: {surface_alt};
+    border-bottom: 1px solid {border};
+    padding: 6px 12px;
+}}
+
+.md-outline-pane {{
+    background-color: {card_bg};
+    border-right: 1px solid {border};
+}}
+
+.md-outline-item {{
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    padding: 4px 8px;
+    font-size: 12px;
+    color: {text};
+}}
+
+.md-outline-item:hover {{
+    background-color: {surface_alt};
+}}
+
+.md-editor-view {{
+    background-color: {card_bg};
+    color: {text};
+    font-size: 13.5px;
+}}
+
+.md-preview-canvas {{
+    background-color: {bg};
+}}
+
+.md-preview-text,
+.md-preview-text text {{
+    background-color: transparent;
+    color: {text};
+    font-size: 13.5px;
+}}
+
+.md-blockquote {{
+    border-left: 4px solid {accent};
+    background-color: {surface_alt};
+    border-radius: 0 8px 8px 0;
+    padding: 8px 12px;
+}}
+
+.md-callout-note {{
+    border-left-color: #2563EB;
+}}
+
+.md-callout-tip {{
+    border-left-color: #16A34A;
+}}
+
+.md-callout-important {{
+    border-left-color: #9333EA;
+}}
+
+.md-callout-warning {{
+    border-left-color: #D97706;
+}}
+
+.md-callout-caution {{
+    border-left-color: #DC2626;
+}}
+
+.md-callout-title {{
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.6px;
+    color: {accent};
+}}
+
+.md-code-block {{
+    background-color: {card_bg};
+    border: 1px solid {border};
+    border-radius: 10px;
+}}
+
+.md-code-header {{
+    background-color: {surface_alt};
+    border-bottom: 1px solid {border};
+    border-radius: 10px 10px 0 0;
+    padding: 4px 10px;
+}}
+
+.md-code-body,
+.md-code-body text {{
+    background-color: {card_bg};
+    color: {text};
+    font-size: 12.5px;
+}}
+
+.md-badge-label {{
+    font-size: 11px;
+    font-weight: 700;
+    color: {muted};
+}}
+
+.md-list-marker {{
+    font-weight: 700;
+    color: {accent};
+}}
+
+.md-table {{
+    border: 1px solid {border};
+    border-radius: 8px;
+}}
+
+.md-table-head-cell {{
+    background-color: {surface_alt};
+    border: 1px solid {border};
+    padding: 6px 10px;
+}}
+
+.md-table-cell {{
+    background-color: {card_bg};
+    border: 1px solid {border};
+    padding: 5px 10px;
+}}
+
+.md-table-cell-alt {{
+    background-color: {surface_alt};
+    border: 1px solid {border};
+    padding: 5px 10px;
+}}
+
+.md-frontmatter-card {{
+    background-color: {surface_alt};
+    border: 1px solid {border};
+    border-radius: 10px;
+    padding: 8px 12px;
+}}
+
+.md-math-block {{
+    background-color: {card_bg};
+    border: 1px solid {border};
+    border-radius: 8px;
+    padding: 10px 14px;
+}}
+
+.md-math-text {{
+    font-family: monospace;
+    font-size: 14px;
+    font-weight: 600;
+    color: {text};
+}}
+
+.md-status-bar {{
+    background-color: {card_bg};
+    border-top: 1px solid {border};
+    padding: 4px 14px;
+}}
 "#
     );
 
@@ -322,6 +814,7 @@ entry.subtask-input {{
 .deadline-light-text,
 .deadline-light-text label,
 .deadline-light-text button,
+.deadline-light-text button image,
 .deadline-light-text checkbutton {
     color: #FFFFFF;
 }
@@ -334,6 +827,55 @@ entry.subtask-input {{
 .deadline-light-text .time-badge {
     background-color: rgba(255, 255, 255, 0.22);
     color: #FFFFFF;
+}
+
+.deadline-light-text .icon-btn,
+.deadline-light-text .icon-btn image,
+.deadline-light-text .icon-btn label {
+    color: rgba(255, 255, 255, 0.88);
+}
+
+.deadline-light-text .icon-btn:hover {
+    background-color: rgba(255, 255, 255, 0.18);
+    border-color: rgba(255, 255, 255, 0.45);
+    color: #FFFFFF;
+}
+
+.deadline-light-text .icon-btn:hover image,
+.deadline-light-text .icon-btn:hover label {
+    color: #FFFFFF;
+}
+
+.deadline-light-text .pin-btn-active,
+.deadline-light-text .pin-btn-active image,
+.deadline-light-text .pin-btn-active label {
+    background-color: rgba(255, 255, 255, 0.24);
+    border-color: rgba(255, 255, 255, 0.85);
+    color: #FFFFFF;
+}
+
+.deadline-light-text .md-btn,
+.deadline-light-text .md-btn label,
+.deadline-light-text .md-btn image {
+    background-color: rgba(255, 255, 255, 0.16);
+    border-color: rgba(255, 255, 255, 0.48);
+    color: #FFFFFF;
+}
+
+.deadline-light-text .md-btn:hover,
+.deadline-light-text .md-btn:hover label,
+.deadline-light-text .md-btn:hover image {
+    background-color: rgba(255, 255, 255, 0.28);
+    border-color: #FFFFFF;
+    color: #FFFFFF;
+}
+
+.deadline-light-text .md-btn-linked,
+.deadline-light-text .md-btn-linked label,
+.deadline-light-text .md-btn-linked image {
+    background-color: #FFFFFF;
+    border-color: #FFFFFF;
+    color: #1D4ED8;
 }
 "#,
     );

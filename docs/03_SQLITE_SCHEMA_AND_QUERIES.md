@@ -39,7 +39,12 @@ CREATE TABLE IF NOT EXISTS tasks (
     bucket_updated_at_ms INTEGER NOT NULL DEFAULT 0,
     is_important INTEGER NOT NULL DEFAULT 0,
     important_updated_at_ms INTEGER NOT NULL DEFAULT 0,
-    is_sub_notes_visible INTEGER NOT NULL DEFAULT 0
+    is_pinned INTEGER NOT NULL DEFAULT 0,
+    pinned_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+    is_sub_notes_visible INTEGER NOT NULL DEFAULT 0,
+    md_file_name TEXT NOT NULL DEFAULT '',
+    md_content TEXT NOT NULL DEFAULT '',
+    md_updated_at_ms INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS subtasks (
@@ -52,7 +57,10 @@ CREATE TABLE IF NOT EXISTS subtasks (
     updated_at_ms INTEGER NOT NULL DEFAULT 0,
     title_updated_at_ms INTEGER NOT NULL DEFAULT 0,
     take_time_updated_at_ms INTEGER NOT NULL DEFAULT 0,
-    done_updated_at_ms INTEGER NOT NULL DEFAULT 0
+    done_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+    md_file_name TEXT NOT NULL DEFAULT '',
+    md_content TEXT NOT NULL DEFAULT '',
+    md_updated_at_ms INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS deleted_subtasks (

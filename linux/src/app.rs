@@ -1,4 +1,6 @@
 use crate::editor::open_task_editor;
+use crate::icons::{icon_only_button, icon_text_button, register_icons, update_icon_text_button};
+use crate::markdown_editor::{open_markdown_editor, MarkdownTarget};
 use crate::models::{new_id, now_ms, sort_subtasks_in_place, HotState, TaskBucket, ThemePreference};
 use crate::storage::{
     clear_trusted_peers, default_data_dir, get_meta, list_trusted_peers, load_state, open_db,
@@ -34,6 +36,7 @@ pub fn run(start_timer_only: bool) {
 
     app.connect_activate(move |app| {
         let data_dir = default_data_dir();
+        register_icons(&data_dir);
         let initial_state = load_state(&data_dir);
         crate::tbar::sync_tbar_process(&data_dir, &initial_state.timer);
         let state = Rc::new(RefCell::new(initial_state));
@@ -74,23 +77,29 @@ pub fn run(start_timer_only: bool) {
         let spacer = GtkBox::new(Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
 
-        let add_bucket_btn = Button::with_label("+ Bucket");
-        add_bucket_btn.add_css_class("pill-btn");
+        let add_bucket_btn = icon_text_button("ram-add-symbolic", "Bucket", 14);
+        add_bucket_btn.add_css_class("pill-btn-active");
+        add_bucket_btn.set_tooltip_text(Some("Create a new bucket"));
 
-        let sync_btn = Button::with_label("Sync");
+        let sync_btn = icon_text_button("ram-sync-symbolic", "Sync", 14);
         sync_btn.add_css_class("pill-btn");
+        sync_btn.set_tooltip_text(Some("Direct Hotspot / LAN Sync"));
 
-        let timer_btn = Button::with_label("Timer");
+        let timer_btn = icon_text_button("ram-timer-symbolic", "Timer", 14);
         timer_btn.add_css_class("pill-btn");
+        timer_btn.set_tooltip_text(Some("Open focus timer"));
 
-        let history_btn = Button::with_label("History");
+        let history_btn = icon_text_button("ram-history-symbolic", "History", 14);
         history_btn.add_css_class("pill-btn");
+        history_btn.set_tooltip_text(Some("View 30-day deleted task history"));
 
-        let theme_btn = Button::with_label(match state.borrow().theme {
-            ThemePreference::Paper => "Ink",
-            ThemePreference::Ink => "Paper",
-        });
+        let (theme_icon, theme_label) = match state.borrow().theme {
+            ThemePreference::Paper => ("ram-theme-dark-symbolic", "Ink"),
+            ThemePreference::Ink => ("ram-theme-light-symbolic", "Paper"),
+        };
+        let theme_btn = icon_text_button(theme_icon, theme_label, 14);
         theme_btn.add_css_class("pill-btn");
+        theme_btn.set_tooltip_text(Some("Switch theme (Paper / Ink)"));
 
         header.append(&title);
         header.append(&spacer);
@@ -184,10 +193,11 @@ pub fn run(start_timer_only: bool) {
                     st.theme
                 };
                 ctx.css_provider.load_from_string(&build_css(new_theme));
-                ctx.theme_btn.set_label(match new_theme {
-                    ThemePreference::Paper => "Ink",
-                    ThemePreference::Ink => "Paper",
-                });
+                let (icon_name, label_text) = match new_theme {
+                    ThemePreference::Paper => ("ram-theme-dark-symbolic", "Ink"),
+                    ThemePreference::Ink => ("ram-theme-light-symbolic", "Paper"),
+                };
+                update_icon_text_button(&ctx.theme_btn, icon_name, label_text);
                 ctx.timer_handle.refresh();
             });
         }
@@ -255,14 +265,17 @@ fn render(ctx: &Rc<AppCtx>) {
     ctx.history_btn.remove_css_class("pill-btn-active");
     if show_history {
         ctx.history_btn.add_css_class("pill-btn-active");
-        ctx.history_btn.set_label("Close History");
+        update_icon_text_button(&ctx.history_btn, "ram-close-symbolic", "Close History");
     } else {
         ctx.history_btn.add_css_class("pill-btn");
         if history_count > 0 {
-            ctx.history_btn
-                .set_label(&format!("History ({history_count})"));
+            update_icon_text_button(
+                &ctx.history_btn,
+                "ram-history-symbolic",
+                &format!("History ({history_count})"),
+            );
         } else {
-            ctx.history_btn.set_label("History");
+            update_icon_text_button(&ctx.history_btn, "ram-history-symbolic", "History");
         }
     }
 
@@ -298,9 +311,9 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
         let top_row = GtkBox::new(Orientation::Horizontal, 6);
 
         if bucket_count > 1 && !bucket.tasks.iter().any(|t| t.is_pinned) {
-            let del_bucket_btn = Button::with_label("✕");
+            let del_bucket_btn = icon_only_button("ram-delete-symbolic", 14, "Delete bucket");
             del_bucket_btn.add_css_class("icon-btn");
-            del_bucket_btn.set_tooltip_text(Some("Delete bucket"));
+            del_bucket_btn.set_valign(Align::Center);
             let b_id = bucket.id.clone();
             let ctx_c = ctx.clone();
             del_bucket_btn.connect_clicked(move |_| {
@@ -339,9 +352,9 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
             name_entry.add_controller(focus_ctrl);
         }
 
-        let add_task_btn = Button::with_label("+");
+        let add_task_btn = icon_only_button("ram-add-symbolic", 14, "Add task to this bucket");
         add_task_btn.add_css_class("pill-btn");
-        add_task_btn.set_tooltip_text(Some("Add task to this bucket"));
+        add_task_btn.set_valign(Align::Center);
         {
             let b_id = bucket.id.clone();
             let ctx_c = ctx.clone();
@@ -437,10 +450,14 @@ fn build_task_card(
     header_row.append(&time_badge);
 
     if task.has_sub_notes() {
-        let toggle_lbl = if task.is_sub_notes_visible { "▾" } else { "▸" };
-        let toggle_btn = Button::with_label(toggle_lbl);
+        let toggle_icon = if task.is_sub_notes_visible {
+            "ram-chevron-down-symbolic"
+        } else {
+            "ram-chevron-right-symbolic"
+        };
+        let toggle_btn = icon_only_button(toggle_icon, 14, "Show/hide sub-notes");
+        toggle_btn.set_valign(Align::Center);
         toggle_btn.add_css_class("icon-btn");
-        toggle_btn.set_tooltip_text(Some("Show/hide sub-notes"));
         let b_id = bucket_id.to_string();
         let t_id = task.id.clone();
         let ctx_c = ctx.clone();
@@ -459,9 +476,9 @@ fn build_task_card(
         header_row.append(&toggle_btn);
     }
 
-    let edit_btn = Button::with_label("✎");
+    let edit_btn = icon_only_button("ram-edit-symbolic", 14, "Edit task");
+    edit_btn.set_valign(Align::Center);
     edit_btn.add_css_class("icon-btn");
-    edit_btn.set_tooltip_text(Some("Edit task"));
     {
         let b_id = bucket_id.to_string();
         let task_clone = task.clone();
@@ -509,17 +526,25 @@ fn build_task_card(
         });
     }
 
-    let pin_btn = Button::with_label("📌");
+    let pin_btn = icon_only_button(
+        if task.is_pinned {
+            "ram-pin-on-symbolic"
+        } else {
+            "ram-pin-off-symbolic"
+        },
+        14,
+        if task.is_pinned {
+            "Unpin task"
+        } else {
+            "Pin task (never deletable)"
+        },
+    );
+    pin_btn.set_valign(Align::Center);
     pin_btn.add_css_class(if task.is_pinned {
         "pin-btn-active"
     } else {
         "icon-btn"
     });
-    pin_btn.set_tooltip_text(Some(if task.is_pinned {
-        "Unpin task"
-    } else {
-        "Pin task (never deletable)"
-    }));
     {
         let b_id = bucket_id.to_string();
         let t_id = task.id.clone();
@@ -534,12 +559,79 @@ fn build_task_card(
         });
     }
 
+    let md_btn = icon_text_button(
+        if task.has_markdown() {
+            "ram-md-linked-symbolic"
+        } else {
+            "ram-md-symbolic"
+        },
+        "MD",
+        12,
+    );
+    md_btn.set_valign(Align::Center);
+    md_btn.add_css_class(if task.has_markdown() {
+        "md-btn-linked"
+    } else {
+        "md-btn"
+    });
+    md_btn.set_tooltip_text(Some(if task.has_markdown() {
+        "Open linked .md editor & preview"
+    } else {
+        "Create or link .md file"
+    }));
+    {
+        let b_id = bucket_id.to_string();
+        let t_clone = task.clone();
+        let ctx_c = ctx.clone();
+        md_btn.connect_clicked(move |_| {
+            let parent_win: Window = ctx_c.main_window.clone().upcast();
+            let theme = ctx_c.state.borrow().theme;
+            let data_dir = ctx_c.data_dir.clone();
+            let ctx_save = ctx_c.clone();
+            let b_id_save = b_id.clone();
+            let t_id_save = t_clone.id.clone();
+            let target = MarkdownTarget {
+                owner_id: t_clone.id.clone(),
+                owner_title: t_clone.title.clone(),
+                is_subtask: false,
+                parent_task_title: None,
+                file_name: t_clone.md_file_name.clone(),
+                content: t_clone.md_content.clone(),
+            };
+            open_markdown_editor(
+                &parent_win,
+                data_dir,
+                theme,
+                target,
+                Rc::new(move |file_name, content| {
+                    {
+                        let mut st = ctx_save.state.borrow_mut();
+                        st.update_task_markdown(
+                            &b_id_save,
+                            &t_id_save,
+                            file_name,
+                            content,
+                            now_ms(),
+                        );
+                        let _ = save_state(&ctx_save.data_dir, &st);
+                    }
+                    render(&ctx_save);
+                }),
+            );
+        });
+    }
+
+    header_row.append(&md_btn);
     header_row.append(&pin_btn);
     header_row.append(&edit_btn);
     if !task.is_pinned {
-        let del_btn = Button::with_label("✕");
+        let del_btn = icon_only_button(
+            "ram-delete-symbolic",
+            14,
+            "Delete (moves to 30-day history)",
+        );
+        del_btn.set_valign(Align::Center);
         del_btn.add_css_class("icon-btn");
-        del_btn.set_tooltip_text(Some("Delete (moves to 30-day history)"));
         {
             let b_id = bucket_id.to_string();
             let t_id = task.id.clone();
@@ -619,9 +711,9 @@ fn build_task_card(
                 render(&ctx_c);
             });
 
-            let edit_sub_btn = Button::with_label("✎");
+            let edit_sub_btn = icon_only_button("ram-edit-symbolic", 13, "Edit subtask");
+            edit_sub_btn.set_valign(Align::Center);
             edit_sub_btn.add_css_class("icon-btn");
-            edit_sub_btn.set_tooltip_text(Some("Edit subtask"));
             {
                 let b_id = bucket_id.to_string();
                 let task_clone = task.clone();
@@ -670,7 +762,74 @@ fn build_task_card(
                 });
             }
 
+            let md_sub_btn = icon_text_button(
+                if sub.has_markdown() {
+                    "ram-md-linked-symbolic"
+                } else {
+                    "ram-md-symbolic"
+                },
+                "MD",
+                11,
+            );
+            md_sub_btn.set_valign(Align::Center);
+            md_sub_btn.add_css_class(if sub.has_markdown() {
+                "md-btn-linked"
+            } else {
+                "md-btn"
+            });
+            md_sub_btn.set_tooltip_text(Some(if sub.has_markdown() {
+                "Open linked .md editor & preview"
+            } else {
+                "Create or link .md file to subtask"
+            }));
+            {
+                let b_id = bucket_id.to_string();
+                let t_id = task.id.clone();
+                let t_title = task.title.clone();
+                let sub_clone = sub.clone();
+                let ctx_c = ctx.clone();
+                md_sub_btn.connect_clicked(move |_| {
+                    let parent_win: Window = ctx_c.main_window.clone().upcast();
+                    let theme = ctx_c.state.borrow().theme;
+                    let data_dir = ctx_c.data_dir.clone();
+                    let ctx_save = ctx_c.clone();
+                    let b_id_save = b_id.clone();
+                    let t_id_save = t_id.clone();
+                    let s_id_save = sub_clone.id.clone();
+                    let target = MarkdownTarget {
+                        owner_id: sub_clone.id.clone(),
+                        owner_title: sub_clone.title.clone(),
+                        is_subtask: true,
+                        parent_task_title: Some(t_title.clone()),
+                        file_name: sub_clone.md_file_name.clone(),
+                        content: sub_clone.md_content.clone(),
+                    };
+                    open_markdown_editor(
+                        &parent_win,
+                        data_dir,
+                        theme,
+                        target,
+                        Rc::new(move |file_name, content| {
+                            {
+                                let mut st = ctx_save.state.borrow_mut();
+                                st.update_subtask_markdown(
+                                    &b_id_save,
+                                    &t_id_save,
+                                    &s_id_save,
+                                    file_name,
+                                    content,
+                                    now_ms(),
+                                );
+                                let _ = save_state(&ctx_save.data_dir, &st);
+                            }
+                            render(&ctx_save);
+                        }),
+                    );
+                });
+            }
+
             row.append(&chk);
+            row.append(&md_sub_btn);
             row.append(&edit_sub_btn);
             sub_box.append(&row);
         }
@@ -762,17 +921,25 @@ fn render_history_view(ctx: &Rc<AppCtx>) {
             let badge = Label::new(Some(&entry.task.formatted_take_time()));
             badge.add_css_class("time-badge");
 
-            let pin_btn = Button::with_label("📌");
+            let pin_btn = icon_only_button(
+                if entry.task.is_pinned {
+                    "ram-pin-on-symbolic"
+                } else {
+                    "ram-pin-off-symbolic"
+                },
+                14,
+                if entry.task.is_pinned {
+                    "Unpin task"
+                } else {
+                    "Pin task (no auto-delete)"
+                },
+            );
+            pin_btn.set_valign(Align::Center);
             pin_btn.add_css_class(if entry.task.is_pinned {
                 "pin-btn-active"
             } else {
                 "icon-btn"
             });
-            pin_btn.set_tooltip_text(Some(if entry.task.is_pinned {
-                "Unpin task"
-            } else {
-                "Pin task (no auto-delete)"
-            }));
             {
                 let t_id = entry.task.id.clone();
                 let del_at = entry.deleted_at_ms;
@@ -787,8 +954,10 @@ fn render_history_view(ctx: &Rc<AppCtx>) {
                 });
             }
 
-            let restore_btn = Button::with_label("Restore");
+            let restore_btn = icon_text_button("ram-restore-symbolic", "Restore", 13);
+            restore_btn.set_valign(Align::Center);
             restore_btn.add_css_class("pill-btn");
+            restore_btn.set_tooltip_text(Some("Restore task back to bucket"));
             {
                 let t_id = entry.task.id.clone();
                 let del_at = entry.deleted_at_ms;
@@ -808,10 +977,9 @@ fn render_history_view(ctx: &Rc<AppCtx>) {
             top.append(&pin_btn);
             top.append(&restore_btn);
             if !entry.task.is_pinned {
-                let purge_btn = Button::with_label("✕");
-                purge_btn.add_css_class("icon-btn");
+                let purge_btn = icon_only_button("ram-delete-symbolic", 14, "Delete permanently");
+                purge_btn.set_valign(Align::Center);
                 purge_btn.add_css_class("danger-btn");
-                purge_btn.set_tooltip_text(Some("Delete permanently"));
                 {
                     let t_id = entry.task.id.clone();
                     let del_at = entry.deleted_at_ms;
@@ -902,17 +1070,25 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
     };
     let server_handle: Rc<RefCell<Option<crate::sync::SyncServerHandle>>> =
         Rc::new(RefCell::new(None));
-    let server_btn = Button::with_label(if daemon_active {
-        "Stop Background Daemon (47474)"
-    } else if use_systemd {
-        "Start Background Daemon (47474)"
-    } else {
-        "Start Laptop Sync Server"
-    });
+    let server_btn = icon_text_button(
+        if daemon_active {
+            "ram-stop-symbolic"
+        } else {
+            "ram-play-symbolic"
+        },
+        if daemon_active {
+            "Stop Background Daemon (47474)"
+        } else if use_systemd {
+            "Start Background Daemon (47474)"
+        } else {
+            "Start Laptop Sync Server"
+        },
+        14,
+    );
     if daemon_active {
-        server_btn.add_css_class("pill-btn-active");
+        server_btn.add_css_class("danger-btn");
     } else {
-        server_btn.add_css_class("pill-btn");
+        server_btn.add_css_class("pill-btn-active");
     }
 
     let status_lbl = Label::new(Some(if daemon_active {
@@ -952,9 +1128,13 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
                 if crate::sync::is_systemd_daemon_active() {
                     match crate::sync::stop_systemd_daemon() {
                         Ok(()) => {
-                            btn.set_label("Start Background Daemon (47474)");
-                            btn.remove_css_class("pill-btn-active");
-                            btn.add_css_class("pill-btn");
+                            update_icon_text_button(
+                                btn,
+                                "ram-play-symbolic",
+                                "Start Background Daemon (47474)",
+                            );
+                            btn.remove_css_class("danger-btn");
+                            btn.add_css_class("pill-btn-active");
                             status_lbl.set_text("Background daemon stopped.");
                         }
                         Err(e) => status_lbl.set_text(&e),
@@ -962,9 +1142,13 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
                 } else {
                     match crate::sync::start_systemd_daemon() {
                         Ok(()) => {
-                            btn.set_label("Stop Background Daemon (47474)");
-                            btn.remove_css_class("pill-btn");
-                            btn.add_css_class("pill-btn-active");
+                            update_icon_text_button(
+                                btn,
+                                "ram-stop-symbolic",
+                                "Stop Background Daemon (47474)",
+                            );
+                            btn.remove_css_class("pill-btn-active");
+                            btn.add_css_class("danger-btn");
                             status_lbl.set_text(&format!(
                                 "ram-notes --daemon listening on {local_ip_c}:{port}"
                             ));
@@ -978,9 +1162,9 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
             let mut guard = server_handle.borrow_mut();
             if let Some(handle) = guard.take() {
                 handle.stop();
-                btn.set_label("Start Laptop Sync Server");
-                btn.remove_css_class("pill-btn-active");
-                btn.add_css_class("pill-btn");
+                update_icon_text_button(btn, "ram-play-symbolic", "Start Laptop Sync Server");
+                btn.remove_css_class("danger-btn");
+                btn.add_css_class("pill-btn-active");
                 status_lbl.set_text("Server stopped.");
             } else {
                 let tx_cb = tx_arc.clone();
@@ -993,9 +1177,13 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
                 ) {
                     Ok(h) => {
                         *guard = Some(h);
-                        btn.set_label("Stop Laptop Sync Server");
-                        btn.remove_css_class("pill-btn");
-                        btn.add_css_class("pill-btn-active");
+                        update_icon_text_button(
+                            btn,
+                            "ram-stop-symbolic",
+                            "Stop Laptop Sync Server",
+                        );
+                        btn.remove_css_class("pill-btn-active");
+                        btn.add_css_class("danger-btn");
                         status_lbl.set_text(&format!(
                             "Listening on {local_ip_c}:{port} (POST /pair or POST /sync)"
                         ));
@@ -1020,7 +1208,7 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
     peer_entry.set_text(&saved_peer);
     peer_entry.set_hexpand(true);
 
-    let sync_now_btn = Button::with_label("Sync Now");
+    let sync_now_btn = icon_text_button("ram-sync-symbolic", "Sync Now", 14);
     sync_now_btn.add_css_class("pill-btn-active");
     peer_row.append(&peer_entry);
     peer_row.append(&sync_now_btn);
@@ -1113,8 +1301,7 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
             p_lbl.set_halign(Align::Start);
             p_lbl.add_css_class("muted-label");
 
-            let revoke_btn = Button::with_label("Revoke");
-            revoke_btn.add_css_class("pill-btn");
+            let revoke_btn = icon_text_button("ram-unlink-symbolic", "Revoke", 12);
             revoke_btn.add_css_class("danger-btn");
             let d_id = peer.device_id.clone();
             let dir_r = ctx.data_dir.clone();
@@ -1129,8 +1316,7 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
         }
     }
 
-    let regen_btn = Button::with_label("Regenerate Keys (Unpair All)");
-    regen_btn.add_css_class("pill-btn");
+    let regen_btn = icon_text_button("ram-delete-symbolic", "Regenerate Keys (Unpair All)", 13);
     regen_btn.add_css_class("danger-btn");
     {
         let ctx_r = ctx.clone();

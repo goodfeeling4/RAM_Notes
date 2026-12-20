@@ -98,10 +98,12 @@ class HotStateStore(
     private fun writeHotLocked(state: HotState) {
         if (dbHelper != null) {
             dbHelper.writeState(state)
+            MarkdownFileStore.syncToDisk(filesDir, state)
             return
         }
         val file = File(filesDir, HOT_STATE_FILE)
         writeAtomic(file, state.toJson().toString())
+        MarkdownFileStore.syncToDisk(filesDir, state)
     }
 
     fun read(): HotState {

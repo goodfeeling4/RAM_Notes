@@ -217,6 +217,7 @@ class DeletedHistoryActivity : Activity() {
         val takeTimeView = row.findViewById<TextView>(R.id.widget_item_take_time)
         val deadlineView = row.findViewById<TextView>(R.id.widget_item_deadline)
         val toggleBtn = row.findViewById<ImageView>(R.id.widget_item_toggle_subnotes)
+        row.findViewById<View>(R.id.widget_item_md).visibility = View.GONE
         val pinBtn = row.findViewById<ImageView>(R.id.widget_item_pin)
         val editBtn = row.findViewById<ImageView>(R.id.widget_item_edit)
         val restoreBtn = row.findViewById<ImageView>(R.id.widget_item_done)
@@ -281,7 +282,7 @@ class DeletedHistoryActivity : Activity() {
             editBtn.setOnClickListener(null)
         } else {
             editBtn.visibility = View.VISIBLE
-            editBtn.setImageResource(R.drawable.ic_close)
+            editBtn.setImageResource(R.drawable.ic_delete)
             editBtn.setColorFilter(secondaryColor)
             editBtn.contentDescription = "Delete permanently"
             editBtn.setOnClickListener {
@@ -289,7 +290,7 @@ class DeletedHistoryActivity : Activity() {
             }
         }
 
-        restoreBtn.setImageResource(R.drawable.ic_replay)
+        restoreBtn.setImageResource(R.drawable.ic_restore)
         restoreBtn.setColorFilter(primaryColor)
         restoreBtn.contentDescription = "Restore task"
         restoreBtn.setOnClickListener {
@@ -326,6 +327,7 @@ class DeletedHistoryActivity : Activity() {
         val checkbox = row.findViewById<ImageView>(R.id.widget_subtask_checkbox)
         val titleView = row.findViewById<TextView>(R.id.widget_subtask_title)
         val timeView = row.findViewById<TextView>(R.id.widget_subtask_time)
+        row.findViewById<View>(R.id.widget_subtask_md).visibility = View.GONE
         row.findViewById<View>(R.id.widget_subtask_edit).visibility = View.GONE
 
         val checkboxRes = when {
@@ -377,7 +379,13 @@ class DeletedHistoryActivity : Activity() {
                 renderHistory(currentState)
             }
             .setNegativeButton("Cancel", null)
-            .show()
+            .create().also { d ->
+                d.setOnShowListener {
+                    d.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(getColor(R.color.danger))
+                    d.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(getColor(R.color.text_secondary))
+                }
+                d.show()
+            }
     }
 
     private fun restoreTask(group: DeletedBucketGroup, entry: DeletedTaskEntry) {
@@ -423,7 +431,15 @@ class DeletedHistoryActivity : Activity() {
                 renderHistory(currentState)
             }
         }
-        builder.show()
+        val dlg = builder.create()
+        dlg.setOnShowListener {
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(getColor(R.color.accent))
+            dlg.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(getColor(R.color.text_secondary))
+            dlg.getButton(AlertDialog.BUTTON_NEUTRAL)?.setTextColor(
+                getColor(if (task.isPinned) R.color.accent else R.color.danger)
+            )
+        }
+        dlg.show()
     }
 
     private fun confirmClearBucketHistory(group: DeletedBucketGroup) {
@@ -436,7 +452,7 @@ class DeletedHistoryActivity : Activity() {
         } else {
             "Permanently remove $countText from history?"
         }
-        AlertDialog.Builder(this)
+        val clearDlg = AlertDialog.Builder(this)
             .setTitle("Clear \"${group.bucketName}\" history?")
             .setMessage(msg)
             .setPositiveButton("Clear") { _, _ ->
@@ -444,7 +460,12 @@ class DeletedHistoryActivity : Activity() {
                 renderHistory(currentState)
             }
             .setNegativeButton("Cancel", null)
-            .show()
+            .create()
+        clearDlg.setOnShowListener {
+            clearDlg.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(getColor(R.color.danger))
+            clearDlg.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(getColor(R.color.text_secondary))
+        }
+        clearDlg.show()
     }
 
     private fun confirmClearAllHistory() {
@@ -454,7 +475,7 @@ class DeletedHistoryActivity : Activity() {
         } else {
             "All deleted tasks across all buckets will be permanently removed."
         }
-        AlertDialog.Builder(this)
+        val clearAllDlg = AlertDialog.Builder(this)
             .setTitle("Clear all deleted history?")
             .setMessage(msg)
             .setPositiveButton("Clear All") { _, _ ->
@@ -462,6 +483,11 @@ class DeletedHistoryActivity : Activity() {
                 renderHistory(currentState)
             }
             .setNegativeButton("Cancel", null)
-            .show()
+            .create()
+        clearAllDlg.setOnShowListener {
+            clearAllDlg.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(getColor(R.color.danger))
+            clearAllDlg.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(getColor(R.color.text_secondary))
+        }
+        clearAllDlg.show()
     }
 }

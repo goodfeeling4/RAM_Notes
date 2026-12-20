@@ -32,6 +32,16 @@
             android:theme="@style/Theme.RamNotes"
             android:windowSoftInputMode="adjustResize" />
 
+        <!-- Full Markdown (.md) editor and live WebView previewer -->
+        <activity
+            android:name=".MarkdownEditorActivity"
+            android:exported="false"
+            android:taskAffinity=""
+            android:theme="@style/Theme.RamNotes"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|uiMode"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- In-app camera QR scanner for direct hotspot sync -->
         <activity
             android:name=".QrScanActivity"

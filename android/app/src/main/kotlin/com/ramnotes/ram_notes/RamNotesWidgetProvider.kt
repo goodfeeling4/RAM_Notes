@@ -92,6 +92,28 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
                             repo.toggleSubTaskDone(taskId, subTaskId, bucketId = bucketId)
                         }
                     }
+                    SUB_ACTION_OPEN_MD -> {
+                        val taskId = intent.getStringExtra(EXTRA_TASK_ID).orEmpty()
+                        val subTaskId = intent.getStringExtra(EXTRA_SUBTASK_ID)
+                        if (taskId.isNotEmpty()) {
+                            val mdIntent = MarkdownEditorActivity.createIntent(
+                                context = context,
+                                bucketId = bucketId.orEmpty(),
+                                taskId = taskId,
+                                subTaskId = subTaskId
+                            ).apply {
+                                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                                data = Uri.parse(
+                                    if (!subTaskId.isNullOrBlank()) {
+                                        "ramnotes://widget/md/$taskId/$subTaskId"
+                                    } else {
+                                        "ramnotes://widget/md/$taskId"
+                                    }
+                                )
+                            }
+                            context.startActivity(mdIntent)
+                        }
+                    }
                 }
             }
             ACTION_WIDGET_PINNED -> {
@@ -122,6 +144,7 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
         const val SUB_ACTION_EDIT_TASK = "edit_task"
         const val SUB_ACTION_DELETE_TASK = "delete_task"
         const val SUB_ACTION_TOGGLE_SUBTASK = "toggle_subtask"
+        const val SUB_ACTION_OPEN_MD = "open_md"
 
         fun updateTaskListWidgets(context: Context) {
             val manager = AppWidgetManager.getInstance(context)

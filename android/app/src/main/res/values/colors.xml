@@ -1,38 +1,43 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Widget colors (Blue theme) -->
-    <color name="widget_bg">#F2F8FAFC</color>
-    <color name="widget_surface">#EBF3FE</color>
-    <color name="widget_border">#BFDBFE</color>
+    <!-- Widget / Card colors (Identical Paper palette) -->
+    <color name="widget_bg">#F5FFFFFF</color>
+    <color name="widget_surface">#E9EEF5</color>
+    <color name="widget_border">#CBD5E1</color>
     <color name="widget_text_primary">#0F172A</color>
     <color name="widget_text_secondary">#475569</color>
     <color name="widget_text_dimmed">#64748B</color>
     <color name="widget_accent">#2563EB</color>
     <color name="widget_accent_soft">#DBEAFE</color>
-    <color name="widget_teal">#2563EB</color>
-    <color name="widget_amber">#1D4ED8</color>
+    <color name="widget_teal">#0D9488</color>
+    <color name="widget_amber">#D97706</color>
     <color name="widget_on_blue_primary">#FFFFFF</color>
     <color name="widget_on_blue_secondary">#DBEAFE</color>
     <color name="widget_checked_dim">#70475569</color>
     <color name="widget_checked_on_blue">#78FFFFFF</color>
 
-    <!-- Light App Palette (Blue theme) -->
-    <color name="bg_screen">#F8FAFC</color>
+    <!-- Light App Palette (Refined Paper Blue theme) -->
+    <color name="bg_screen">#F5F6F8</color>
     <color name="bg_now_card">#FFFFFF</color>
-    <color name="bg_card">#EFF6FF</color>
-    <color name="bg_card_muted">#E2E8F0</color>
-    <color name="border_card">#BFDBFE</color>
+    <color name="bg_card">#FFFFFF</color>
+    <color name="bg_card_muted">#E9EEF5</color>
+    <color name="border_card">#CBD5E1</color>
+    <color name="border_subtle">#CBD5E1</color>
     <color name="text_primary">#0F172A</color>
     <color name="text_secondary">#475569</color>
     <color name="text_dimmed">#64748B</color>
     <color name="accent">#2563EB</color>
+    <color name="accent_solid">#2563EB</color>
     <color name="accent_soft">#DBEAFE</color>
-    <color name="runway_teal">#2563EB</color>
-    <color name="runway_amber">#1D4ED8</color>
+    <color name="danger">#DC2626</color>
+    <color name="danger_soft">#1ADC2626</color>
+    <color name="danger_border">#66DC2626</color>
+    <color name="runway_teal">#0D9488</color>
+    <color name="runway_amber">#D97706</color>
     <color name="keeper_tint">#1D4ED8</color>
     <color name="study_tint">#EFF6FF</color>
-    <color name="bg_input_main">#DBEAFE</color>
+    <color name="bg_input_main">#EFF6FF</color>
     <color name="border_input_main">#93C5FD</color>
-    <color name="bg_input_subtask">#D1FAE5</color>
+    <color name="bg_input_subtask">#ECFDF5</color>
     <color name="border_input_subtask">#6EE7B7</color>
 </resources>

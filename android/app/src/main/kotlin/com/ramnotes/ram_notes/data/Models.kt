@@ -209,8 +209,14 @@ data class SubTask(
     val updatedAtMs: Long = 0L,
     val titleUpdatedAtMs: Long = 0L,
     val takeTimeUpdatedAtMs: Long = 0L,
-    val doneUpdatedAtMs: Long = 0L
+    val doneUpdatedAtMs: Long = 0L,
+    val mdFileName: String = "",
+    val mdContent: String = "",
+    val mdUpdatedAtMs: Long = 0L
 ) {
+    val hasMarkdown: Boolean
+        get() = mdContent.trim().isNotEmpty() || mdFileName.trim().isNotEmpty()
+
     fun formattedTakeTime(): String = formatMinutesLabel(takeTimeMinutes)
 
     fun effectiveTitleTs(): Long = pickFieldTs(titleUpdatedAtMs, updatedAtMs, createdAtMs)
@@ -219,12 +225,15 @@ data class SubTask(
 
     fun effectiveDoneTs(): Long = pickFieldTs(doneUpdatedAtMs, updatedAtMs, createdAtMs)
 
+    fun effectiveMdTs(): Long = mdUpdatedAtMs
+
     fun effectiveUpdatedAtMs(): Long = maxOf(
         updatedAtMs,
         createdAtMs,
         titleUpdatedAtMs,
         takeTimeUpdatedAtMs,
-        doneUpdatedAtMs
+        doneUpdatedAtMs,
+        mdUpdatedAtMs
     )
 
     fun mergeWith(other: SubTask): SubTask {
@@ -252,8 +261,18 @@ data class SubTask(
             other.done to bDoneTs
         }
 
+        val aMdTs = effectiveMdTs()
+        val bMdTs = other.effectiveMdTs()
+        val mdTieWin = mdContent > other.mdContent ||
+            (mdContent == other.mdContent && mdFileName >= other.mdFileName)
+        val (mergedMdName, mergedMdContent, mergedMdTs) = if (aMdTs > bMdTs || (aMdTs == bMdTs && mdTieWin)) {
+            Triple(mdFileName, mdContent, aMdTs)
+        } else {
+            Triple(other.mdFileName, other.mdContent, bMdTs)
+        }
+
         val mergedCreated = minNonZero(createdAtMs, other.createdAtMs)
-        val mergedUpdated = maxOf(updatedAtMs, other.updatedAtMs, mergedTitleTs, mergedTimeTs, mergedDoneTs)
+        val mergedUpdated = maxOf(updatedAtMs, other.updatedAtMs, mergedTitleTs, mergedTimeTs, mergedDoneTs, mergedMdTs)
         return SubTask(
             id = id,
             title = mergedTitle,
@@ -263,7 +282,10 @@ data class SubTask(
             updatedAtMs = mergedUpdated,
             titleUpdatedAtMs = mergedTitleTs,
             takeTimeUpdatedAtMs = mergedTimeTs,
-            doneUpdatedAtMs = mergedDoneTs
+            doneUpdatedAtMs = mergedDoneTs,
+            mdFileName = mergedMdName,
+            mdContent = mergedMdContent,
+            mdUpdatedAtMs = mergedMdTs
         )
     }
 
@@ -277,6 +299,9 @@ data class SubTask(
         .put("titleUpdatedAtMs", titleUpdatedAtMs)
         .put("takeTimeUpdatedAtMs", takeTimeUpdatedAtMs)
         .put("doneUpdatedAtMs", doneUpdatedAtMs)
+        .put("mdFileName", mdFileName)
+        .put("mdContent", mdContent)
+        .put("mdUpdatedAtMs", mdUpdatedAtMs)
 
     companion object {
         const val DEFAULT_TAKE_TIME_MINUTES = 10
@@ -290,7 +315,10 @@ data class SubTask(
             updatedAtMs = json.optLong("updatedAtMs", 0L),
             titleUpdatedAtMs = json.optLong("titleUpdatedAtMs", 0L),
             takeTimeUpdatedAtMs = json.optLong("takeTimeUpdatedAtMs", 0L),
-            doneUpdatedAtMs = json.optLong("doneUpdatedAtMs", 0L)
+            doneUpdatedAtMs = json.optLong("doneUpdatedAtMs", 0L),
+            mdFileName = json.optString("mdFileName", ""),
+            mdContent = json.optString("mdContent", ""),
+            mdUpdatedAtMs = json.optLong("mdUpdatedAtMs", 0L)
         )
     }
 }
@@ -332,9 +360,15 @@ data class TaskNote(
     val isPinned: Boolean = false,
     val pinnedUpdatedAtMs: Long = 0L,
     val isSubNotesVisible: Boolean = false,
+    val mdFileName: String = "",
+    val mdContent: String = "",
+    val mdUpdatedAtMs: Long = 0L,
     val subtasks: List<SubTask> = emptyList(),
     val deletedSubtasks: List<DeletedSubTaskTombstone> = emptyList()
 ) {
+    val hasMarkdown: Boolean
+        get() = mdContent.trim().isNotEmpty() || mdFileName.trim().isNotEmpty()
+
     val hasSubNotes: Boolean
         get() = description.trim().isNotEmpty() || subtasks.isNotEmpty()
 
@@ -415,6 +449,8 @@ data class TaskNote(
 
     fun effectivePinnedTs(): Long = pickFieldTs(pinnedUpdatedAtMs, updatedAtMs, createdAtMs)
 
+    fun effectiveMdTs(): Long = mdUpdatedAtMs
+
     fun effectiveUpdatedAtMs(): Long {
         var maxTs = maxOf(
             updatedAtMs,
@@ -425,7 +461,8 @@ data class TaskNote(
             deadlineUpdatedAtMs,
             bucketUpdatedAtMs,
             importantUpdatedAtMs,
-            pinnedUpdatedAtMs
+            pinnedUpdatedAtMs,
+            mdUpdatedAtMs
         )
         for (sub in subtasks) {
             maxTs = maxOf(maxTs, sub.effectiveUpdatedAtMs())
@@ -498,6 +535,16 @@ data class TaskNote(
             other.isPinned to bPinTs
         }
 
+        val aMdTs = effectiveMdTs()
+        val bMdTs = other.effectiveMdTs()
+        val mdTieWin = mdContent > other.mdContent ||
+            (mdContent == other.mdContent && mdFileName >= other.mdFileName)
+        val (mergedMdName, mergedMdContent, mergedMdTs) = if (aMdTs > bMdTs || (aMdTs == bMdTs && mdTieWin)) {
+            Triple(mdFileName, mdContent, aMdTs)
+        } else {
+            Triple(other.mdFileName, other.mdContent, bMdTs)
+        }
+
         val delSubsMap = mutableMapOf<String, Long>()
         for (src in listOf(this, other)) {
             for (ds in src.deletedSubtasks) {
@@ -542,7 +589,8 @@ data class TaskNote(
             mergedDlTs,
             mergedBucketTs,
             mergedImpTs,
-            mergedPinTs
+            mergedPinTs,
+            mergedMdTs
         )
         for (sub in mergedSubtasks) {
             mergedUpdated = maxOf(mergedUpdated, sub.effectiveUpdatedAtMs())
@@ -570,6 +618,9 @@ data class TaskNote(
             isPinned = mergedPinned,
             pinnedUpdatedAtMs = mergedPinTs,
             isSubNotesVisible = isSubNotesVisible,
+            mdFileName = mergedMdName,
+            mdContent = mergedMdContent,
+            mdUpdatedAtMs = mergedMdTs,
             subtasks = mergedSubtasks,
             deletedSubtasks = mergedDelSubtasks
         ).enforceTimeConstraints()
@@ -599,6 +650,9 @@ data class TaskNote(
             .put("isPinned", isPinned)
             .put("pinnedUpdatedAtMs", pinnedUpdatedAtMs)
             .put("isSubNotesVisible", isSubNotesVisible)
+            .put("mdFileName", mdFileName)
+            .put("mdContent", mdContent)
+            .put("mdUpdatedAtMs", mdUpdatedAtMs)
             .put("subtasks", subtasksArr)
             .put("deletedSubtasks", delSubtasksArr)
     }
@@ -655,6 +709,9 @@ data class TaskNote(
                 isPinned = json.optBoolean("isPinned", false),
                 pinnedUpdatedAtMs = json.optLong("pinnedUpdatedAtMs", 0L),
                 isSubNotesVisible = json.optBoolean("isSubNotesVisible", false),
+                mdFileName = json.optString("mdFileName", ""),
+                mdContent = json.optString("mdContent", ""),
+                mdUpdatedAtMs = json.optLong("mdUpdatedAtMs", 0L),
                 subtasks = parsedSubtasks,
                 deletedSubtasks = parsedDelSubtasks
             )

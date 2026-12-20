@@ -54,7 +54,10 @@ class RamNotesDbHelper(context: Context) :
                 important_updated_at_ms INTEGER NOT NULL DEFAULT 0,
                 is_pinned INTEGER NOT NULL DEFAULT 0,
                 pinned_updated_at_ms INTEGER NOT NULL DEFAULT 0,
-                is_sub_notes_visible INTEGER NOT NULL DEFAULT 0
+                is_sub_notes_visible INTEGER NOT NULL DEFAULT 0,
+                md_file_name TEXT NOT NULL DEFAULT '',
+                md_content TEXT NOT NULL DEFAULT '',
+                md_updated_at_ms INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -70,7 +73,10 @@ class RamNotesDbHelper(context: Context) :
                 updated_at_ms INTEGER NOT NULL DEFAULT 0,
                 title_updated_at_ms INTEGER NOT NULL DEFAULT 0,
                 take_time_updated_at_ms INTEGER NOT NULL DEFAULT 0,
-                done_updated_at_ms INTEGER NOT NULL DEFAULT 0
+                done_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+                md_file_name TEXT NOT NULL DEFAULT '',
+                md_content TEXT NOT NULL DEFAULT '',
+                md_updated_at_ms INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -157,10 +163,16 @@ class RamNotesDbHelper(context: Context) :
             "ALTER TABLE tasks ADD COLUMN important_updated_at_ms INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE tasks ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE tasks ADD COLUMN pinned_updated_at_ms INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE tasks ADD COLUMN md_file_name TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE tasks ADD COLUMN md_content TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE tasks ADD COLUMN md_updated_at_ms INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE subtasks ADD COLUMN updated_at_ms INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE subtasks ADD COLUMN title_updated_at_ms INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE subtasks ADD COLUMN take_time_updated_at_ms INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE subtasks ADD COLUMN done_updated_at_ms INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE subtasks ADD COLUMN md_file_name TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE subtasks ADD COLUMN md_content TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE subtasks ADD COLUMN md_updated_at_ms INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE trusted_peers ADD COLUMN shared_key_b64 TEXT NOT NULL DEFAULT ''"
         )
         for (sql in alters) {
@@ -324,7 +336,8 @@ class RamNotesDbHelper(context: Context) :
         db.rawQuery(
             """
             SELECT id, task_id, title, take_time_minutes, done, created_at_ms,
-                   updated_at_ms, title_updated_at_ms, take_time_updated_at_ms, done_updated_at_ms
+                   updated_at_ms, title_updated_at_ms, take_time_updated_at_ms, done_updated_at_ms,
+                   md_file_name, md_content, md_updated_at_ms
             FROM subtasks
             """.trimIndent(),
             null
@@ -340,7 +353,10 @@ class RamNotesDbHelper(context: Context) :
                     updatedAtMs = c.getLong(6),
                     titleUpdatedAtMs = c.getLong(7),
                     takeTimeUpdatedAtMs = c.getLong(8),
-                    doneUpdatedAtMs = c.getLong(9)
+                    doneUpdatedAtMs = c.getLong(9),
+                    mdFileName = unwrapIfNeeded(c.getString(10)),
+                    mdContent = unwrapIfNeeded(c.getString(11)),
+                    mdUpdatedAtMs = c.getLong(12)
                 )
                 subtasksByTask.getOrPut(taskId) { mutableListOf() }.add(sub)
             }
@@ -363,7 +379,8 @@ class RamNotesDbHelper(context: Context) :
                    title_updated_at_ms, description_updated_at_ms, take_time_updated_at_ms,
                    deadline_updated_at_ms, bucket_updated_at_ms,
                    is_important, important_updated_at_ms,
-                   is_pinned, pinned_updated_at_ms
+                   is_pinned, pinned_updated_at_ms,
+                   md_file_name, md_content, md_updated_at_ms
             FROM tasks
             """.trimIndent(),
             null
@@ -390,6 +407,9 @@ class RamNotesDbHelper(context: Context) :
                     importantUpdatedAtMs = c.getLong(16),
                     isPinned = c.getInt(17) != 0,
                     pinnedUpdatedAtMs = c.getLong(18),
+                    mdFileName = unwrapIfNeeded(c.getString(19)),
+                    mdContent = unwrapIfNeeded(c.getString(20)),
+                    mdUpdatedAtMs = c.getLong(21),
                     subtasks = subtasksByTask.remove(id).orEmpty(),
                     deletedSubtasks = delSubsByTask.remove(id).orEmpty()
                 )
@@ -521,6 +541,9 @@ class RamNotesDbHelper(context: Context) :
                         put("is_pinned", if (t.isPinned) 1 else 0)
                         put("pinned_updated_at_ms", t.pinnedUpdatedAtMs)
                         put("is_sub_notes_visible", if (t.isSubNotesVisible) 1 else 0)
+                        put("md_file_name", t.mdFileName)
+                        put("md_content", t.mdContent)
+                        put("md_updated_at_ms", t.mdUpdatedAtMs)
                     }
                     db.insert("tasks", null, tCv)
 
@@ -536,6 +559,9 @@ class RamNotesDbHelper(context: Context) :
                             put("title_updated_at_ms", s.titleUpdatedAtMs)
                             put("take_time_updated_at_ms", s.takeTimeUpdatedAtMs)
                             put("done_updated_at_ms", s.doneUpdatedAtMs)
+                            put("md_file_name", s.mdFileName)
+                            put("md_content", s.mdContent)
+                            put("md_updated_at_ms", s.mdUpdatedAtMs)
                         }
                         db.insert("subtasks", null, sCv)
                     }
@@ -603,6 +629,6 @@ class RamNotesDbHelper(context: Context) :
 
     companion object {
         const val DB_NAME = "ram_notes.db"
-        const val DB_VERSION = 10
+        const val DB_VERSION = 11
     }
 }
