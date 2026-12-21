@@ -121,6 +121,32 @@ class RamNotesDbHelper(context: Context) :
         )
         db.execSQL(
             """
+            CREATE TABLE IF NOT EXISTS unlinked_md_history (
+                id TEXT PRIMARY KEY,
+                file_name TEXT NOT NULL,
+                content TEXT NOT NULL DEFAULT '',
+                bucket_id TEXT NOT NULL DEFAULT '',
+                bucket_name TEXT NOT NULL DEFAULT '',
+                task_id TEXT NOT NULL DEFAULT '',
+                task_title TEXT NOT NULL DEFAULT '',
+                subtask_id TEXT NOT NULL DEFAULT '',
+                subtask_title TEXT NOT NULL DEFAULT '',
+                is_pinned INTEGER NOT NULL DEFAULT 0,
+                pinned_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+                unlinked_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS purged_unlinked_md (
+                id TEXT PRIMARY KEY,
+                purged_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
             CREATE TABLE IF NOT EXISTS trusted_peers (
                 device_id TEXT PRIMARY KEY,
                 label TEXT NOT NULL,
@@ -507,6 +533,43 @@ class RamNotesDbHelper(context: Context) :
             }
         }
 
+        val unlinkedMdHistory = mutableListOf<UnlinkedMdEntry>()
+        db.rawQuery(
+            """
+            SELECT id, file_name, content, bucket_id, bucket_name, task_id, task_title,
+                   subtask_id, subtask_title, is_pinned, pinned_updated_at_ms, unlinked_at_ms
+            FROM unlinked_md_history
+            ORDER BY unlinked_at_ms DESC, id ASC
+            """.trimIndent(),
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                unlinkedMdHistory.add(
+                    UnlinkedMdEntry(
+                        id = c.getString(0),
+                        fileName = c.getString(1),
+                        content = c.getString(2),
+                        bucketId = c.getString(3),
+                        bucketName = c.getString(4),
+                        taskId = c.getString(5),
+                        taskTitle = c.getString(6),
+                        subtaskId = c.getString(7),
+                        subtaskTitle = c.getString(8),
+                        isPinned = c.getInt(9) != 0,
+                        pinnedUpdatedAtMs = c.getLong(10),
+                        unlinkedAtMs = c.getLong(11)
+                    )
+                )
+            }
+        }
+
+        val purgedUnlinkedMd = mutableListOf<PurgedUnlinkedMdTombstone>()
+        db.rawQuery("SELECT id, purged_at_ms FROM purged_unlinked_md", null).use { c ->
+            while (c.moveToNext()) {
+                purgedUnlinkedMd.add(PurgedUnlinkedMdTombstone(c.getString(0), c.getLong(1)))
+            }
+        }
+
         return HotState(
             version = version,
             buckets = buckets,
@@ -514,7 +577,9 @@ class RamNotesDbHelper(context: Context) :
             timer = timer,
             deletedHistory = history,
             deletedBuckets = deletedBuckets,
-            purgedTasks = purgedTasks
+            purgedTasks = purgedTasks,
+            unlinkedMdHistory = unlinkedMdHistory,
+            purgedUnlinkedMd = purgedUnlinkedMd
         )
     }
 
@@ -529,6 +594,8 @@ class RamNotesDbHelper(context: Context) :
             db.delete("deleted_history", null, null)
             db.delete("deleted_buckets", null, null)
             db.delete("purged_tasks", null, null)
+            db.delete("unlinked_md_history", null, null)
+            db.delete("purged_unlinked_md", null, null)
 
             for (b in state.buckets) {
                 val bCv = ContentValues().apply {
@@ -632,6 +699,32 @@ class RamNotesDbHelper(context: Context) :
                     put("purged_at_ms", pt.purgedAtMs)
                 }
                 db.insertWithOnConflict("purged_tasks", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+
+            for (u in state.unlinkedMdHistory) {
+                val cv = ContentValues().apply {
+                    put("id", u.id)
+                    put("file_name", u.fileName)
+                    put("content", u.content)
+                    put("bucket_id", u.bucketId)
+                    put("bucket_name", u.bucketName)
+                    put("task_id", u.taskId)
+                    put("task_title", u.taskTitle)
+                    put("subtask_id", u.subtaskId)
+                    put("subtask_title", u.subtaskTitle)
+                    put("is_pinned", if (u.isPinned) 1 else 0)
+                    put("pinned_updated_at_ms", u.pinnedUpdatedAtMs)
+                    put("unlinked_at_ms", u.unlinkedAtMs)
+                }
+                db.insertWithOnConflict("unlinked_md_history", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+
+            for (pu in state.purgedUnlinkedMd) {
+                val cv = ContentValues().apply {
+                    put("id", pu.id)
+                    put("purged_at_ms", pu.purgedAtMs)
+                }
+                db.insertWithOnConflict("purged_unlinked_md", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
             }
 
             val bindingsObj = JSONObject()
@@ -802,6 +895,6 @@ class RamNotesDbHelper(context: Context) :
 
     companion object {
         const val DB_NAME = "ram_notes.db"
-        const val DB_VERSION = 12
+        const val DB_VERSION = 13
     }
 }

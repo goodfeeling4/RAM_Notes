@@ -827,20 +827,10 @@ data class DeletedTaskEntry(
 ) {
     fun isExpired(nowMs: Long): Boolean = !task.isPinned && (nowMs - deletedAtMs) >= RETENTION_MS
 
-    fun daysRemaining(nowMs: Long): Int {
-        val remainingMs = (deletedAtMs + RETENTION_MS) - nowMs
-        if (remainingMs <= 0L) return 0
-        return ((remainingMs + DAY_MS - 1L) / DAY_MS).toInt().coerceIn(1, RETENTION_DAYS)
-    }
+    fun daysRemaining(nowMs: Long): Int = retentionDaysRemaining(deletedAtMs, nowMs)
 
-    fun formattedDeletedMeta(nowMs: Long): String {
-        val formatted = DELETED_DATE_FMT.get()!!.format(Date(deletedAtMs))
-        if (task.isPinned) {
-            return "Deleted $formatted · Pinned"
-        }
-        val daysLeft = daysRemaining(nowMs)
-        return "Deleted $formatted · ${daysLeft}d left"
-    }
+    fun formattedDeletedMeta(nowMs: Long): String =
+        formatRetentionMeta("Deleted", deletedAtMs, task.isPinned, nowMs)
 
     fun toJson(): JSONObject = JSONObject()
         .put("task", task.toJson())
@@ -853,9 +843,24 @@ data class DeletedTaskEntry(
         const val DAY_MS = 24L * 60L * 60L * 1000L
         const val RETENTION_MS = RETENTION_DAYS * DAY_MS
 
-        private val DELETED_DATE_FMT = object : ThreadLocal<SimpleDateFormat>() {
+        private val HISTORY_DATE_FMT = object : ThreadLocal<SimpleDateFormat>() {
             override fun initialValue(): SimpleDateFormat =
                 SimpleDateFormat("MMM d", Locale.getDefault())
+        }
+
+        fun retentionDaysRemaining(timestampMs: Long, nowMs: Long): Int {
+            val remainingMs = (timestampMs + RETENTION_MS) - nowMs
+            if (remainingMs <= 0L) return 0
+            return ((remainingMs + DAY_MS - 1L) / DAY_MS).toInt().coerceIn(1, RETENTION_DAYS)
+        }
+
+        fun formatRetentionMeta(prefix: String, timestampMs: Long, isPinned: Boolean, nowMs: Long): String {
+            val formatted = HISTORY_DATE_FMT.get()!!.format(Date(timestampMs))
+            if (isPinned) {
+                return "$prefix $formatted · Pinned"
+            }
+            val daysLeft = retentionDaysRemaining(timestampMs, nowMs)
+            return "$prefix $formatted · ${daysLeft}d left"
         }
 
         fun fromJson(json: JSONObject): DeletedTaskEntry? {
@@ -872,6 +877,94 @@ data class DeletedTaskEntry(
                 bucketName = bucketName,
                 deletedAtMs = deletedAtMs
             )
+        }
+    }
+}
+
+data class UnlinkedMdEntry(
+    val id: String,
+    val fileName: String,
+    val content: String = "",
+    val bucketId: String = TaskBucket.DEFAULT_BUCKET_ID,
+    val bucketName: String = TaskBucket.DEFAULT_BUCKET_NAME,
+    val taskId: String = "",
+    val taskTitle: String = "",
+    val subtaskId: String = "",
+    val subtaskTitle: String = "",
+    val isPinned: Boolean = false,
+    val pinnedUpdatedAtMs: Long = 0L,
+    val unlinkedAtMs: Long
+) {
+    fun isExpired(nowMs: Long): Boolean =
+        !isPinned && (nowMs - unlinkedAtMs) >= DeletedTaskEntry.RETENTION_MS
+
+    fun daysRemaining(nowMs: Long): Int =
+        DeletedTaskEntry.retentionDaysRemaining(unlinkedAtMs, nowMs)
+
+    fun formattedUnlinkedMeta(nowMs: Long): String =
+        DeletedTaskEntry.formatRetentionMeta("Unlinked", unlinkedAtMs, isPinned, nowMs)
+
+    fun effectiveUpdatedAtMs(): Long = maxOf(unlinkedAtMs, pinnedUpdatedAtMs)
+
+    fun sourceLabel(): String = when {
+        subtaskTitle.isNotBlank() && taskTitle.isNotBlank() -> "$taskTitle › $subtaskTitle"
+        subtaskTitle.isNotBlank() -> "Subtask: $subtaskTitle"
+        taskTitle.isNotBlank() -> "Task: $taskTitle"
+        else -> bucketName
+    }
+
+    fun toJson(): JSONObject = JSONObject()
+        .put("id", id)
+        .put("fileName", fileName)
+        .put("content", content)
+        .put("bucketId", bucketId)
+        .put("bucketName", bucketName)
+        .put("taskId", taskId)
+        .put("taskTitle", taskTitle)
+        .put("subtaskId", subtaskId)
+        .put("subtaskTitle", subtaskTitle)
+        .put("isPinned", isPinned)
+        .put("pinnedUpdatedAtMs", pinnedUpdatedAtMs)
+        .put("unlinkedAtMs", unlinkedAtMs)
+
+    companion object {
+        fun fromJson(json: JSONObject): UnlinkedMdEntry? {
+            val id = json.optString("id", "")
+            val fileName = json.optString("fileName", "")
+            val unlinkedAtMs = json.optLong("unlinkedAtMs", 0L)
+            if (id.isBlank() || fileName.isBlank() || unlinkedAtMs <= 0L) return null
+            return UnlinkedMdEntry(
+                id = id,
+                fileName = fileName,
+                content = json.optString("content", ""),
+                bucketId = json.optString("bucketId", "").ifBlank { TaskBucket.DEFAULT_BUCKET_ID },
+                bucketName = json.optString("bucketName", "").trim().ifBlank { TaskBucket.DEFAULT_BUCKET_NAME },
+                taskId = json.optString("taskId", ""),
+                taskTitle = json.optString("taskTitle", ""),
+                subtaskId = json.optString("subtaskId", ""),
+                subtaskTitle = json.optString("subtaskTitle", ""),
+                isPinned = json.optBoolean("isPinned", false),
+                pinnedUpdatedAtMs = json.optLong("pinnedUpdatedAtMs", 0L),
+                unlinkedAtMs = unlinkedAtMs
+            )
+        }
+    }
+}
+
+data class PurgedUnlinkedMdTombstone(
+    val id: String,
+    val purgedAtMs: Long
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("id", id)
+        .put("purgedAtMs", purgedAtMs)
+
+    companion object {
+        fun fromJson(json: JSONObject): PurgedUnlinkedMdTombstone? {
+            val id = json.optString("id", "")
+            val purgedAtMs = json.optLong("purgedAtMs", 0L)
+            if (id.isBlank() || purgedAtMs <= 0L) return null
+            return PurgedUnlinkedMdTombstone(id = id, purgedAtMs = purgedAtMs)
         }
     }
 }
@@ -925,7 +1018,9 @@ data class HotState(
     val timer: RunwayTimerState = RunwayTimerState.initial(),
     val deletedHistory: List<DeletedTaskEntry> = emptyList(),
     val deletedBuckets: List<DeletedBucketTombstone> = emptyList(),
-    val purgedTasks: List<PurgedTaskTombstone> = emptyList()
+    val purgedTasks: List<PurgedTaskTombstone> = emptyList(),
+    val unlinkedMdHistory: List<UnlinkedMdEntry> = emptyList(),
+    val purgedUnlinkedMd: List<PurgedUnlinkedMdTombstone> = emptyList()
 ) {
     /**
      * Convenience accessor for the default/first bucket's tasks.
@@ -1201,6 +1296,58 @@ data class HotState(
             .map { PurgedTaskTombstone(it.key, it.value) }
             .sortedBy { it.taskId }
 
+        val purgedUnlinkedMap = mutableMapOf<String, Long>()
+        for (src in listOf(this, remote)) {
+            for (pu in src.purgedUnlinkedMd) {
+                if (nowMs - pu.purgedAtMs >= DeletedTaskEntry.RETENTION_MS) continue
+                val prev = purgedUnlinkedMap[pu.id]
+                if (prev == null || pu.purgedAtMs > prev) {
+                    purgedUnlinkedMap[pu.id] = pu.purgedAtMs
+                }
+            }
+        }
+
+        val unlinkedCandidates = mutableMapOf<String, UnlinkedMdEntry>()
+        for (src in listOf(this, remote)) {
+            for (u in src.unlinkedMdHistory) {
+                if (u.isExpired(nowMs)) continue
+                val existing = unlinkedCandidates[u.id]
+                if (existing == null) {
+                    unlinkedCandidates[u.id] = u
+                } else {
+                    val aPinTs = existing.pinnedUpdatedAtMs
+                    val bPinTs = u.pinnedUpdatedAtMs
+                    val (mergedPinned, mergedPinTs) = if (bPinTs > aPinTs ||
+                        (bPinTs == aPinTs && (u.isPinned && !existing.isPinned))
+                    ) {
+                        u.isPinned to bPinTs
+                    } else {
+                        existing.isPinned to aPinTs
+                    }
+                    val pickNew = u.unlinkedAtMs > existing.unlinkedAtMs ||
+                        (u.unlinkedAtMs == existing.unlinkedAtMs &&
+                            (u.content > existing.content ||
+                                (u.content == existing.content && u.fileName >= existing.fileName)))
+                    val base = if (pickNew) u else existing
+                    unlinkedCandidates[u.id] = base.copy(
+                        isPinned = mergedPinned,
+                        pinnedUpdatedAtMs = mergedPinTs
+                    )
+                }
+            }
+        }
+
+        val mergedUnlinkedMd = unlinkedCandidates.values
+            .filter { u ->
+                val pTs = purgedUnlinkedMap[u.id]
+                pTs == null || pTs < u.effectiveUpdatedAtMs()
+            }
+            .sortedWith(compareByDescending<UnlinkedMdEntry> { it.unlinkedAtMs }.thenBy { it.id })
+
+        val mergedPurgedUnlinked = purgedUnlinkedMap.entries
+            .map { PurgedUnlinkedMdTombstone(it.key, it.value) }
+            .sortedBy { it.id }
+
         val mergedTimer = timer.mergeWith(remote.timer)
 
         return HotState(
@@ -1210,12 +1357,20 @@ data class HotState(
             timer = mergedTimer,
             deletedHistory = mergedHistory,
             deletedBuckets = mergedDelBuckets,
-            purgedTasks = mergedPurged
+            purgedTasks = mergedPurged,
+            unlinkedMdHistory = mergedUnlinkedMd,
+            purgedUnlinkedMd = mergedPurgedUnlinked
         )
     }
 
     fun activeDeletedHistory(nowMs: Long): List<DeletedTaskEntry> {
         return deletedHistory.filterNot { it.isExpired(nowMs) }
+    }
+
+    fun activeUnlinkedMdHistory(nowMs: Long): List<UnlinkedMdEntry> {
+        return unlinkedMdHistory
+            .filterNot { it.isExpired(nowMs) }
+            .sortedWith(compareByDescending<UnlinkedMdEntry> { it.unlinkedAtMs }.thenBy { it.id })
     }
 
     fun deletedBucketGroups(nowMs: Long): List<DeletedBucketGroup> {
@@ -1262,6 +1417,10 @@ data class HotState(
         deletedBuckets.forEach { delBucketsArr.put(it.toJson()) }
         val purgedArr = JSONArray()
         purgedTasks.forEach { purgedArr.put(it.toJson()) }
+        val unlinkedArr = JSONArray()
+        unlinkedMdHistory.forEach { unlinkedArr.put(it.toJson()) }
+        val purgedUnlinkedArr = JSONArray()
+        purgedUnlinkedMd.forEach { purgedUnlinkedArr.put(it.toJson()) }
         return JSONObject()
             .put("version", version)
             .put("buckets", bucketsArr)
@@ -1270,6 +1429,8 @@ data class HotState(
             .put("deletedHistory", historyArr)
             .put("deletedBuckets", delBucketsArr)
             .put("purgedTasks", purgedArr)
+            .put("unlinkedMdHistory", unlinkedArr)
+            .put("purgedUnlinkedMd", purgedUnlinkedArr)
     }
 
     companion object {
@@ -1354,6 +1515,24 @@ data class HotState(
                 }
             }
 
+            val parsedUnlinkedMd = mutableListOf<UnlinkedMdEntry>()
+            val rawUnlinkedMd = json.optJSONArray("unlinkedMdHistory")
+            if (rawUnlinkedMd != null) {
+                for (i in 0 until rawUnlinkedMd.length()) {
+                    val obj = rawUnlinkedMd.optJSONObject(i) ?: continue
+                    UnlinkedMdEntry.fromJson(obj)?.let { parsedUnlinkedMd.add(it) }
+                }
+            }
+
+            val parsedPurgedUnlinked = mutableListOf<PurgedUnlinkedMdTombstone>()
+            val rawPurgedUnlinked = json.optJSONArray("purgedUnlinkedMd")
+            if (rawPurgedUnlinked != null) {
+                for (i in 0 until rawPurgedUnlinked.length()) {
+                    val obj = rawPurgedUnlinked.optJSONObject(i) ?: continue
+                    PurgedUnlinkedMdTombstone.fromJson(obj)?.let { parsedPurgedUnlinked.add(it) }
+                }
+            }
+
             val timerObj = json.optJSONObject("timer")
                 ?: json.optJSONObject("nowCard")?.optJSONObject("timer")
             return HotState(
@@ -1363,7 +1542,9 @@ data class HotState(
                 timer = if (timerObj != null) RunwayTimerState.fromJson(timerObj) else RunwayTimerState.initial(),
                 deletedHistory = parsedHistory,
                 deletedBuckets = parsedDelBuckets,
-                purgedTasks = parsedPurged
+                purgedTasks = parsedPurged,
+                unlinkedMdHistory = parsedUnlinkedMd,
+                purgedUnlinkedMd = parsedPurgedUnlinked
             )
         }
     }

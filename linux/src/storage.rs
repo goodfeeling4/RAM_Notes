@@ -1,8 +1,9 @@
 use crate::crypto::sha256_hex;
+pub use crate::models::{default_md_filename, sanitize_md_filename};
 use crate::models::{
     now_ms, DeletedBucketTombstone, DeletedSubTaskTombstone, DeletedTaskEntry, HotState,
-    PurgedTaskTombstone, RunwayTimerState, SubTask, TaskBucket, TaskNote, ThemePreference,
-    TIMER_PRESETS_MINUTES,
+    PurgedTaskTombstone, PurgedUnlinkedMdTombstone, RunwayTimerState, SubTask, TaskBucket,
+    TaskNote, ThemePreference, UnlinkedMdEntry, TIMER_PRESETS_MINUTES,
 };
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
@@ -15,7 +16,7 @@ use std::time::UNIX_EPOCH;
 pub const DB_FILE: &str = "ram_notes.db";
 pub const LEGACY_JSON_FILE: &str = "hot_state.json";
 pub const LEGACY_MIGRATED_FILE: &str = "hot_state.json.migrated";
-const SCHEMA_VERSION: i64 = 12;
+const SCHEMA_VERSION: i64 = 13;
 
 #[cfg(unix)]
 fn set_unix_mode(path: &Path, mode: u32) {
@@ -148,6 +149,24 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         );
         CREATE TABLE IF NOT EXISTS purged_tasks (
             task_id TEXT PRIMARY KEY,
+            purged_at_ms INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS unlinked_md_history (
+            id TEXT PRIMARY KEY,
+            file_name TEXT NOT NULL,
+            content TEXT NOT NULL DEFAULT '',
+            bucket_id TEXT NOT NULL DEFAULT '',
+            bucket_name TEXT NOT NULL DEFAULT '',
+            task_id TEXT NOT NULL DEFAULT '',
+            task_title TEXT NOT NULL DEFAULT '',
+            subtask_id TEXT NOT NULL DEFAULT '',
+            subtask_title TEXT NOT NULL DEFAULT '',
+            is_pinned INTEGER NOT NULL DEFAULT 0,
+            pinned_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+            unlinked_at_ms INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS purged_unlinked_md (
+            id TEXT PRIMARY KEY,
             purged_at_ms INTEGER NOT NULL
         );
         CREATE TABLE IF NOT EXISTS trusted_peers (
@@ -653,6 +672,49 @@ fn read_state_conn(conn: &Connection) -> rusqlite::Result<HotState> {
         }
     }
 
+    let mut unlinked_md_history = Vec::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, file_name, content, bucket_id, bucket_name, task_id, task_title,
+                    subtask_id, subtask_title, is_pinned, pinned_updated_at_ms, unlinked_at_ms
+             FROM unlinked_md_history
+             ORDER BY unlinked_at_ms DESC, id ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(UnlinkedMdEntry {
+                id: r.get(0)?,
+                file_name: r.get(1)?,
+                content: r.get(2)?,
+                bucket_id: r.get(3)?,
+                bucket_name: r.get(4)?,
+                task_id: r.get(5)?,
+                task_title: r.get(6)?,
+                subtask_id: r.get(7)?,
+                subtask_title: r.get(8)?,
+                is_pinned: r.get::<_, i64>(9)? != 0,
+                pinned_updated_at_ms: r.get(10)?,
+                unlinked_at_ms: r.get(11)?,
+            })
+        })?;
+        for row in rows.flatten() {
+            unlinked_md_history.push(row);
+        }
+    }
+
+    let mut purged_unlinked_md = Vec::new();
+    {
+        let mut stmt = conn.prepare("SELECT id, purged_at_ms FROM purged_unlinked_md")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(PurgedUnlinkedMdTombstone {
+                id: r.get(0)?,
+                purged_at_ms: r.get(1)?,
+            })
+        })?;
+        for row in rows.flatten() {
+            purged_unlinked_md.push(row);
+        }
+    }
+
     Ok(HotState {
         version,
         theme,
@@ -662,6 +724,8 @@ fn read_state_conn(conn: &Connection) -> rusqlite::Result<HotState> {
         deleted_history,
         deleted_buckets,
         purged_tasks,
+        unlinked_md_history,
+        purged_unlinked_md,
     })
 }
 
@@ -674,6 +738,8 @@ fn write_state_conn(conn: &mut Connection, state: &HotState) -> rusqlite::Result
     tx.execute("DELETE FROM deleted_history", [])?;
     tx.execute("DELETE FROM deleted_buckets", [])?;
     tx.execute("DELETE FROM purged_tasks", [])?;
+    tx.execute("DELETE FROM unlinked_md_history", [])?;
+    tx.execute("DELETE FROM purged_unlinked_md", [])?;
 
     for b in &state.buckets {
         tx.execute(
@@ -774,6 +840,36 @@ fn write_state_conn(conn: &mut Connection, state: &HotState) -> rusqlite::Result
         tx.execute(
             "INSERT OR REPLACE INTO purged_tasks(task_id, purged_at_ms) VALUES(?1, ?2)",
             params![pt.task_id, pt.purged_at_ms],
+        )?;
+    }
+
+    for u in &state.unlinked_md_history {
+        tx.execute(
+            "INSERT OR REPLACE INTO unlinked_md_history(
+                id, file_name, content, bucket_id, bucket_name, task_id, task_title,
+                subtask_id, subtask_title, is_pinned, pinned_updated_at_ms, unlinked_at_ms
+             ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                u.id,
+                u.file_name,
+                u.content,
+                u.bucket_id,
+                u.bucket_name,
+                u.task_id,
+                u.task_title,
+                u.subtask_id,
+                u.subtask_title,
+                if u.is_pinned { 1 } else { 0 },
+                u.pinned_updated_at_ms,
+                u.unlinked_at_ms,
+            ],
+        )?;
+    }
+
+    for pu in &state.purged_unlinked_md {
+        tx.execute(
+            "INSERT OR REPLACE INTO purged_unlinked_md(id, purged_at_ms) VALUES(?1, ?2)",
+            params![pu.id, pu.purged_at_ms],
         )?;
     }
 
@@ -976,51 +1072,6 @@ pub fn disk_md_fingerprint(data_dir: &Path) -> u64 {
         }
     }
     fp
-}
-
-pub fn default_md_filename(title: &str) -> String {
-    let mut slug: String = title
-        .trim()
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else if c.is_whitespace() {
-                '-'
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    while slug.contains("--") {
-        slug = slug.replace("--", "-");
-    }
-    let slug = slug.trim_matches(|c| c == '-' || c == '_');
-    if slug.is_empty() {
-        "note.md".to_string()
-    } else if slug.to_ascii_lowercase().ends_with(".md") {
-        slug.to_string()
-    } else {
-        format!("{slug}.md")
-    }
-}
-
-pub fn sanitize_md_filename(raw: &str, fallback_title: &str) -> String {
-    let cleaned: String = raw
-        .trim()
-        .replace(['/', '\\', '\0'], "_")
-        .trim_start_matches('.')
-        .to_string();
-    if cleaned.is_empty() {
-        return default_md_filename(fallback_title);
-    }
-    if cleaned.to_ascii_lowercase().ends_with(".md")
-        || cleaned.to_ascii_lowercase().ends_with(".markdown")
-    {
-        cleaned
-    } else {
-        format!("{cleaned}.md")
-    }
 }
 
 pub fn md_notes_dir(data_dir: &Path) -> PathBuf {
@@ -1587,6 +1638,53 @@ mod tests {
         assert_eq!(after_remote.buckets[0].tasks[0].md_file_name, "from-android.md");
         assert_eq!(after_remote.buckets[0].tasks[0].md_content, "# From Android Sync");
         assert_eq!(fs::read_to_string(&ext_file).unwrap(), "# From Android Sync");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sqlite_roundtrip_persists_unlinked_md_history_and_tombstones() {
+        let dir = std::env::temp_dir().join(format!("ram_notes_unlinked_md_{}", now_ms()));
+        let _ = fs::remove_dir_all(&dir);
+        let ts = now_ms();
+        let mut st = HotState::default();
+        st.buckets[0].tasks.push(TaskNote {
+            id: "task_u".into(),
+            title: "Doc Task".into(),
+            description: String::new(),
+            take_time_minutes: 25,
+            manual_take_time: false,
+            deadline_at_ms: ts + 86_400_000,
+            created_at_ms: ts,
+            updated_at_ms: ts,
+            md_file_name: "guide.md".into(),
+            md_content: "# Guide\n\nBody".into(),
+            md_updated_at_ms: ts,
+            ..Default::default()
+        });
+        assert!(st.update_task_markdown(
+            TaskBucket::DEFAULT_ID,
+            "task_u",
+            String::new(),
+            String::new(),
+            ts + 100
+        ));
+        let u_id = st.unlinked_md_history[0].id.clone();
+        assert!(st.toggle_unlinked_md_pinned(&u_id, ts + 200));
+        st.purged_unlinked_md.push(PurgedUnlinkedMdTombstone {
+            id: "old_purged_umd".into(),
+            purged_at_ms: ts + 300,
+        });
+
+        save_state(&dir, &st).unwrap();
+        let loaded = load_state(&dir);
+        assert_eq!(loaded.unlinked_md_history.len(), 1);
+        assert_eq!(loaded.unlinked_md_history[0].id, u_id);
+        assert_eq!(loaded.unlinked_md_history[0].file_name, "guide.md");
+        assert_eq!(loaded.unlinked_md_history[0].content, "# Guide\n\nBody");
+        assert!(loaded.unlinked_md_history[0].is_pinned);
+        assert_eq!(loaded.purged_unlinked_md.len(), 1);
+        assert_eq!(loaded.purged_unlinked_md[0].id, "old_purged_umd");
 
         let _ = fs::remove_dir_all(&dir);
     }

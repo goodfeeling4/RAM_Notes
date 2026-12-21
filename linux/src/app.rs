@@ -33,6 +33,8 @@ struct AppCtx {
     history_scroll: ScrolledWindow,
     history_row: GtkBox,
     history_empty_lbl: Label,
+    unlinked_md_list: GtkBox,
+    unlinked_md_count_lbl: Label,
     css_provider: CssProvider,
     main_window: ApplicationWindow,
     history_btn: Button,
@@ -174,13 +176,41 @@ pub fn run(start_timer_only: bool) {
         let banner = GtkBox::new(Orientation::Horizontal, 8);
         banner.add_css_class("history-banner");
         let banner_lbl = Label::new(Some(
-            "30-Day Deleted History · Separated by bucket, ordered by deleted date. Auto-purged after 30 days.",
+            "30-Day Deleted History · Unlinked .md files on top, deleted tasks by bucket below. Auto-purged after 30 days.",
         ));
         banner_lbl.add_css_class("muted-label");
         banner_lbl.set_hexpand(true);
         banner_lbl.set_halign(Align::Start);
         banner.append(&banner_lbl);
         history_page.append(&banner);
+
+        // Permanent, non-removable Unlinked .md Files bucket on top of other history buckets
+        let unlinked_md_card = GtkBox::new(Orientation::Vertical, 8);
+        unlinked_md_card.add_css_class("unlinked-md-bucket-card");
+        unlinked_md_card.set_hexpand(true);
+
+        let unlinked_header = GtkBox::new(Orientation::Horizontal, 8);
+        unlinked_header.set_halign(Align::Center);
+        unlinked_header.set_valign(Align::Center);
+        let unlinked_title = Label::new(Some("Unlinked .md Files"));
+        unlinked_title.add_css_class("unlinked-md-bucket-title");
+        let unlinked_md_count_lbl = Label::new(Some("0"));
+        unlinked_md_count_lbl.add_css_class("unlinked-md-badge");
+        unlinked_header.append(&unlinked_title);
+        unlinked_header.append(&unlinked_md_count_lbl);
+        unlinked_md_card.append(&unlinked_header);
+
+        let unlinked_scroll = ScrolledWindow::builder()
+            .hscrollbar_policy(PolicyType::Never)
+            .vscrollbar_policy(PolicyType::Automatic)
+            .propagate_natural_height(true)
+            .min_content_height(56)
+            .max_content_height(210)
+            .build();
+        let unlinked_md_list = GtkBox::new(Orientation::Vertical, 6);
+        unlinked_scroll.set_child(Some(&unlinked_md_list));
+        unlinked_md_card.append(&unlinked_scroll);
+        history_page.append(&unlinked_md_card);
 
         let history_empty_lbl = Label::new(Some("No deleted tasks in the last 30 days."));
         history_empty_lbl.add_css_class("muted-label");
@@ -237,6 +267,8 @@ pub fn run(start_timer_only: bool) {
             history_scroll,
             history_row,
             history_empty_lbl,
+            unlinked_md_list,
+            unlinked_md_count_lbl,
             css_provider,
             main_window: main_window.clone(),
             history_btn: history_btn.clone(),
@@ -297,7 +329,14 @@ pub fn run(start_timer_only: bool) {
             history_btn.connect_clicked(move |_| {
                 let mut flag = ctx.show_history.borrow_mut();
                 *flag = !*flag;
+                let opening = *flag;
                 drop(flag);
+                if opening {
+                    let purged = ctx.state.borrow_mut().purge_expired_history(now_ms());
+                    if purged {
+                        let _ = save_state(&ctx.data_dir, &ctx.state.borrow());
+                    }
+                }
                 render(&ctx);
             });
         }
@@ -353,7 +392,8 @@ pub fn run(start_timer_only: bool) {
                                 cur.theme != reloaded.theme,
                                 cur.theme != reloaded.theme
                                     || cur.buckets != reloaded.buckets
-                                    || cur.deleted_history != reloaded.deleted_history,
+                                    || cur.deleted_history != reloaded.deleted_history
+                                    || cur.unlinked_md_history != reloaded.unlinked_md_history,
                             )
                         };
                         let new_theme = reloaded.theme;
@@ -383,6 +423,7 @@ pub fn run(start_timer_only: bool) {
                         cur.theme != reloaded.theme
                             || cur.buckets != reloaded.buckets
                             || cur.deleted_history != reloaded.deleted_history
+                            || cur.unlinked_md_history != reloaded.unlinked_md_history
                     };
                     *ctx.state.borrow_mut() = reloaded;
                     if ui_changed {
@@ -441,7 +482,10 @@ fn render(ctx: &Rc<AppCtx>) {
     }
 
     let show_history = *ctx.show_history.borrow();
-    let history_count = ctx.state.borrow().deleted_history.len();
+    let history_count = {
+        let st = ctx.state.borrow();
+        st.deleted_history.len() + st.unlinked_md_history.len()
+    };
 
     ctx.history_btn.remove_css_class("header-icon-btn");
     ctx.history_btn.remove_css_class("header-icon-btn-active");
@@ -1270,8 +1314,149 @@ fn build_task_card(
     }
 }
 
+fn render_unlinked_md_bucket(ctx: &Rc<AppCtx>, current_ms: i64) {
+    while let Some(child) = ctx.unlinked_md_list.first_child() {
+        ctx.unlinked_md_list.remove(&child);
+    }
+
+    let entries: Vec<crate::models::UnlinkedMdEntry> = {
+        let st = ctx.state.borrow();
+        st.active_unlinked_md_history(current_ms)
+            .into_iter()
+            .cloned()
+            .collect()
+    };
+
+    ctx.unlinked_md_count_lbl
+        .set_text(&entries.len().to_string());
+
+    if entries.is_empty() {
+        let empty = Label::new(Some("No unlinked .md files."));
+        empty.add_css_class("muted-label");
+        empty.set_halign(Align::Center);
+        empty.set_margin_top(10);
+        empty.set_margin_bottom(10);
+        ctx.unlinked_md_list.append(&empty);
+        return;
+    }
+
+    for entry in entries {
+        let item = GtkBox::new(Orientation::Horizontal, 8);
+        item.add_css_class("unlinked-md-item-card");
+
+        let text_col = GtkBox::new(Orientation::Vertical, 2);
+        text_col.set_hexpand(true);
+        text_col.set_valign(Align::Center);
+
+        let name_lbl = Label::new(Some(&entry.file_name));
+        name_lbl.add_css_class("task-title");
+        name_lbl.set_halign(Align::Start);
+        name_lbl.set_xalign(0.0);
+        name_lbl.set_wrap(true);
+        name_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+
+        let meta_text = format!(
+            "{} · {}",
+            entry.formatted_unlinked_meta(current_ms),
+            entry.source_label()
+        );
+        let meta_lbl = Label::new(Some(&meta_text));
+        meta_lbl.add_css_class("task-meta");
+        meta_lbl.add_css_class("muted-label");
+        meta_lbl.set_halign(Align::Start);
+        meta_lbl.set_xalign(0.0);
+        meta_lbl.set_wrap(true);
+        meta_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+
+        text_col.append(&name_lbl);
+        text_col.append(&meta_lbl);
+
+        let actions_box = GtkBox::new(Orientation::Horizontal, 4);
+        actions_box.set_valign(Align::Center);
+
+        let pin_btn = fixed_icon_button(
+            if entry.is_pinned {
+                "ram-pin-on-symbolic"
+            } else {
+                "ram-pin-off-symbolic"
+            },
+            16,
+            28,
+            if entry.is_pinned {
+                "Unpin .md file"
+            } else {
+                "Pin .md file (no auto-delete)"
+            },
+        );
+        pin_btn.add_css_class(if entry.is_pinned {
+            "pin-btn-active"
+        } else {
+            "icon-btn"
+        });
+        {
+            let id = entry.id.clone();
+            let ctx_c = ctx.clone();
+            pin_btn.connect_clicked(move |_| {
+                {
+                    let mut st = ctx_c.state.borrow_mut();
+                    st.toggle_unlinked_md_pinned(&id, now_ms());
+                    let _ = save_state(&ctx_c.data_dir, &st);
+                }
+                render(&ctx_c);
+            });
+        }
+
+        let restore_btn = fixed_icon_button(
+            "ram-restore-symbolic",
+            16,
+            28,
+            "Restore .md file back to task",
+        );
+        restore_btn.add_css_class("icon-btn");
+        {
+            let id = entry.id.clone();
+            let ctx_c = ctx.clone();
+            restore_btn.connect_clicked(move |_| {
+                {
+                    let mut st = ctx_c.state.borrow_mut();
+                    st.restore_unlinked_md(&id, now_ms());
+                    let _ = save_state(&ctx_c.data_dir, &st);
+                }
+                render(&ctx_c);
+            });
+        }
+
+        actions_box.append(&pin_btn);
+        actions_box.append(&restore_btn);
+
+        if !entry.is_pinned {
+            let purge_btn =
+                fixed_icon_button("ram-delete-symbolic", 16, 28, "Delete permanently");
+            purge_btn.add_css_class("danger-icon-btn");
+            {
+                let id = entry.id.clone();
+                let ctx_c = ctx.clone();
+                purge_btn.connect_clicked(move |_| {
+                    {
+                        let mut st = ctx_c.state.borrow_mut();
+                        st.permanently_delete_unlinked_md(&id, now_ms());
+                        let _ = save_state(&ctx_c.data_dir, &st);
+                    }
+                    render(&ctx_c);
+                });
+            }
+            actions_box.append(&purge_btn);
+        }
+
+        item.append(&text_col);
+        item.append(&actions_box);
+        ctx.unlinked_md_list.append(&item);
+    }
+}
+
 fn render_history_view(ctx: &Rc<AppCtx>) {
     let current_ms = now_ms();
+    render_unlinked_md_bucket(ctx, current_ms);
     let st = ctx.state.borrow();
     let groups = st.deleted_grouped_by_bucket();
 

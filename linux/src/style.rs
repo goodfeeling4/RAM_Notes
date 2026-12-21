@@ -54,6 +54,18 @@ pub fn build_css(theme: ThemePreference) -> String {
         ThemePreference::Ink => ("#172554", "#3B82F6", "#064E3B", "#10B981"),
     };
 
+    let (
+        unlinked_bucket_bg,
+        unlinked_bucket_border,
+        unlinked_item_bg,
+        unlinked_item_border,
+        unlinked_badge_bg,
+        unlinked_badge_fg,
+    ) = match theme {
+        ThemePreference::Paper => ("#F3EEFF", "#C4B5FD", "#FFFFFF", "#DDD6FE", "#EDE9FE", "#6D28D9"),
+        ThemePreference::Ink => ("#1A1630", "#4C3F78", "#231E40", "#3E3363", "#2E2452", "#C4B5FD"),
+    };
+
     let mut css = format!(
         r#"
 window, .app-root {{
@@ -542,6 +554,36 @@ button.timer-preset-active image {{
     border: 1px solid {border};
     border-radius: 10px;
     padding: 8px 12px;
+}}
+
+.unlinked-md-bucket-card {{
+    background-color: {unlinked_bucket_bg};
+    border: 1px solid {unlinked_bucket_border};
+    border-radius: 14px;
+    padding: 10px 12px;
+}}
+
+.unlinked-md-bucket-title {{
+    color: {text};
+    font-size: 15px;
+    font-weight: 800;
+}}
+
+.unlinked-md-badge {{
+    background-color: {unlinked_badge_bg};
+    color: {unlinked_badge_fg};
+    border: 1px solid {unlinked_bucket_border};
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 700;
+}}
+
+.unlinked-md-item-card {{
+    background-color: {unlinked_item_bg};
+    border: 1px solid {unlinked_item_border};
+    border-radius: 11px;
+    padding: 9px 11px;
 }}
 
 button.danger-btn {{
