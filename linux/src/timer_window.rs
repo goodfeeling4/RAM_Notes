@@ -1,14 +1,11 @@
 use crate::icons::icon_text_button;
 use crate::models::{format_minutes_label, now_ms, HotState};
 use crate::storage::{get_frequent_timer_presets, record_timer_usage, save_state};
-use crate::tbar::{
-    get_tbar_position, is_tbar_enabled, set_tbar_enabled, set_tbar_position, sync_tbar_process,
-    TbarAnchor, TbarPosition,
-};
+use crate::tbar::{is_tbar_enabled, set_tbar_enabled, sync_tbar_process};
 use gtk4::prelude::*;
 use gtk4::{
     Align, Application, Box as GtkBox, Button, EventControllerScroll, EventControllerScrollFlags,
-    Label, Orientation, SpinButton, Window,
+    Label, Orientation, Window,
 };
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -289,146 +286,12 @@ pub fn create_timer_window(
         freq_buttons.borrow_mut().push(btn);
     }
 
-    // 4. Compact Top Bar position controls (Left/Center/Right + Top/Side px + Over Bar)
-    let pos_box = GtkBox::new(Orientation::Vertical, 6);
-    pos_box.set_margin_top(2);
-
-    let pos_anchor_row = GtkBox::new(Orientation::Horizontal, 4);
-    let pos_lbl = Label::new(Some("Bar"));
-    pos_lbl.add_css_class("muted-label");
-    pos_lbl.set_margin_end(4);
-
-    let pos_left_btn = Button::with_label("Left");
-    let pos_center_btn = Button::with_label("Center");
-    let pos_right_btn = Button::with_label("Right");
-    let pos_overlap_btn = Button::with_label("Over Panel");
-    for b in [&pos_left_btn, &pos_center_btn, &pos_right_btn, &pos_overlap_btn] {
-        b.add_css_class("timer-preset");
-    }
-    pos_anchor_row.append(&pos_lbl);
-    pos_anchor_row.append(&pos_left_btn);
-    pos_anchor_row.append(&pos_center_btn);
-    pos_anchor_row.append(&pos_right_btn);
-    pos_anchor_row.append(&pos_overlap_btn);
-
-    let pos_offset_row = GtkBox::new(Orientation::Horizontal, 6);
-    let top_lbl = Label::new(Some("Top"));
-    top_lbl.add_css_class("muted-label");
-    let top_spin = SpinButton::with_range(-24.0, 240.0, 2.0);
-    top_spin.set_width_chars(4);
-    let side_lbl = Label::new(Some("Side"));
-    side_lbl.add_css_class("muted-label");
-    let side_spin = SpinButton::with_range(0.0, 600.0, 4.0);
-    side_spin.set_width_chars(4);
-    pos_offset_row.append(&top_lbl);
-    pos_offset_row.append(&top_spin);
-    pos_offset_row.append(&side_lbl);
-    pos_offset_row.append(&side_spin);
-
-    pos_box.append(&pos_anchor_row);
-    pos_box.append(&pos_offset_row);
-
-    let pos_state: Rc<Cell<TbarPosition>> = Rc::new(Cell::new(get_tbar_position(&data_dir)));
-    let suppress_pos_sync: Rc<Cell<bool>> = Rc::new(Cell::new(false));
-
-    let sync_pos_ui: Rc<dyn Fn()> = {
-        let pos_state = pos_state.clone();
-        let suppress_pos_sync = suppress_pos_sync.clone();
-        let pos_left_btn = pos_left_btn.clone();
-        let pos_center_btn = pos_center_btn.clone();
-        let pos_right_btn = pos_right_btn.clone();
-        let pos_overlap_btn = pos_overlap_btn.clone();
-        let top_spin = top_spin.clone();
-        let side_spin = side_spin.clone();
-        Rc::new(move || {
-            let p = pos_state.get();
-            suppress_pos_sync.set(true);
-            top_spin.set_value(p.top_px as f64);
-            side_spin.set_value(p.side_px as f64);
-            side_spin.set_sensitive(p.anchor != TbarAnchor::Center);
-            for (btn, active) in [
-                (&pos_left_btn, p.anchor == TbarAnchor::Left),
-                (&pos_center_btn, p.anchor == TbarAnchor::Center),
-                (&pos_right_btn, p.anchor == TbarAnchor::Right),
-                (&pos_overlap_btn, p.overlap_panel),
-            ] {
-                btn.remove_css_class("timer-preset");
-                btn.remove_css_class("timer-preset-active");
-                btn.add_css_class(if active {
-                    "timer-preset-active"
-                } else {
-                    "timer-preset"
-                });
-            }
-            suppress_pos_sync.set(false);
-        })
-    };
-
-    for (btn, anchor_val) in [
-        (&pos_left_btn, TbarAnchor::Left),
-        (&pos_center_btn, TbarAnchor::Center),
-        (&pos_right_btn, TbarAnchor::Right),
-    ] {
-        let pos_state = pos_state.clone();
-        let data_dir = data_dir.clone();
-        let sync_pos_ui = sync_pos_ui.clone();
-        btn.connect_clicked(move |_| {
-            let mut p = pos_state.get();
-            p.anchor = anchor_val;
-            pos_state.set(p);
-            set_tbar_position(&data_dir, p);
-            sync_pos_ui();
-        });
-    }
-
-    {
-        let pos_state = pos_state.clone();
-        let data_dir = data_dir.clone();
-        let sync_pos_ui = sync_pos_ui.clone();
-        pos_overlap_btn.connect_clicked(move |_| {
-            let mut p = pos_state.get();
-            p.overlap_panel = !p.overlap_panel;
-            pos_state.set(p);
-            set_tbar_position(&data_dir, p);
-            sync_pos_ui();
-        });
-    }
-
-    {
-        let pos_state = pos_state.clone();
-        let data_dir = data_dir.clone();
-        let suppress_pos_sync = suppress_pos_sync.clone();
-        top_spin.connect_value_changed(move |sb| {
-            if suppress_pos_sync.get() {
-                return;
-            }
-            let mut p = pos_state.get();
-            p.top_px = sb.value_as_int();
-            pos_state.set(p);
-            set_tbar_position(&data_dir, p);
-        });
-    }
-
-    {
-        let pos_state = pos_state.clone();
-        let data_dir = data_dir.clone();
-        let suppress_pos_sync = suppress_pos_sync.clone();
-        side_spin.connect_value_changed(move |sb| {
-            if suppress_pos_sync.get() {
-                return;
-            }
-            let mut p = pos_state.get();
-            p.side_px = sb.value_as_int();
-            pos_state.set(p);
-            set_tbar_position(&data_dir, p);
-        });
-    }
-
-    // 5. Compact bottom row: Top Bar + Stop + Start (no Cancel)
+    // 4. Compact bottom row: Top Bar + Stop + Start (no Cancel)
     let action_row = GtkBox::new(Orientation::Horizontal, 6);
     action_row.set_margin_top(2);
 
     let tbar_btn = icon_text_button("ram-timer-symbolic", "Top Bar", 13);
+    tbar_btn.set_tooltip_text(Some("Toggle draggable floating timer widget"));
     if is_tbar_enabled(&data_dir) {
         tbar_btn.add_css_class("timer-preset-active");
     } else {
@@ -452,11 +315,8 @@ pub fn create_timer_window(
     root.append(&top_row);
     root.append(&wheel_box);
     root.append(&freq_row);
-    root.append(&pos_box);
     root.append(&action_row);
     window.set_child(Some(&root));
-
-    sync_pos_ui();
 
     let init_from_state_fn: Rc<dyn Fn()> = {
         let state = state.clone();
@@ -466,12 +326,8 @@ pub fn create_timer_window(
         let min_wheel = min_wheel.clone();
         let user_edited = user_edited.clone();
         let sync_wheels_and_chips = sync_wheels_and_chips.clone();
-        let pos_state = pos_state.clone();
-        let sync_pos_ui = sync_pos_ui.clone();
         Rc::new(move || {
             user_edited.set(false);
-            pos_state.set(get_tbar_position(&data_dir));
-            sync_pos_ui();
             let current_minutes = state
                 .borrow()
                 .timer
