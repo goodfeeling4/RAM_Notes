@@ -41,9 +41,14 @@ class MarkdownEngineTest {
 
             <script>alert('xss')</script>
             <img src=x onerror=alert(1)>
+            <img/onerror=alert(2)>
+            <details/open/ontoggle=alert(3)>Summary</details>
             <svg onload="alert(2)"></svg>
             <iframe src="https://evil.example"></iframe>
+            <noscript><img src=x onerror=alert(4)></noscript>
             <a href="javascript:alert(3)">bad link</a>
+            <a href="&#106;avascript:alert(5)">entity bad link</a>
+            <a href="jav&#x09;ascript:alert(6)">tab entity bad link</a>
 
             [^1]: Footnote detail here.
         """.trimIndent()
@@ -68,11 +73,17 @@ class MarkdownEngineTest {
         assertTrue(html.contains("α + β ≤ ∞"))
         assertTrue(html.contains("∑ x_i → y"))
         assertTrue(html.contains("Footnote detail here."))
-        assertFalse(html.contains("<script>alert('xss')</script>"))
+        val bodyOnly = MarkdownEngine.renderBodyHtml(md, bridgeToken = "tok123")
+        assertFalse(bodyOnly.contains("<script"))
+        assertFalse(html.contains("<script>alert"))
+        assertFalse(html.contains("alert('xss')"))
         assertFalse(html.contains("onerror="))
+        assertFalse(html.contains("ontoggle="))
         assertFalse(html.contains("<svg"))
         assertFalse(html.contains("<iframe"))
+        assertFalse(html.contains("<noscript"))
         assertFalse(html.contains("javascript:alert"))
+        assertFalse(html.contains("&#106;avascript"))
     }
 
     @Test

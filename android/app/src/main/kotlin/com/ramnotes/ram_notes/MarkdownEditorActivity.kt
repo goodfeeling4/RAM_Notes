@@ -76,7 +76,10 @@ class MarkdownEditorActivity : Activity() {
     private var suppressWatcher: Boolean = false
     private var lastSavedFileName: String = ""
     private var lastSavedContent: String = ""
+    private var loadedMdUpdatedAtMs: Long = 0L
+    private var remoteConflictNotified: Boolean = false
     private var lastSearchIndex: Int = -1
+    private var stateListener: ((com.ramnotes.ram_notes.data.HotState) -> Unit)? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingRefreshRunnable: Runnable? = null
@@ -161,6 +164,7 @@ class MarkdownEditorActivity : Activity() {
 
         lastSavedFileName = initialFileName
         lastSavedContent = initialContent
+        loadedMdUpdatedAtMs = subTask?.mdUpdatedAtMs ?: task.mdUpdatedAtMs
         lastSnapshot = initialContent
 
         suppressWatcher = true
@@ -174,8 +178,48 @@ class MarkdownEditorActivity : Activity() {
         // Default to Preview when opening an existing non-empty .md file, Edit when empty
         val startMode = if (initialContent.isBlank()) ViewMode.EDIT else ViewMode.PREVIEW
         setViewMode(startMode)
-        renderPreview()
         updateDirtyUi(false)
+
+        val listener: (com.ramnotes.ram_notes.data.HotState) -> Unit = { updatedState ->
+            val targetTask = (if (bucketId.isNotBlank()) updatedState.bucketById(bucketId) else null)
+                ?.tasks?.firstOrNull { it.id == taskId }
+                ?: updatedState.findBucketContainingTask(taskId)?.tasks?.firstOrNull { it.id == taskId }
+            val remoteSub = subTaskId?.let { sid -> targetTask?.subtasks?.firstOrNull { it.id == sid } }
+            val remoteUpdatedAt = if (subTaskId != null) remoteSub?.mdUpdatedAtMs ?: 0L else targetTask?.mdUpdatedAtMs ?: 0L
+            val remoteFile = (if (subTaskId != null) remoteSub?.mdFileName else targetTask?.mdFileName)
+                .orEmpty().ifBlank { MarkdownFileStore.defaultFileName(ownerTitle) }
+            val remoteBody = if (subTaskId != null) remoteSub?.mdContent.orEmpty() else targetTask?.mdContent.orEmpty()
+            if (remoteUpdatedAt > loadedMdUpdatedAtMs && (remoteFile != lastSavedFileName || remoteBody != lastSavedContent)) {
+                mainHandler.post {
+                    if (isDestroyed) return@post
+                    if (!isDirty) {
+                        loadedMdUpdatedAtMs = remoteUpdatedAt
+                        lastSavedFileName = remoteFile
+                        lastSavedContent = remoteBody
+                        lastSnapshot = remoteBody
+                        suppressWatcher = true
+                        filenameInput.setText(remoteFile)
+                        editorInput.setText(remoteBody)
+                        suppressWatcher = false
+                        applyEditorSyntaxSpans(editorInput.text)
+                        updateStats()
+                        updateDirtyUi(false)
+                        if (currentMode != ViewMode.EDIT) {
+                            renderPreview()
+                        }
+                    } else if (!remoteConflictNotified) {
+                        remoteConflictNotified = true
+                        Toast.makeText(
+                            this,
+                            "Remote update synced while editing — saving keeps your local edits",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            }
+        }
+        stateListener = listener
+        repo.addListener(listener)
     }
 
     override fun onPause() {
@@ -186,6 +230,8 @@ class MarkdownEditorActivity : Activity() {
     }
 
     override fun onDestroy() {
+        stateListener?.let { repo.removeListener(it) }
+        stateListener = null
         pendingRefreshRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingSyntaxRunnable?.let { mainHandler.removeCallbacks(it) }
         previewWebView.destroy()
@@ -552,7 +598,7 @@ class MarkdownEditorActivity : Activity() {
     private fun scheduleSyntaxHighlight(editable: Editable?) {
         if (editable == null) return
         pendingSyntaxRunnable?.let { mainHandler.removeCallbacks(it) }
-        if (editable.length <= 2000) {
+        if (editable.length <= 800) {
             applyEditorSyntaxSpans(editable)
             return
         }
@@ -560,7 +606,7 @@ class MarkdownEditorActivity : Activity() {
             applyEditorSyntaxSpans(editorInput.text)
         }
         pendingSyntaxRunnable = r
-        mainHandler.postDelayed(r, 90L)
+        mainHandler.postDelayed(r, 110L)
     }
 
     private fun applyEditorSyntaxSpans(editable: Editable?) {
@@ -570,6 +616,10 @@ class MarkdownEditorActivity : Activity() {
             if (sp is ForegroundColorSpan || sp is BackgroundColorSpan || sp is StyleSpan || sp is StrikethroughSpan) {
                 editable.removeSpan(sp)
             }
+        }
+        if (editable.length > 32_000) {
+            // Skip full-document span rebuild on very large files to avoid main-thread stutter.
+            return
         }
 
         val text = editable.toString()
@@ -795,11 +845,20 @@ class MarkdownEditorActivity : Activity() {
             suppressWatcher = false
         }
         val content = editorInput.text?.toString().orEmpty()
-        if (subTaskId != null) {
+        val updated = if (subTaskId != null) {
             repo.updateSubTaskMarkdown(taskId, subTaskId!!, cleanName, content, bucketId = bucketId)
         } else {
             repo.updateTaskMarkdown(taskId, cleanName, content, bucketId = bucketId)
         }
+        val savedTask = (if (bucketId.isNotBlank()) updated.bucketById(bucketId) else null)
+            ?.tasks?.firstOrNull { it.id == taskId }
+            ?: updated.findBucketContainingTask(taskId)?.tasks?.firstOrNull { it.id == taskId }
+        loadedMdUpdatedAtMs = if (subTaskId != null) {
+            savedTask?.subtasks?.firstOrNull { it.id == subTaskId }?.mdUpdatedAtMs ?: System.currentTimeMillis()
+        } else {
+            savedTask?.mdUpdatedAtMs ?: System.currentTimeMillis()
+        }
+        remoteConflictNotified = false
         lastSavedFileName = cleanName
         lastSavedContent = content
         updateDirtyUi(false)

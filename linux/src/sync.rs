@@ -16,9 +16,9 @@ use std::collections::HashMap;
 use std::io::{BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const DEFAULT_SYNC_PORT: u16 = 47474;
 pub const PAIRING_TTL_MS: i64 = 2 * 60 * 1000;
@@ -55,10 +55,17 @@ fn try_acquire_conn_slot(counter: &Arc<AtomicUsize>) -> Option<ConnSlot> {
     }
 }
 
-fn read_bounded_line(reader: &mut BufReader<TcpStream>, max_len: usize) -> Option<String> {
+fn read_bounded_line(
+    reader: &mut BufReader<TcpStream>,
+    max_len: usize,
+    deadline: Instant,
+) -> Option<String> {
     let mut raw = Vec::new();
     let mut byte = [0u8; 1];
     loop {
+        if Instant::now() > deadline {
+            return None;
+        }
         match reader.read(&mut byte) {
             Ok(0) => {
                 return if raw.is_empty() {
@@ -84,10 +91,33 @@ fn read_bounded_line(reader: &mut BufReader<TcpStream>, max_len: usize) -> Optio
     }
 }
 
-fn read_bounded_stream(stream: &mut TcpStream, max_bytes: usize) -> Result<Vec<u8>, String> {
+fn read_exact_bounded(reader: &mut impl Read, count: usize, deadline: Instant) -> Option<Vec<u8>> {
+    let mut buf = vec![0u8; count];
+    let mut offset = 0usize;
+    while offset < count {
+        if Instant::now() > deadline {
+            return None;
+        }
+        match reader.read(&mut buf[offset..]) {
+            Ok(0) => return None,
+            Ok(n) => offset += n,
+            Err(_) => return None,
+        }
+    }
+    Some(buf)
+}
+
+fn read_bounded_stream(
+    stream: &mut TcpStream,
+    max_bytes: usize,
+    deadline: Instant,
+) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
+        if Instant::now() > deadline {
+            return Err("Peer response timed out".to_string());
+        }
         let n = stream.read(&mut chunk).map_err(|e| e.to_string())?;
         if n == 0 {
             break;
@@ -261,12 +291,13 @@ fn handle_client(
     on_merged: &(dyn Fn() + Send + Sync),
 ) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let deadline = Instant::now() + Duration::from_secs(10);
     let mut reader = BufReader::new(match stream.try_clone() {
         Ok(s) => s,
         Err(_) => return,
     });
 
-    let Some(request_line) = read_bounded_line(&mut reader, MAX_HEADER_LINE_BYTES) else {
+    let Some(request_line) = read_bounded_line(&mut reader, MAX_HEADER_LINE_BYTES, deadline) else {
         return;
     };
     let parts: Vec<&str> = request_line.split_whitespace().collect();
@@ -279,8 +310,13 @@ fn handle_client(
     let mut headers = HashMap::<String, String>::new();
     let mut content_length: usize = 0;
     loop {
-        let Some(line) = read_bounded_line(&mut reader, MAX_HEADER_LINE_BYTES) else {
-            write_http_json(&mut stream, "400 Bad Request", r#"{"error":"header too large"}"#, None);
+        let Some(line) = read_bounded_line(&mut reader, MAX_HEADER_LINE_BYTES, deadline) else {
+            write_http_json(
+                &mut stream,
+                "400 Bad Request",
+                r#"{"error":"header too large or timed out"}"#,
+                None,
+            );
             return;
         };
         if line.is_empty() {
@@ -309,11 +345,10 @@ fn handle_client(
                 write_http_json(&mut stream, "400 Bad Request", r#"{"error":"invalid body"}"#, None);
                 return;
             }
-            let mut body = vec![0u8; content_length];
-            if reader.read_exact(&mut body).is_err() {
+            let Some(body) = read_exact_bounded(&mut reader, content_length, deadline) else {
                 write_http_json(&mut stream, "400 Bad Request", r#"{"error":"incomplete body"}"#, None);
                 return;
-            }
+            };
             let active_tok = get_meta(data_dir, "pairing_token").unwrap_or_default();
             let expires_ms: i64 = get_meta(data_dir, "pairing_expires_ms")
                 .and_then(|s| s.parse().ok())
@@ -470,11 +505,10 @@ fn handle_client(
                 write_http_json(&mut stream, "400 Bad Request", r#"{"error":"invalid body size"}"#, None);
                 return;
             }
-            let mut body = vec![0u8; content_length];
-            if reader.read_exact(&mut body).is_err() {
+            let Some(body) = read_exact_bounded(&mut reader, content_length, deadline) else {
                 write_http_json(&mut stream, "400 Bad Request", r#"{"error":"incomplete body"}"#, None);
                 return;
-            }
+            };
             let (peer_id, shared_key, req_nonce) =
                 match verify_incoming_headers(data_dir, &headers, &body, nonces) {
                     Ok(triple) => triple,
@@ -643,15 +677,19 @@ pub fn sync_with_peer(
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
     let plaintext_body = serde_json::to_vec(local).map_err(|e| e.to_string())?;
-    let expected_peer_id = get_meta(data_dir, &format!("peer_id_for:{addr}"))
-        .filter(|s| !s.is_empty())
-        .or_else(|| get_meta(data_dir, "last_sync_peer_id").filter(|s| !s.is_empty()));
+    let bound_peer_id = get_meta(data_dir, &format!("peer_id_for:{addr}")).filter(|s| !s.is_empty());
+    let peers = list_trusted_peers(data_dir);
+    let single_peer = if peers.len() == 1 { peers.first() } else { None };
+    let expected_peer_id = bound_peer_id
+        .clone()
+        .or_else(|| get_meta(data_dir, "last_sync_peer_id").filter(|s| !s.is_empty()))
+        .or_else(|| single_peer.map(|p| p.device_id.clone()));
     let target_peer = expected_peer_id
         .as_deref()
         .and_then(|id| get_trusted_peer_keys(data_dir, id).map(|(_, sk)| sk))
-        .or_else(|| list_trusted_peers(data_dir).into_iter().next().map(|p| p.shared_key_b64))
+        .or_else(|| single_peer.map(|p| p.shared_key_b64.clone()))
         .filter(|sk| !sk.is_empty())
-        .ok_or_else(|| "No encrypted paired peer key found (scan QR to pair)".to_string())?;
+        .ok_or_else(|| format!("No unambiguous paired peer key for {addr} (scan QR to pair)"))?;
 
     let nonce = random_hex_16();
     let msg_key = hkdf_derive_b64(&target_peer, nonce.as_bytes(), b"ramnotes-sync-v1")?;
@@ -670,7 +708,11 @@ pub fn sync_with_peer(
     stream.write_all(&wire_body).map_err(|e| e.to_string())?;
     stream.flush().map_err(|e| e.to_string())?;
 
-    let raw_bytes = read_bounded_stream(&mut stream, MAX_SYNC_BODY_BYTES + 64 * 1024)?;
+    let raw_bytes = read_bounded_stream(
+        &mut stream,
+        MAX_SYNC_BODY_BYTES + 64 * 1024,
+        Instant::now() + Duration::from_secs(10),
+    )?;
     let Some(sep_pos) = raw_bytes.windows(4).position(|w| w == b"\r\n\r\n") else {
         return Err("Invalid HTTP response from peer".to_string());
     };
@@ -690,6 +732,11 @@ pub fn sync_with_peer(
     }
 
     let peer_id = resp_headers.get("x-device-id").map(String::as_str).unwrap_or("");
+    if let Some(ref b_id) = bound_peer_id {
+        if peer_id != b_id {
+            return Err("Peer device mismatch (scan QR to pair)".to_string());
+        }
+    }
     if let Some(ref exp_id) = expected_peer_id {
         if !peer_id.is_empty() && peer_id != exp_id && get_trusted_peer_keys(data_dir, peer_id).is_none() {
             return Err("Peer device mismatch (scan QR to pair)".to_string());
@@ -759,35 +806,57 @@ pub fn run_daemon(data_dir: &Path) {
 
     let wallpaper = WallpaperController::start(data_dir.to_path_buf());
 
-    let skip_next_push = Arc::new(AtomicBool::new(false));
+    let remote_sync_seq = Arc::new(AtomicU64::new(0));
     let watch_dir = data_dir.to_path_buf();
-    let skip_watch = skip_next_push.clone();
+    let seq_watch = remote_sync_seq.clone();
     let wp_watch = wallpaper.clone();
     std::thread::spawn(move || {
         let Ok(conn) = open_db(&watch_dir) else {
             return;
         };
         let mut last_ver = query_data_version(&conn);
+        let mut seen_remote_seq = seq_watch.load(Ordering::Acquire);
+        let mut pending_push = false;
+        let mut next_retry = Instant::now();
+        let mut fail_streak = 0u32;
         loop {
             std::thread::sleep(Duration::from_millis(500));
             let ver = query_data_version(&conn);
+            let cur_remote_seq = seq_watch.load(Ordering::Acquire);
             if ver != last_ver {
                 last_ver = ver;
                 wp_watch.request_refresh(true);
-                if skip_watch.swap(false, Ordering::SeqCst) {
-                    continue;
+                if cur_remote_seq != seen_remote_seq {
+                    // This DB bump resulted from an inbound POST /sync or our own save below.
+                    seen_remote_seq = cur_remote_seq;
+                } else {
+                    pending_push = true;
+                    next_retry = Instant::now();
+                    fail_streak = 0;
                 }
-                if let Some(peer) = get_meta(&watch_dir, "last_sync_peer") {
-                    if !peer.trim().is_empty() {
-                        let local = load_state(&watch_dir);
-                        if let Ok(merged) = sync_with_peer(&watch_dir, &peer, &local) {
+            }
+            if pending_push && Instant::now() >= next_retry {
+                if let Some(peer) = get_meta(&watch_dir, "last_sync_peer").filter(|p| !p.trim().is_empty()) {
+                    let local = load_state(&watch_dir);
+                    match sync_with_peer(&watch_dir, &peer, &local) {
+                        Ok(merged) => {
+                            pending_push = false;
+                            fail_streak = 0;
                             if !merged.same_sync_content(&local) {
-                                skip_watch.store(true, Ordering::SeqCst);
+                                let new_seq = seq_watch.fetch_add(1, Ordering::AcqRel) + 1;
+                                seen_remote_seq = new_seq;
                                 let _ = save_state(&watch_dir, &merged);
                                 wp_watch.request_refresh(true);
                             }
                         }
+                        Err(_) => {
+                            fail_streak = (fail_streak + 1).min(5);
+                            let delay_secs = (2u64 << fail_streak).min(60);
+                            next_retry = Instant::now() + Duration::from_secs(delay_secs);
+                        }
                     }
+                } else {
+                    pending_push = false;
                 }
             }
         }
@@ -806,14 +875,14 @@ pub fn run_daemon(data_dir: &Path) {
             continue;
         };
         let dir = data_dir.to_path_buf();
-        let skip_flag = skip_next_push.clone();
+        let seq_flag = remote_sync_seq.clone();
         let wp_sync = wallpaper.clone();
         let id = identity.clone();
         let nc = nonces.clone();
         std::thread::spawn(move || {
             let _slot = slot;
             handle_client(stream, &dir, &id, &nc, &move || {
-                skip_flag.store(true, Ordering::SeqCst);
+                seq_flag.fetch_add(1, Ordering::AcqRel);
                 wp_sync.request_refresh(true);
             });
         });

@@ -480,7 +480,10 @@ class RamNotesRepository(
         state.copy(deletedHistory = nextHistory, purgedTasks = nextPurged)
     }
 
-    fun toggleTaskPinned(taskId: String, bucketId: String? = null): HotState = mutate { state, nowMs ->
+    fun toggleTaskPinned(taskId: String, bucketId: String? = null): HotState = mutate(
+        syncMdToDisk = false,
+        fastDbWrite = { db, st -> db.updateTaskPinnedFast(taskId, st) }
+    ) { state, nowMs ->
         val touchedBucketIds = mutableSetOf<String>()
         val nextBuckets = state.buckets.map { bucket ->
             if (bucketId == null || bucket.id == bucketId) {
@@ -602,7 +605,10 @@ class RamNotesRepository(
         return updated
     }
 
-    fun toggleTaskSubNotes(taskId: String, bucketId: String? = null): HotState = mutateLocalOnly { state, _ ->
+    fun toggleTaskSubNotes(taskId: String, bucketId: String? = null): HotState = mutateLocalOnly(
+        syncMdToDisk = false,
+        fastDbWrite = { db, st -> db.updateTaskSubNotesVisibleFast(taskId, st) }
+    ) { state, _ ->
         val nextBuckets = state.buckets.map { bucket ->
             if (bucketId == null || bucket.id == bucketId) {
                 val nextTasks = bucket.tasks.map { task ->
@@ -624,7 +630,10 @@ class RamNotesRepository(
         taskId: String,
         subTaskId: String,
         bucketId: String? = null
-    ): HotState = mutate { state, nowMs ->
+    ): HotState = mutate(
+        syncMdToDisk = false,
+        fastDbWrite = { db, st -> db.updateSubTaskDoneFast(taskId, subTaskId, st) }
+    ) { state, nowMs ->
         val touchedBucketIds = mutableSetOf<String>()
         val nextBuckets = state.buckets.map { bucket ->
             if (bucketId == null || bucket.id == bucketId) {
@@ -669,7 +678,10 @@ class RamNotesRepository(
         fileName: String,
         content: String,
         bucketId: String? = null
-    ): HotState = mutate { state, nowMs ->
+    ): HotState = mutate(
+        syncMdToDisk = true,
+        fastDbWrite = { db, st -> db.updateTaskMarkdownFast(taskId, st) }
+    ) { state, nowMs ->
         val touchedBucketIds = mutableSetOf<String>()
         val nextBuckets = state.buckets.map { bucket ->
             if (bucketId == null || bucket.id == bucketId) {
@@ -713,7 +725,10 @@ class RamNotesRepository(
         fileName: String,
         content: String,
         bucketId: String? = null
-    ): HotState = mutate { state, nowMs ->
+    ): HotState = mutate(
+        syncMdToDisk = true,
+        fastDbWrite = { db, st -> db.updateSubTaskMarkdownFast(taskId, subTaskId, st) }
+    ) { state, nowMs ->
         val touchedBucketIds = mutableSetOf<String>()
         val nextBuckets = state.buckets.map { bucket ->
             if (bucketId == null || bucket.id == bucketId) {
@@ -878,21 +893,33 @@ class RamNotesRepository(
         }
     }
 
-    private fun mutate(transform: (HotState, Long) -> HotState): HotState {
-        val updated = hotStore.update(transform = transform)
+    private fun mutate(
+        syncMdToDisk: Boolean = true,
+        fastDbWrite: ((RamNotesDbHelper, HotState) -> Boolean)? = null,
+        transform: (HotState, Long) -> HotState
+    ): HotState {
+        val updated = hotStore.update(syncMdToDisk = syncMdToDisk, fastDbWrite = fastDbWrite, transform = transform)
         onTasksMutated()
         onLocalAutoSync()
         return updated
     }
 
-    private fun mutateLocalOnly(transform: (HotState, Long) -> HotState): HotState {
-        val updated = hotStore.update(transform = transform)
+    private fun mutateLocalOnly(
+        syncMdToDisk: Boolean = true,
+        fastDbWrite: ((RamNotesDbHelper, HotState) -> Boolean)? = null,
+        transform: (HotState, Long) -> HotState
+    ): HotState {
+        val updated = hotStore.update(syncMdToDisk = syncMdToDisk, fastDbWrite = fastDbWrite, transform = transform)
         onTasksMutated()
         return updated
     }
 
     private fun mutateTimer(transform: (HotState, Long) -> HotState): HotState {
-        val updated = hotStore.update(transform = transform)
+        val updated = hotStore.update(
+            syncMdToDisk = false,
+            fastDbWrite = { db, st -> db.writeTimerFast(st) },
+            transform = transform
+        )
         onTimerMutated()
         onLocalAutoSync()
         return updated

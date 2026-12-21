@@ -14,6 +14,11 @@ import android.widget.RemoteViews
 import com.ramnotes.ram_notes.data.RamNotesRepository
 import com.ramnotes.ram_notes.data.RunwayTimerState
 import com.ramnotes.ram_notes.data.formatMinutesLabel
+import java.util.concurrent.Executors
+
+private val timerWidgetExecutor = Executors.newSingleThreadExecutor { r ->
+    Thread(r, "TimerWidgetBg").apply { isDaemon = true }
+}
 
 /**
  * Standalone compact 4x1 home-screen timer widget (Concept W1).
@@ -48,30 +53,49 @@ class TimerWidgetProvider : AppWidgetProvider() {
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
-        val repo = RamNotesRepository.getInstance(context)
-        when (intent.action) {
-            ACTION_TIMER_PLAY_PAUSE -> repo.toggleTimerRunning()
-            ACTION_TIMER_RESET -> repo.resetTimer()
-            ACTION_TIMER_EXTEND_5M -> repo.extendTimerMinutes(5)
-            ACTION_TIMER_PRESET -> {
-                val minutes = intent.getIntExtra(EXTRA_PRESET_MINUTES, 25)
-                repo.startTimerWithDuration(minutes, recordUsage = true)
-            }
-            ACTION_TIMER_COMPLETE -> repo.completeTimerIfExpired()
-            ACTION_TIMER_TICK -> {
-                val (timer, nowMs) = resolveTimerState(repo)
-                if (timer.isRunning && timer.isCompleted(nowMs)) {
-                    repo.completeTimerIfExpired()
-                } else {
-                    TimerNotificationHelper.syncNotification(context, timer, nowMs)
-                    maybeRefreshWidgetsOnTick(context, repo, timer, nowMs)
+        val action = intent.action ?: return
+        if (action !in setOf(
+                ACTION_TIMER_PLAY_PAUSE,
+                ACTION_TIMER_RESET,
+                ACTION_TIMER_EXTEND_5M,
+                ACTION_TIMER_PRESET,
+                ACTION_TIMER_COMPLETE,
+                ACTION_TIMER_TICK,
+                ACTION_TIMER_REPOST
+            )
+        ) {
+            return
+        }
+        val appCtx = context.applicationContext
+        val presetMinutes = intent.getIntExtra(EXTRA_PRESET_MINUTES, 25)
+        val pending = goAsync()
+        timerWidgetExecutor.execute {
+            try {
+                val repo = RamNotesRepository.getInstance(appCtx)
+                when (action) {
+                    ACTION_TIMER_PLAY_PAUSE -> repo.toggleTimerRunning()
+                    ACTION_TIMER_RESET -> repo.resetTimer()
+                    ACTION_TIMER_EXTEND_5M -> repo.extendTimerMinutes(5)
+                    ACTION_TIMER_PRESET -> repo.startTimerWithDuration(presetMinutes, recordUsage = true)
+                    ACTION_TIMER_COMPLETE -> repo.completeTimerIfExpired()
+                    ACTION_TIMER_TICK -> {
+                        val (timer, nowMs) = resolveTimerState(repo)
+                        if (timer.isRunning && timer.isCompleted(nowMs)) {
+                            repo.completeTimerIfExpired()
+                        } else {
+                            TimerNotificationHelper.syncNotification(appCtx, timer, nowMs)
+                            maybeRefreshWidgetsOnTick(appCtx, repo, timer, nowMs)
+                        }
+                    }
+                    ACTION_TIMER_REPOST -> {
+                        val (timer, nowMs) = resolveTimerState(repo)
+                        if (timer.isRunning && !timer.isCompleted(nowMs)) {
+                            TimerNotificationHelper.forceRepost(appCtx, timer, nowMs)
+                        }
+                    }
                 }
-            }
-            ACTION_TIMER_REPOST -> {
-                val (timer, nowMs) = resolveTimerState(repo)
-                if (timer.isRunning && !timer.isCompleted(nowMs)) {
-                    TimerNotificationHelper.forceRepost(context, timer, nowMs)
-                }
+            } finally {
+                pending.finish()
             }
         }
     }

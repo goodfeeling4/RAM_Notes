@@ -170,8 +170,9 @@ object LanSyncManager {
     ) {
         socket.use { sock ->
             sock.soTimeout = 5000
+            val deadlineMs = System.currentTimeMillis() + 10_000L
             val input = BufferedInputStream(sock.getInputStream())
-            val requestLine = readLineAscii(input) ?: return
+            val requestLine = readLineAscii(input, deadlineMs) ?: return
             val parts = requestLine.trim().split(" ")
             if (parts.size < 2) return
             val method = parts[0]
@@ -180,8 +181,8 @@ object LanSyncManager {
             val headers = mutableMapOf<String, String>()
             var contentLength = 0
             while (true) {
-                val header = readLineAscii(input) ?: run {
-                    writeHttpJson(sock, "400 Bad Request", """{"error":"header too large"}""", sign = false)
+                val header = readLineAscii(input, deadlineMs) ?: run {
+                    writeHttpJson(sock, "400 Bad Request", """{"error":"header too large or timed out"}""", sign = false)
                     return
                 }
                 if (header.isEmpty()) break
@@ -223,7 +224,7 @@ object LanSyncManager {
                         writeHttpJson(sock, "400 Bad Request", """{"error":"invalid body size"}""", sign = false)
                         return
                     }
-                    val bodyBytes = readExact(input, contentLength) ?: run {
+                    val bodyBytes = readExact(input, contentLength, deadlineMs) ?: run {
                         writeHttpJson(sock, "400 Bad Request", """{"error":"incomplete body"}""", sign = false)
                         return
                     }
@@ -355,8 +356,11 @@ object LanSyncManager {
                 out.write(pairCt)
                 out.flush()
 
-                val rawBytes = readBoundedBytes(sock.getInputStream(), MAX_SYNC_BODY_BYTES + 64 * 1024)
-                    ?: return Result.failure(IllegalStateException("Pair response exceeded size limit"))
+                val rawBytes = readBoundedBytes(
+                    sock.getInputStream(),
+                    MAX_SYNC_BODY_BYTES + 64 * 1024,
+                    System.currentTimeMillis() + 10_000L
+                ) ?: return Result.failure(IllegalStateException("Pair response exceeded size or timeout"))
                 val sep = findHeaderEnd(rawBytes)
                 if (sep < 0) return Result.failure(IllegalStateException("Invalid pair response"))
                 val rawHeaders = String(rawBytes, 0, sep, StandardCharsets.US_ASCII)
@@ -418,14 +422,17 @@ object LanSyncManager {
 
             val plaintext = repo.loadState().toJson().toString().toByteArray(StandardCharsets.UTF_8)
             val peerAddrKey = "$host:$port"
-            val expectedPeerId = repo.getMeta("peer_id_for:$peerAddrKey")?.takeIf { it.isNotEmpty() }
+            val boundPeerId = repo.getMeta("peer_id_for:$peerAddrKey")?.takeIf { it.isNotEmpty() }
+            val trustedPeers = repo.listTrustedPeers()
+            val expectedPeerId = boundPeerId
                 ?: repo.getMeta("last_sync_peer_id")?.takeIf { it.isNotEmpty() }
+                ?: trustedPeers.singleOrNull()?.deviceId
             val wrappedTargetKey = expectedPeerId
                 ?.let { repo.getTrustedPeerKeys(it)?.second }
                 ?.takeIf { it.isNotEmpty() }
-                ?: repo.listTrustedPeers().firstOrNull()?.sharedKeyB64?.takeIf { it.isNotEmpty() }
+                ?: trustedPeers.singleOrNull()?.sharedKeyB64?.takeIf { it.isNotEmpty() }
             val targetKey = wrappedTargetKey?.let { SyncCipher.unwrapKeyFromStorage(it) }?.takeIf { it.isNotEmpty() }
-                ?: return Result.failure(SecurityException("No encrypted paired peer key (scan QR to pair)"))
+                ?: return Result.failure(SecurityException("No unambiguous paired peer key for $peerAddrKey (scan QR to pair)"))
 
             val nonce = DeviceIdentity.randomHex16()
             val msgKey = SyncCipher.hkdfDeriveB64(
@@ -459,8 +466,11 @@ object LanSyncManager {
                 out.write(wireBody)
                 out.flush()
 
-                val rawBytes = readBoundedBytes(sock.getInputStream(), MAX_SYNC_BODY_BYTES + 64 * 1024)
-                    ?: return Result.failure(IllegalStateException("Peer response exceeded size limit"))
+                val rawBytes = readBoundedBytes(
+                    sock.getInputStream(),
+                    MAX_SYNC_BODY_BYTES + 64 * 1024,
+                    System.currentTimeMillis() + 10_000L
+                ) ?: return Result.failure(IllegalStateException("Peer response exceeded size or timeout"))
                 val sep = findHeaderEnd(rawBytes)
                 if (sep < 0) {
                     return Result.failure(IllegalStateException("Invalid HTTP response"))
@@ -474,6 +484,9 @@ object LanSyncManager {
 
                 val respHeaders = parseHeaders(rawHeaders)
                 val peerId = respHeaders["x-device-id"].orEmpty()
+                if (boundPeerId != null && peerId != boundPeerId) {
+                    return Result.failure(SecurityException("Peer device mismatch (scan QR to pair)"))
+                }
                 if (expectedPeerId != null && peerId.isNotEmpty() && peerId != expectedPeerId &&
                     repo.getTrustedPeerKeys(peerId) == null
                 ) {
@@ -608,10 +621,13 @@ object LanSyncManager {
         out.flush()
     }
 
-    private fun readLineAscii(input: InputStream): String? {
+    private fun readLineAscii(input: InputStream, deadlineMs: Long): String? {
         val buf = ByteArrayOutputStream()
         var prev = -1
         while (true) {
+            if (System.currentTimeMillis() > deadlineMs) {
+                return null
+            }
             val b = input.read()
             if (b == -1) {
                 return if (buf.size() == 0) null else buf.toString(StandardCharsets.US_ASCII.name())
@@ -629,10 +645,13 @@ object LanSyncManager {
         }
     }
 
-    private fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray? {
+    private fun readBoundedBytes(input: InputStream, maxBytes: Int, deadlineMs: Long): ByteArray? {
         val out = ByteArrayOutputStream()
         val chunk = ByteArray(8192)
         while (true) {
+            if (System.currentTimeMillis() > deadlineMs) {
+                return null
+            }
             val n = input.read(chunk)
             if (n <= 0) break
             if (out.size() + n > maxBytes) {
@@ -643,10 +662,13 @@ object LanSyncManager {
         return out.toByteArray()
     }
 
-    private fun readExact(input: InputStream, count: Int): ByteArray? {
+    private fun readExact(input: InputStream, count: Int, deadlineMs: Long): ByteArray? {
         val buf = ByteArray(count)
         var offset = 0
         while (offset < count) {
+            if (System.currentTimeMillis() > deadlineMs) {
+                return null
+            }
             val read = input.read(buf, offset, count - offset)
             if (read <= 0) return null
             offset += read

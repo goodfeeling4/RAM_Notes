@@ -116,7 +116,9 @@ object MarkdownFileStore {
                 continue
             }
             dir.listFiles()?.forEach { existing ->
-                if (existing.absolutePath != target.absolutePath) {
+                val lower = existing.name.lowercase()
+                val isMdFile = existing.isFile && (lower.endsWith(".md") || lower.endsWith(".markdown"))
+                if (isMdFile && existing.absolutePath != target.absolutePath) {
                     existing.delete()
                 }
             }

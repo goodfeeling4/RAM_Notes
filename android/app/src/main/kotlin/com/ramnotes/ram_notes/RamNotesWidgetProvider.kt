@@ -11,6 +11,11 @@ import android.os.Build
 import android.widget.RemoteViews
 import com.ramnotes.ram_notes.data.HotState
 import com.ramnotes.ram_notes.data.RamNotesRepository
+import java.util.concurrent.Executors
+
+private val notesWidgetExecutor = Executors.newSingleThreadExecutor { r ->
+    Thread(r, "RamNotesWidgetBg").apply { isDaemon = true }
+}
 
 /**
  * Home-screen widget hosting a single task bucket.
@@ -40,23 +45,11 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
-        val repo = RamNotesRepository.getInstance(context)
+        val appCtx = context.applicationContext
         when (intent.action) {
             ACTION_LIST_ITEM_CLICK -> {
                 val bucketId = intent.getStringExtra(EXTRA_BUCKET_ID)
                 when (intent.getStringExtra(EXTRA_SUB_ACTION)) {
-                    SUB_ACTION_TOGGLE_SUBNOTES -> {
-                        val taskId = intent.getStringExtra(EXTRA_TASK_ID).orEmpty()
-                        if (taskId.isNotEmpty()) {
-                            repo.toggleTaskSubNotes(taskId, bucketId = bucketId)
-                        }
-                    }
-                    SUB_ACTION_TOGGLE_PIN -> {
-                        val taskId = intent.getStringExtra(EXTRA_TASK_ID).orEmpty()
-                        if (taskId.isNotEmpty()) {
-                            repo.toggleTaskPinned(taskId, bucketId = bucketId)
-                        }
-                    }
                     SUB_ACTION_EDIT_TASK -> {
                         val taskId = intent.getStringExtra(EXTRA_TASK_ID).orEmpty()
                         val subTaskId = intent.getStringExtra(EXTRA_SUBTASK_ID)
@@ -77,19 +70,6 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
                                 }
                             }
                             context.startActivity(editIntent)
-                        }
-                    }
-                    SUB_ACTION_DELETE_TASK -> {
-                        val taskId = intent.getStringExtra(EXTRA_TASK_ID).orEmpty()
-                        if (taskId.isNotEmpty()) {
-                            repo.deleteTask(taskId, bucketId = bucketId)
-                        }
-                    }
-                    SUB_ACTION_TOGGLE_SUBTASK -> {
-                        val taskId = intent.getStringExtra(EXTRA_TASK_ID).orEmpty()
-                        val subTaskId = intent.getStringExtra(EXTRA_SUBTASK_ID).orEmpty()
-                        if (taskId.isNotEmpty() && subTaskId.isNotEmpty()) {
-                            repo.toggleSubTaskDone(taskId, subTaskId, bucketId = bucketId)
                         }
                     }
                     SUB_ACTION_OPEN_MD -> {
@@ -114,6 +94,28 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
                             context.startActivity(mdIntent)
                         }
                     }
+                    SUB_ACTION_TOGGLE_SUBNOTES, SUB_ACTION_TOGGLE_PIN, SUB_ACTION_DELETE_TASK, SUB_ACTION_TOGGLE_SUBTASK -> {
+                        val subAction = intent.getStringExtra(EXTRA_SUB_ACTION)
+                        val taskId = intent.getStringExtra(EXTRA_TASK_ID).orEmpty()
+                        val subTaskId = intent.getStringExtra(EXTRA_SUBTASK_ID).orEmpty()
+                        if (taskId.isEmpty()) return
+                        val pending = goAsync()
+                        notesWidgetExecutor.execute {
+                            try {
+                                val repo = RamNotesRepository.getInstance(appCtx)
+                                when (subAction) {
+                                    SUB_ACTION_TOGGLE_SUBNOTES -> repo.toggleTaskSubNotes(taskId, bucketId = bucketId)
+                                    SUB_ACTION_TOGGLE_PIN -> repo.toggleTaskPinned(taskId, bucketId = bucketId)
+                                    SUB_ACTION_DELETE_TASK -> repo.deleteTask(taskId, bucketId = bucketId)
+                                    SUB_ACTION_TOGGLE_SUBTASK -> if (subTaskId.isNotEmpty()) {
+                                        repo.toggleSubTaskDone(taskId, subTaskId, bucketId = bucketId)
+                                    }
+                                }
+                            } finally {
+                                pending.finish()
+                            }
+                        }
+                    }
                 }
             }
             ACTION_WIDGET_PINNED -> {
@@ -123,8 +125,15 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
                 )
                 val bucketId = intent.getStringExtra(EXTRA_BUCKET_ID).orEmpty()
                 if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID && bucketId.isNotEmpty()) {
-                    repo.bindWidgetToBucket(appWidgetId, bucketId)
-                    updateWidgetsForIds(context, intArrayOf(appWidgetId))
+                    val pending = goAsync()
+                    notesWidgetExecutor.execute {
+                        try {
+                            RamNotesRepository.getInstance(appCtx).bindWidgetToBucket(appWidgetId, bucketId)
+                            updateWidgetsForIds(appCtx, intArrayOf(appWidgetId))
+                        } finally {
+                            pending.finish()
+                        }
+                    }
                 }
             }
         }

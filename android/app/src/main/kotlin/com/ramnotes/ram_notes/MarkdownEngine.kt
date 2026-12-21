@@ -61,18 +61,31 @@ object MarkdownEngine {
         .build()
 
     private val REGEX_TASK_LINE = Regex("""^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s+.*)$""")
-    private val REGEX_DANGEROUS_BLOCK_TAG =
-        Regex("""(?is)<\s*(script|iframe|object|embed|applet|svg|math|style|form)\b[^>]*>.*?</\s*\1\s*>""")
-    private val REGEX_DANGEROUS_OPEN_OR_VOID_TAG =
-        Regex("""(?is)</?\s*(script|iframe|object|embed|applet|svg|math|style|meta|link|base|form)\b[^>]*>""")
-    private val REGEX_EVENT_HANDLER_ATTR =
-        Regex("""(?is)\s+on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""")
-    private val REGEX_SRCDOC_ATTR =
-        Regex("""(?is)\s+srcdoc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""")
-    private val REGEX_DANGEROUS_URI_QUOTED =
-        Regex("""(?is)\s+(href|src|action|formaction|xlink:href)\s*=\s*(["'])\s*(?:javascript|vbscript|file|data\s*:(?!image/(?:png|jpeg|gif|webp);base64,))[^"']*\2""")
-    private val REGEX_DANGEROUS_URI_UNQUOTED =
-        Regex("""(?is)\s+(href|src|action|formaction|xlink:href)\s*=\s*(?:javascript|vbscript|file|data\s*:(?!image/(?:png|jpeg|gif|webp);base64,))[^\s>]*""")
+    private val BLOCKED_CONTAINER_TAGS = setOf(
+        "script", "style", "svg", "math", "iframe", "object", "embed",
+        "applet", "noscript", "template", "textarea", "title", "xmp"
+    )
+    private val ALLOWED_HTML_TAGS = setOf(
+        "a", "p", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6",
+        "strong", "b", "em", "i", "del", "s", "ins", "u", "mark",
+        "code", "pre", "blockquote", "ul", "ol", "li", "input",
+        "table", "thead", "tbody", "tr", "th", "td",
+        "img", "details", "summary", "kbd", "sup", "sub",
+        "span", "div", "section", "dl", "dt", "dd"
+    )
+    private val GLOBAL_SAFE_ATTRS = setOf("id", "class", "title")
+    private val TAG_SAFE_ATTRS: Map<String, Set<String>> = mapOf(
+        "a" to setOf("href", "rel"),
+        "img" to setOf("src", "alt", "width", "height"),
+        "ol" to setOf("start"),
+        "input" to setOf("type", "checked", "disabled"),
+        "th" to setOf("align", "colspan", "rowspan"),
+        "td" to setOf("align", "colspan", "rowspan"),
+        "details" to setOf("open")
+    )
+    private val REGEX_DATA_IMAGE_BASE64 =
+        Regex("""^data:image/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=\s]+$""", RegexOption.IGNORE_CASE)
+    private val REGEX_NUM_ENTITY = Regex("""&#(\d+);?|&#x([0-9a-fA-F]+);?""")
     private val REGEX_PRE_CODE_SPLIT = Regex("""(?=<pre>|<code>)|(?<=</pre>|</code>)""")
     private val REGEX_HIGHLIGHT = Regex("""==([^=\n]+)==""")
     private val REGEX_CALLOUT =
@@ -603,18 +616,222 @@ function mdScrollToAnchor(slug) {
         return s
     }
 
+    /**
+     * Stateful allowlist HTML tag/attribute sanitizer.
+     * Drops blocked container bodies (`script`, `svg`, `iframe`, etc.), removes all
+     * non-allowlisted tags/attributes (including `/`-delimited attributes), and
+     * entity-decodes URLs in `href`/`src` before validating safe schemes.
+     */
     private fun sanitizeUnsafeTags(html: String): String {
-        return html
-            .replace(REGEX_DANGEROUS_BLOCK_TAG, "")
-            .replace(REGEX_DANGEROUS_OPEN_OR_VOID_TAG, "")
-            .replace(REGEX_EVENT_HANDLER_ATTR, "")
-            .replace(REGEX_SRCDOC_ATTR, "")
-            .replace(REGEX_DANGEROUS_URI_QUOTED) { m ->
-                " ${m.groupValues[1]}=${m.groupValues[2]}#blocked${m.groupValues[2]}"
+        val out = StringBuilder(html.length)
+        val n = html.length
+        var i = 0
+        while (i < n) {
+            val ch = html[i]
+            if (ch != '<') {
+                out.append(ch)
+                i++
+                continue
             }
-            .replace(REGEX_DANGEROUS_URI_UNQUOTED) { m ->
-                " ${m.groupValues[1]}=\"#blocked\""
+            if (i + 3 < n && html.startsWith("<!--", i)) {
+                val endComment = html.indexOf("-->", i + 4)
+                i = if (endComment >= 0) endComment + 3 else n
+                continue
             }
+            var j = i + 1
+            while (j < n && html[j].isWhitespace()) j++
+            val isClosing = j < n && html[j] == '/'
+            if (isClosing) {
+                j++
+                while (j < n && html[j].isWhitespace()) j++
+            }
+            val nameStart = j
+            while (j < n && (html[j].isLetterOrDigit() || html[j] == '-' || html[j] == ':')) {
+                j++
+            }
+            val tagName = html.substring(nameStart, j).lowercase()
+            if (tagName.isEmpty()) {
+                out.append("&lt;")
+                i++
+                continue
+            }
+            val tagEnd = findTagClose(html, j)
+            if (!isClosing && tagName in BLOCKED_CONTAINER_TAGS) {
+                val closeTagIdx = findClosingContainerTag(html, tagEnd + 1, tagName)
+                i = if (closeTagIdx >= 0) closeTagIdx else n
+                continue
+            }
+            if (tagName !in ALLOWED_HTML_TAGS) {
+                i = (tagEnd + 1).coerceAtMost(n)
+                continue
+            }
+            if (isClosing) {
+                out.append("</").append(tagName).append('>')
+                i = (tagEnd + 1).coerceAtMost(n)
+                continue
+            }
+
+            val rawAttrs = html.substring(j, tagEnd)
+            val attrsClean = sanitizeAttributes(tagName, rawAttrs)
+            val selfClose = (tagName == "br" || tagName == "hr" || tagName == "img" || tagName == "input") &&
+                rawAttrs.trimEnd().endsWith('/')
+            out.append('<').append(tagName).append(attrsClean)
+            if (selfClose && tagName != "input") {
+                out.append(" /")
+            }
+            out.append('>')
+            i = (tagEnd + 1).coerceAtMost(n)
+        }
+        return out.toString()
+    }
+
+    private fun findTagClose(html: String, start: Int): Int {
+        var i = start
+        var quote = '\u0000'
+        while (i < html.length) {
+            val c = html[i]
+            if (quote != '\u0000') {
+                if (c == quote) quote = '\u0000'
+            } else {
+                if (c == '"' || c == '\'') {
+                    quote = c
+                } else if (c == '>') {
+                    return i
+                }
+            }
+            i++
+        }
+        return html.length - 1
+    }
+
+    private fun findClosingContainerTag(html: String, start: Int, tagName: String): Int {
+        var idx = start
+        val len = html.length
+        while (idx < len) {
+            val lt = html.indexOf('<', idx)
+            if (lt < 0) return -1
+            var p = lt + 1
+            while (p < len && html[p].isWhitespace()) p++
+            if (p < len && html[p] == '/') {
+                p++
+                while (p < len && html[p].isWhitespace()) p++
+                val s = p
+                while (p < len && (html[p].isLetterOrDigit() || html[p] == '-')) p++
+                if (html.substring(s, p).equals(tagName, ignoreCase = true)) {
+                    val gt = html.indexOf('>', p)
+                    return if (gt >= 0) gt + 1 else len
+                }
+            }
+            idx = lt + 1
+        }
+        return -1
+    }
+
+    private fun sanitizeAttributes(tagName: String, rawAttrs: String): String {
+        val allowedForTag = TAG_SAFE_ATTRS[tagName].orEmpty()
+        val sb = StringBuilder()
+        var i = 0
+        val len = rawAttrs.length
+        while (i < len) {
+            while (i < len && (rawAttrs[i] <= ' ' || rawAttrs[i] == '/')) {
+                i++
+            }
+            if (i >= len) break
+            val nameStart = i
+            while (i < len && rawAttrs[i] > ' ' && rawAttrs[i] != '=' && rawAttrs[i] != '/' && rawAttrs[i] != '>') {
+                i++
+            }
+            val attrName = rawAttrs.substring(nameStart, i).lowercase()
+            while (i < len && rawAttrs[i] <= ' ') i++
+            var hasValue = false
+            var attrVal = ""
+            if (i < len && rawAttrs[i] == '=') {
+                hasValue = true
+                i++
+                while (i < len && rawAttrs[i] <= ' ') i++
+                if (i < len && (rawAttrs[i] == '"' || rawAttrs[i] == '\'')) {
+                    val q = rawAttrs[i]
+                    i++
+                    val valStart = i
+                    while (i < len && rawAttrs[i] != q) i++
+                    attrVal = rawAttrs.substring(valStart, i)
+                    if (i < len && rawAttrs[i] == q) i++
+                } else {
+                    val valStart = i
+                    while (i < len && rawAttrs[i] > ' ' && rawAttrs[i] != '>') i++
+                    attrVal = rawAttrs.substring(valStart, i)
+                }
+            }
+            if (attrName.isEmpty() || (attrName !in GLOBAL_SAFE_ATTRS && attrName !in allowedForTag)) {
+                continue
+            }
+            if (tagName == "input" && attrName == "type") {
+                val decodedType = decodeHtmlEntities(attrVal).trim().lowercase()
+                if (decodedType != "checkbox") continue
+                sb.append(" type=\"checkbox\"")
+                continue
+            }
+            if (attrName == "href" || attrName == "src") {
+                val cleanUrl = sanitizeUrlAttribute(attrVal)
+                sb.append(' ').append(attrName).append("=\"").append(escapeHtml(cleanUrl)).append('"')
+                continue
+            }
+            if (hasValue) {
+                val decoded = decodeHtmlEntities(attrVal)
+                sb.append(' ').append(attrName).append("=\"").append(escapeHtml(decoded)).append('"')
+            } else {
+                sb.append(' ').append(attrName)
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun decodeHtmlEntities(input: String): String {
+        var s = input
+            .replace("&colon;", ":", ignoreCase = true)
+            .replace("&tab;", "\t", ignoreCase = true)
+            .replace("&newline;", "\n", ignoreCase = true)
+            .replace("&quot;", "\"", ignoreCase = true)
+            .replace("&apos;", "'", ignoreCase = true)
+            .replace("&#39;", "'")
+            .replace("&lt;", "<", ignoreCase = true)
+            .replace("&gt;", ">", ignoreCase = true)
+            .replace("&amp;", "&", ignoreCase = true)
+        s = REGEX_NUM_ENTITY.replace(s) { m ->
+            val dec = m.groupValues[1]
+            val hex = m.groupValues[2]
+            val cp = if (dec.isNotEmpty()) dec.toIntOrNull(10) else hex.toIntOrNull(16)
+            if (cp != null && cp in 1..0x10FFFF) {
+                String(Character.toChars(cp))
+            } else {
+                ""
+            }
+        }
+        return s
+    }
+
+    private fun sanitizeUrlAttribute(raw: String): String {
+        val decoded = decodeHtmlEntities(raw).trim()
+        val normalized = buildString(decoded.length) {
+            for (c in decoded) {
+                if (c > ' ') append(c)
+            }
+        }
+        val lower = normalized.lowercase()
+        if (normalized.isEmpty()) return "#"
+        if (normalized.startsWith("#")) return decoded
+        if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("mailto:")) {
+            return decoded
+        }
+        if (REGEX_DATA_IMAGE_BASE64.matches(normalized)) {
+            return normalized
+        }
+        // Allow relative URLs only if no scheme colon precedes path separators/query/fragment
+        val firstSpecial = lower.indexOfAny(charArrayOf(':', '/', '?', '#'))
+        if (firstSpecial < 0 || lower[firstSpecial] != ':') {
+            return decoded
+        }
+        return "#blocked"
     }
 
     private fun applyHighlightSyntax(html: String): String {

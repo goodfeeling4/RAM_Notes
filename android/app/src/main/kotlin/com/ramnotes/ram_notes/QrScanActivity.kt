@@ -43,6 +43,9 @@ class QrScanActivity : Activity() {
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
     private var imageReader: ImageReader? = null
+    private var previewSurface: Surface? = null
+    @Volatile
+    private var cameraClosing: Boolean = false
 
     private val qrReader = QRCodeReader()
     private val found = AtomicBoolean(false)
@@ -138,6 +141,7 @@ class QrScanActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        cameraClosing = false
         startBackgroundThread()
         if (textureReady) {
             ensurePermissionAndOpenCamera()
@@ -145,6 +149,7 @@ class QrScanActivity : Activity() {
     }
 
     override fun onPause() {
+        cameraClosing = true
         closeCamera()
         stopBackgroundThread()
         super.onPause()
@@ -275,6 +280,10 @@ class QrScanActivity : Activity() {
         try {
             manager.openCamera(backId, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
+                    if (cameraClosing) {
+                        camera.close()
+                        return
+                    }
                     cameraDevice = camera
                     createPreviewSession(camera, reader)
                 }
@@ -296,20 +305,26 @@ class QrScanActivity : Activity() {
 
     @Suppress("DEPRECATION")
     private fun createPreviewSession(camera: CameraDevice, reader: ImageReader) {
+        if (cameraClosing) return
         val st = textureView.surfaceTexture ?: return
         st.setDefaultBufferSize(previewSize.width, previewSize.height)
-        val previewSurface = Surface(st)
-        val surfaces = listOf(previewSurface, reader.surface)
+        previewSurface?.release()
+        val surf = Surface(st)
+        previewSurface = surf
+        val surfaces = listOf(surf, reader.surface)
         try {
             val reqBuilder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
-                addTarget(previewSurface)
+                addTarget(surf)
                 addTarget(reader.surface)
             }
             camera.createCaptureSession(
                 surfaces,
                 object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(session: CameraCaptureSession) {
-                        if (cameraDevice == null) return
+                        if (cameraDevice == null || cameraClosing) {
+                            try { session.close() } catch (_: Exception) {}
+                            return
+                        }
                         captureSession = session
                         try {
                             session.setRepeatingRequest(reqBuilder.build(), null, cameraHandler)
@@ -378,6 +393,11 @@ class QrScanActivity : Activity() {
         } catch (_: Exception) {
         }
         cameraDevice = null
+        try {
+            previewSurface?.release()
+        } catch (_: Exception) {
+        }
+        previewSurface = null
         try {
             imageReader?.close()
         } catch (_: Exception) {

@@ -420,6 +420,21 @@ pub fn save_state(dir: &Path, state: &HotState) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Fast single-row update for interactive timer ticks/controls (avoids 7-table rewrite).
+pub fn save_timer_state(dir: &Path, timer: &RunwayTimerState) -> std::io::Result<()> {
+    let timer_json = serde_json::to_string(timer)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+    let conn = open_db(dir)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+    conn.execute(
+        "INSERT INTO app_meta(key, value) VALUES('timer_json', ?1)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![timer_json],
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+    Ok(())
+}
+
 fn read_state_conn(conn: &Connection) -> rusqlite::Result<HotState> {
     let mut meta_map = std::collections::HashMap::<String, String>::new();
     {
@@ -917,7 +932,12 @@ pub fn sync_md_files_to_disk(data_dir: &Path, state: &HotState) {
         if let Ok(entries) = fs::read_dir(&dir) {
             for entry in entries.flatten() {
                 let p = entry.path();
-                if p != target {
+                let is_md_file = p.is_file()
+                    && p.extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"))
+                        .unwrap_or(false);
+                if is_md_file && p != target {
                     let _ = fs::remove_file(p);
                 }
             }

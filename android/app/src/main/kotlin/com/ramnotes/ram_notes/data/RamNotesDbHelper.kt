@@ -627,6 +627,134 @@ class RamNotesDbHelper(context: Context) :
         }
     }
 
+    fun writeTimerFast(state: HotState): Boolean {
+        val db = writableDatabase
+        val cv = ContentValues().apply {
+            put("key", "timer_json")
+            put("value", state.timer.toJson().toString())
+        }
+        db.insertWithOnConflict("app_meta", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        return true
+    }
+
+    fun updateTaskSubNotesVisibleFast(taskId: String, state: HotState): Boolean {
+        val task = state.buckets.asSequence().flatMap { it.tasks.asSequence() }.firstOrNull { it.id == taskId }
+            ?: return false
+        val cv = ContentValues().apply {
+            put("is_sub_notes_visible", if (task.isSubNotesVisible) 1 else 0)
+        }
+        return writableDatabase.update("tasks", cv, "id = ?", arrayOf(taskId)) > 0
+    }
+
+    fun updateTaskPinnedFast(taskId: String, state: HotState): Boolean {
+        val pair = state.buckets.asSequence()
+            .flatMap { b -> b.tasks.asSequence().map { b to it } }
+            .firstOrNull { (_, t) -> t.id == taskId } ?: return false
+        val (bucket, task) = pair
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val cv = ContentValues().apply {
+                put("is_pinned", if (task.isPinned) 1 else 0)
+                put("pinned_updated_at_ms", task.pinnedUpdatedAtMs)
+                put("updated_at_ms", task.updatedAtMs)
+            }
+            val updated = db.update("tasks", cv, "id = ?", arrayOf(taskId))
+            if (updated == 0) return false
+            val bCv = ContentValues().apply { put("updated_at_ms", bucket.updatedAtMs) }
+            db.update("buckets", bCv, "id = ?", arrayOf(bucket.id))
+            db.delete("deleted_buckets", "id = ?", arrayOf(bucket.id))
+            db.setTransactionSuccessful()
+            return true
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun updateSubTaskDoneFast(taskId: String, subTaskId: String, state: HotState): Boolean {
+        val pair = state.buckets.asSequence()
+            .flatMap { b -> b.tasks.asSequence().map { b to it } }
+            .firstOrNull { (_, t) -> t.id == taskId } ?: return false
+        val (bucket, task) = pair
+        val sub = task.subtasks.firstOrNull { it.id == subTaskId } ?: return false
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val sCv = ContentValues().apply {
+                put("done", if (sub.done) 1 else 0)
+                put("done_updated_at_ms", sub.doneUpdatedAtMs)
+                put("updated_at_ms", sub.updatedAtMs)
+            }
+            if (db.update("subtasks", sCv, "id = ? AND task_id = ?", arrayOf(subTaskId, taskId)) == 0) {
+                return false
+            }
+            val tCv = ContentValues().apply { put("updated_at_ms", task.updatedAtMs) }
+            db.update("tasks", tCv, "id = ?", arrayOf(taskId))
+            val bCv = ContentValues().apply { put("updated_at_ms", bucket.updatedAtMs) }
+            db.update("buckets", bCv, "id = ?", arrayOf(bucket.id))
+            db.delete("deleted_buckets", "id = ?", arrayOf(bucket.id))
+            db.setTransactionSuccessful()
+            return true
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun updateTaskMarkdownFast(taskId: String, state: HotState): Boolean {
+        val pair = state.buckets.asSequence()
+            .flatMap { b -> b.tasks.asSequence().map { b to it } }
+            .firstOrNull { (_, t) -> t.id == taskId } ?: return false
+        val (bucket, task) = pair
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val cv = ContentValues().apply {
+                put("md_file_name", task.mdFileName)
+                put("md_content", task.mdContent)
+                put("md_updated_at_ms", task.mdUpdatedAtMs)
+                put("updated_at_ms", task.updatedAtMs)
+            }
+            if (db.update("tasks", cv, "id = ?", arrayOf(taskId)) == 0) return false
+            val bCv = ContentValues().apply { put("updated_at_ms", bucket.updatedAtMs) }
+            db.update("buckets", bCv, "id = ?", arrayOf(bucket.id))
+            db.delete("deleted_buckets", "id = ?", arrayOf(bucket.id))
+            db.setTransactionSuccessful()
+            return true
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun updateSubTaskMarkdownFast(taskId: String, subTaskId: String, state: HotState): Boolean {
+        val pair = state.buckets.asSequence()
+            .flatMap { b -> b.tasks.asSequence().map { b to it } }
+            .firstOrNull { (_, t) -> t.id == taskId } ?: return false
+        val (bucket, task) = pair
+        val sub = task.subtasks.firstOrNull { it.id == subTaskId } ?: return false
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val sCv = ContentValues().apply {
+                put("md_file_name", sub.mdFileName)
+                put("md_content", sub.mdContent)
+                put("md_updated_at_ms", sub.mdUpdatedAtMs)
+                put("updated_at_ms", sub.updatedAtMs)
+            }
+            if (db.update("subtasks", sCv, "id = ? AND task_id = ?", arrayOf(subTaskId, taskId)) == 0) {
+                return false
+            }
+            val tCv = ContentValues().apply { put("updated_at_ms", task.updatedAtMs) }
+            db.update("tasks", tCv, "id = ?", arrayOf(taskId))
+            val bCv = ContentValues().apply { put("updated_at_ms", bucket.updatedAtMs) }
+            db.update("buckets", bCv, "id = ?", arrayOf(bucket.id))
+            db.delete("deleted_buckets", "id = ?", arrayOf(bucket.id))
+            db.setTransactionSuccessful()
+            return true
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     companion object {
         const val DB_NAME = "ram_notes.db"
         const val DB_VERSION = 11
