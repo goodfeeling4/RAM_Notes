@@ -55,6 +55,7 @@ class RamNotesDbHelper(context: Context) :
                 is_pinned INTEGER NOT NULL DEFAULT 0,
                 pinned_updated_at_ms INTEGER NOT NULL DEFAULT 0,
                 is_sub_notes_visible INTEGER NOT NULL DEFAULT 0,
+                sub_notes_visible_updated_at_ms INTEGER NOT NULL DEFAULT 0,
                 md_file_name TEXT NOT NULL DEFAULT '',
                 md_content TEXT NOT NULL DEFAULT '',
                 md_updated_at_ms INTEGER NOT NULL DEFAULT 0
@@ -194,6 +195,7 @@ class RamNotesDbHelper(context: Context) :
                 "important_updated_at_ms" to "INTEGER NOT NULL DEFAULT 0",
                 "is_pinned" to "INTEGER NOT NULL DEFAULT 0",
                 "pinned_updated_at_ms" to "INTEGER NOT NULL DEFAULT 0",
+                "sub_notes_visible_updated_at_ms" to "INTEGER NOT NULL DEFAULT 0",
                 "md_file_name" to "TEXT NOT NULL DEFAULT ''",
                 "md_content" to "TEXT NOT NULL DEFAULT ''",
                 "md_updated_at_ms" to "INTEGER NOT NULL DEFAULT 0"
@@ -405,7 +407,8 @@ class RamNotesDbHelper(context: Context) :
                    deadline_updated_at_ms, bucket_updated_at_ms,
                    is_important, important_updated_at_ms,
                    is_pinned, pinned_updated_at_ms,
-                   md_file_name, md_content, md_updated_at_ms
+                   md_file_name, md_content, md_updated_at_ms,
+                   sub_notes_visible_updated_at_ms
             FROM tasks
             """.trimIndent(),
             null
@@ -435,6 +438,7 @@ class RamNotesDbHelper(context: Context) :
                     mdFileName = c.getString(19),
                     mdContent = c.getString(20),
                     mdUpdatedAtMs = c.getLong(21),
+                    subNotesVisibleUpdatedAtMs = c.getLong(22),
                     subtasks = subtasksByTask.remove(id).orEmpty(),
                     deletedSubtasks = delSubsByTask.remove(id).orEmpty()
                 )
@@ -566,6 +570,7 @@ class RamNotesDbHelper(context: Context) :
                         put("is_pinned", if (t.isPinned) 1 else 0)
                         put("pinned_updated_at_ms", t.pinnedUpdatedAtMs)
                         put("is_sub_notes_visible", if (t.isSubNotesVisible) 1 else 0)
+                        put("sub_notes_visible_updated_at_ms", t.subNotesVisibleUpdatedAtMs)
                         put("md_file_name", t.mdFileName)
                         put("md_content", t.mdContent)
                         put("md_updated_at_ms", t.mdUpdatedAtMs)
@@ -663,12 +668,27 @@ class RamNotesDbHelper(context: Context) :
     }
 
     fun updateTaskSubNotesVisibleFast(taskId: String, state: HotState): Boolean {
-        val task = state.buckets.asSequence().flatMap { it.tasks.asSequence() }.firstOrNull { it.id == taskId }
-            ?: return false
-        val cv = ContentValues().apply {
-            put("is_sub_notes_visible", if (task.isSubNotesVisible) 1 else 0)
+        val pair = state.buckets.asSequence()
+            .flatMap { b -> b.tasks.asSequence().map { b to it } }
+            .firstOrNull { (_, t) -> t.id == taskId } ?: return false
+        val (bucket, task) = pair
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val cv = ContentValues().apply {
+                put("is_sub_notes_visible", if (task.isSubNotesVisible) 1 else 0)
+                put("sub_notes_visible_updated_at_ms", task.subNotesVisibleUpdatedAtMs)
+                put("updated_at_ms", task.updatedAtMs)
+            }
+            if (db.update("tasks", cv, "id = ?", arrayOf(taskId)) == 0) return false
+            val bCv = ContentValues().apply { put("updated_at_ms", bucket.updatedAtMs) }
+            db.update("buckets", bCv, "id = ?", arrayOf(bucket.id))
+            db.delete("deleted_buckets", "id = ?", arrayOf(bucket.id))
+            db.setTransactionSuccessful()
+            return true
+        } finally {
+            db.endTransaction()
         }
-        return writableDatabase.update("tasks", cv, "id = ?", arrayOf(taskId)) > 0
     }
 
     fun updateTaskPinnedFast(taskId: String, state: HotState): Boolean {
@@ -782,6 +802,6 @@ class RamNotesDbHelper(context: Context) :
 
     companion object {
         const val DB_NAME = "ram_notes.db"
-        const val DB_VERSION = 11
+        const val DB_VERSION = 12
     }
 }

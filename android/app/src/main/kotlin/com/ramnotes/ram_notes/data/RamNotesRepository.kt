@@ -326,6 +326,7 @@ class RamNotesRepository(
                 bucketTs,
                 importantTs,
                 pinnedTs,
+                existingTask.subNotesVisibleUpdatedAtMs,
                 existingTask.mdUpdatedAtMs
             )
             for (s in nextSubtasks) nextUpdated = maxOf(nextUpdated, s.effectiveUpdatedAtMs())
@@ -421,7 +422,8 @@ class RamNotesRepository(
         val restoredTask = entry.task.copy(
             updatedAtMs = maxOf(entry.task.updatedAtMs, nowMs),
             bucketUpdatedAtMs = maxOf(entry.task.bucketUpdatedAtMs, nowMs),
-            isSubNotesVisible = false
+            isSubNotesVisible = false,
+            subNotesVisibleUpdatedAtMs = nowMs
         )
         val existingBucket = state.bucketById(entry.bucketId)
         val nextBuckets = if (existingBucket != null) {
@@ -437,13 +439,21 @@ class RamNotesRepository(
                 }
             }
         } else {
+            val hasExplicitOrder = state.buckets.any { it.orderUpdatedAtMs > 0L }
+            val nextSortOrder = if (hasExplicitOrder) {
+                (state.buckets.maxOfOrNull { it.sortOrder } ?: -1) + 1
+            } else {
+                0
+            }
             state.buckets + TaskBucket(
                 id = entry.bucketId.ifBlank { nextId("bucket", nowMs) },
                 name = entry.bucketName.ifBlank { TaskBucket.DEFAULT_BUCKET_NAME },
                 tasks = listOf(restoredTask),
                 createdAtMs = nowMs,
                 updatedAtMs = nowMs,
-                nameUpdatedAtMs = nowMs
+                nameUpdatedAtMs = nowMs,
+                sortOrder = nextSortOrder,
+                orderUpdatedAtMs = if (hasExplicitOrder) nowMs else 0L
             )
         }
         state.copy(
@@ -540,16 +550,24 @@ class RamNotesRepository(
         if (changed) state.copy(deletedHistory = nextHistory) else state
     }
 
-    fun toggleDeletedTaskSubNotes(taskId: String): HotState = hotStore.update { state, nowMs ->
+    fun toggleDeletedTaskSubNotes(taskId: String): HotState = mutate(syncMdToDisk = false) { state, nowMs ->
         val activeHistory = state.activeDeletedHistory(nowMs)
+        var changed = false
         val nextHistory = activeHistory.map { entry ->
             if (entry.task.id == taskId && entry.task.hasSubNotes) {
-                entry.copy(task = entry.task.copy(isSubNotesVisible = !entry.task.isSubNotesVisible))
+                changed = true
+                entry.copy(
+                    task = entry.task.copy(
+                        isSubNotesVisible = !entry.task.isSubNotesVisible,
+                        subNotesVisibleUpdatedAtMs = nowMs,
+                        updatedAtMs = maxOf(entry.task.updatedAtMs, nowMs)
+                    )
+                )
             } else {
                 entry
             }
         }
-        state.copy(deletedHistory = nextHistory)
+        if (changed) state.copy(deletedHistory = nextHistory) else state
     }
 
     fun pruneExpiredDeletedHistory(): HotState = mutate { state, nowMs ->
@@ -605,25 +623,44 @@ class RamNotesRepository(
         return updated
     }
 
-    fun toggleTaskSubNotes(taskId: String, bucketId: String? = null): HotState = mutateLocalOnly(
+    fun toggleTaskSubNotes(taskId: String, bucketId: String? = null): HotState = mutate(
         syncMdToDisk = false,
         fastDbWrite = { db, st -> db.updateTaskSubNotesVisibleFast(taskId, st) }
-    ) { state, _ ->
+    ) { state, nowMs ->
+        val touchedBucketIds = mutableSetOf<String>()
         val nextBuckets = state.buckets.map { bucket ->
             if (bucketId == null || bucket.id == bucketId) {
+                var matched = false
                 val nextTasks = bucket.tasks.map { task ->
                     if (task.id == taskId && task.hasSubNotes) {
-                        task.copy(isSubNotesVisible = !task.isSubNotesVisible)
+                        matched = true
+                        task.copy(
+                            isSubNotesVisible = !task.isSubNotesVisible,
+                            subNotesVisibleUpdatedAtMs = nowMs,
+                            updatedAtMs = maxOf(task.updatedAtMs, nowMs)
+                        )
                     } else {
                         task
                     }
                 }
-                bucket.copy(tasks = nextTasks)
+                if (matched) {
+                    touchedBucketIds.add(bucket.id)
+                    bucket.copy(tasks = nextTasks, updatedAtMs = maxOf(bucket.updatedAtMs, nowMs))
+                } else {
+                    bucket
+                }
             } else {
                 bucket
             }
         }
-        state.copy(buckets = nextBuckets)
+        if (touchedBucketIds.isEmpty()) {
+            state
+        } else {
+            state.copy(
+                buckets = nextBuckets,
+                deletedBuckets = state.deletedBuckets.filterNot { it.id in touchedBucketIds }
+            )
+        }
     }
 
     fun toggleSubTaskDone(

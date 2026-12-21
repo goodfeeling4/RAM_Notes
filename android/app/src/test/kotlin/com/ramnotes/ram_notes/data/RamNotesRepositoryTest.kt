@@ -1123,4 +1123,78 @@ class RamNotesRepositoryTest {
         assertEquals("moved.md", updatedTask.mdFileName)
         assertEquals("# Still saves", updatedTask.mdContent)
     }
+
+    @Test
+    fun sync_mergesSubtaskVisibilityAndBucketOrderCommutatively() {
+        val deadline = nowMs + 86_400_000L
+        val defaultId = repo.loadState().buckets.first().id
+        val (_, workBucket) = repo.createBucket("Work")
+        repo.addTask(
+            title = "Parent",
+            takeTimeMinutes = 25,
+            deadlineAtMs = deadline,
+            subtasks = listOf(SubTask(id = "sub_vis_1", title = "Child", takeTimeMinutes = 10)),
+            bucketId = defaultId
+        )
+        val taskId = repo.loadState().bucketById(defaultId)!!.tasks.first().id
+
+        // Open subtasks on Android and advance clock before remote updates arrive
+        nowMs += 5_000L
+        val afterOpen = repo.toggleTaskSubNotes(taskId, defaultId)
+        val openedTask = afterOpen.bucketById(defaultId)!!.tasks.first()
+        assertTrue(openedTask.isSubNotesVisible)
+        assertEquals(nowMs, openedTask.subNotesVisibleUpdatedAtMs)
+
+        // Simulate Linux peer reordering [Work, Default] later and toggling subtask visibility
+        val linuxPayload = JSONObject()
+            .put("version", 4)
+            .put(
+                "buckets",
+                JSONArray()
+                    .put(
+                        JSONObject()
+                            .put("id", workBucket.id)
+                            .put("name", "Work")
+                            .put("createdAtMs", workBucket.createdAtMs)
+                            .put("updatedAtMs", nowMs + 10_000L)
+                            .put("nameUpdatedAtMs", workBucket.nameUpdatedAtMs)
+                            .put("sortOrder", 0)
+                            .put("orderUpdatedAtMs", nowMs + 10_000L)
+                            .put("tasks", JSONArray())
+                    )
+                    .put(
+                        JSONObject()
+                            .put("id", defaultId)
+                            .put("name", TaskBucket.DEFAULT_BUCKET_NAME)
+                            .put("createdAtMs", 0L)
+                            .put("updatedAtMs", nowMs + 12_000L)
+                            .put("nameUpdatedAtMs", 0L)
+                            .put("sortOrder", 1)
+                            .put("orderUpdatedAtMs", nowMs + 10_000L)
+                            .put(
+                                "tasks",
+                                JSONArray().put(
+                                    openedTask.toJson()
+                                        .put("isSubNotesVisible", false)
+                                        .put("subNotesVisibleUpdatedAtMs", nowMs + 12_000L)
+                                        .put("updatedAtMs", nowMs + 12_000L)
+                                )
+                            )
+                    )
+            )
+            .put("widgetBindings", JSONObject())
+            .put("timer", RunwayTimerState.initial(25).toJson())
+            .put("deletedHistory", JSONArray())
+            .put("deletedBuckets", JSONArray())
+            .put("purgedTasks", JSONArray())
+
+        val remote = HotState.fromJson(linuxPayload)
+        val mergedAb = afterOpen.mergeWith(remote, nowMs + 15_000L)
+        val mergedBa = remote.mergeWith(afterOpen, nowMs + 15_000L)
+        assertEquals(mergedAb, mergedBa)
+        assertEquals(listOf(workBucket.id, defaultId), mergedAb.buckets.map { it.id })
+        val mergedTask = mergedAb.bucketById(defaultId)!!.tasks.first()
+        assertFalse(mergedTask.isSubNotesVisible)
+        assertEquals(nowMs + 12_000L, mergedTask.subNotesVisibleUpdatedAtMs)
+    }
 }

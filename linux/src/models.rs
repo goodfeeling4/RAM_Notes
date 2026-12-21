@@ -428,6 +428,8 @@ pub struct TaskNote {
     #[serde(default)]
     pub is_sub_notes_visible: bool,
     #[serde(default)]
+    pub sub_notes_visible_updated_at_ms: i64,
+    #[serde(default)]
     pub md_file_name: String,
     #[serde(default)]
     pub md_content: String,
@@ -577,6 +579,10 @@ impl TaskNote {
         self.md_updated_at_ms
     }
 
+    pub fn effective_sub_notes_visible_ts(&self) -> i64 {
+        self.sub_notes_visible_updated_at_ms
+    }
+
     pub fn effective_updated_at_ms(&self) -> i64 {
         let mut max_ts = self
             .updated_at_ms
@@ -588,6 +594,7 @@ impl TaskNote {
             .max(self.bucket_updated_at_ms)
             .max(self.important_updated_at_ms)
             .max(self.pinned_updated_at_ms)
+            .max(self.sub_notes_visible_updated_at_ms)
             .max(self.md_updated_at_ms);
         for sub in &self.subtasks {
             max_ts = max_ts.max(sub.effective_updated_at_ms());
@@ -647,6 +654,7 @@ impl TaskNote {
                 is_pinned,
                 pinned_updated_at_ms: now,
                 is_sub_notes_visible: false,
+                sub_notes_visible_updated_at_ms: 0,
                 md_file_name: String::new(),
                 md_content: String::new(),
                 md_updated_at_ms: 0,
@@ -771,6 +779,7 @@ impl TaskNote {
             .max(bucket_ts)
             .max(important_ts)
             .max(pinned_ts)
+            .max(prev.sub_notes_visible_updated_at_ms)
             .max(prev.md_updated_at_ms);
         for s in &subtasks {
             updated_at_ms = updated_at_ms.max(s.effective_updated_at_ms());
@@ -798,6 +807,7 @@ impl TaskNote {
             is_pinned,
             pinned_updated_at_ms: pinned_ts,
             is_sub_notes_visible: prev.is_sub_notes_visible,
+            sub_notes_visible_updated_at_ms: prev.sub_notes_visible_updated_at_ms,
             md_file_name: prev.md_file_name.clone(),
             md_content: prev.md_content.clone(),
             md_updated_at_ms: prev.md_updated_at_ms,
@@ -879,6 +889,17 @@ impl TaskNote {
             (other.is_pinned, b_pin_ts)
         };
 
+        let a_sub_vis_ts = self.effective_sub_notes_visible_ts();
+        let b_sub_vis_ts = other.effective_sub_notes_visible_ts();
+        let (is_sub_notes_visible, sub_notes_visible_updated_at_ms) = if a_sub_vis_ts > b_sub_vis_ts
+            || (a_sub_vis_ts == b_sub_vis_ts
+                && (self.is_sub_notes_visible || !other.is_sub_notes_visible))
+        {
+            (self.is_sub_notes_visible, a_sub_vis_ts)
+        } else {
+            (other.is_sub_notes_visible, b_sub_vis_ts)
+        };
+
         let a_md_ts = self.effective_md_ts();
         let b_md_ts = other.effective_md_ts();
         let (md_file_name, md_content, md_updated_at_ms) = if a_md_ts > b_md_ts
@@ -948,6 +969,7 @@ impl TaskNote {
             .max(bucket_updated_at_ms)
             .max(important_updated_at_ms)
             .max(pinned_updated_at_ms)
+            .max(sub_notes_visible_updated_at_ms)
             .max(md_updated_at_ms);
         for sub in &subtasks {
             updated_at_ms = updated_at_ms.max(sub.effective_updated_at_ms());
@@ -974,7 +996,8 @@ impl TaskNote {
             important_updated_at_ms,
             is_pinned,
             pinned_updated_at_ms,
-            is_sub_notes_visible: self.is_sub_notes_visible,
+            is_sub_notes_visible,
+            sub_notes_visible_updated_at_ms,
             md_file_name,
             md_content,
             md_updated_at_ms,
@@ -999,6 +1022,10 @@ pub struct TaskBucket {
     pub updated_at_ms: i64,
     #[serde(default)]
     pub name_updated_at_ms: i64,
+    #[serde(default)]
+    pub sort_order: i32,
+    #[serde(default)]
+    pub order_updated_at_ms: i64,
 }
 
 impl TaskBucket {
@@ -1013,6 +1040,8 @@ impl TaskBucket {
             created_at_ms: 0,
             updated_at_ms: 0,
             name_updated_at_ms: 0,
+            sort_order: 0,
+            order_updated_at_ms: 0,
         }
     }
 
@@ -1192,6 +1221,45 @@ impl HotState {
         true
     }
 
+    /// Reorders `self.buckets` to match `ordered_bucket_ids` (appending any remaining buckets in existing order)
+    /// and stamps LWW `sort_order` / `order_updated_at_ms` metadata for cross-device sync.
+    pub fn reorder_buckets(&mut self, ordered_bucket_ids: &[String], current_ms: i64) -> bool {
+        if self.buckets.len() <= 1 {
+            return false;
+        }
+        let prev_ids: Vec<String> = self.buckets.iter().map(|b| b.id.clone()).collect();
+        let mut by_id: HashMap<String, TaskBucket> = self
+            .buckets
+            .drain(..)
+            .map(|b| (b.id.clone(), b))
+            .collect();
+        let mut next = Vec::with_capacity(by_id.len());
+        let mut seen = std::collections::HashSet::new();
+        for id in ordered_bucket_ids {
+            if seen.insert(id.clone()) {
+                if let Some(b) = by_id.remove(id) {
+                    next.push(b);
+                }
+            }
+        }
+        // Preserve any buckets not named in `ordered_bucket_ids` deterministically
+        let mut leftovers: Vec<TaskBucket> = by_id.into_values().collect();
+        leftovers.sort_by(|a, b| a.created_at_ms.cmp(&b.created_at_ms).then_with(|| a.id.cmp(&b.id)));
+        next.extend(leftovers);
+        let next_ids: Vec<String> = next.iter().map(|b| b.id.clone()).collect();
+        if next_ids == prev_ids {
+            self.buckets = next;
+            return false;
+        }
+        for (idx, b) in next.iter_mut().enumerate() {
+            b.sort_order = idx as i32;
+            b.order_updated_at_ms = current_ms;
+            b.updated_at_ms = b.updated_at_ms.max(current_ms);
+        }
+        self.buckets = next;
+        true
+    }
+
     pub fn delete_task(&mut self, bucket_id: &str, task_id: &str, current_ms: i64) -> bool {
         let Some(bucket) = self.buckets.iter_mut().find(|b| b.id == bucket_id) else {
             return false;
@@ -1231,6 +1299,12 @@ impl HotState {
             bucket.updated_at_ms = bucket.updated_at_ms.max(current_ms);
             bucket.tasks.push(task);
         } else {
+            let has_explicit_order = self.buckets.iter().any(|b| b.order_updated_at_ms > 0);
+            let next_sort_order = if has_explicit_order {
+                self.buckets.iter().map(|b| b.sort_order).max().unwrap_or(-1) + 1
+            } else {
+                0
+            };
             self.buckets.push(TaskBucket {
                 id: entry.bucket_id,
                 name: entry.bucket_name,
@@ -1238,6 +1312,8 @@ impl HotState {
                 created_at_ms: current_ms,
                 updated_at_ms: current_ms,
                 name_updated_at_ms: current_ms,
+                sort_order: next_sort_order,
+                order_updated_at_ms: if has_explicit_order { current_ms } else { 0 },
             });
         }
         true
@@ -1362,6 +1438,8 @@ impl HotState {
             created_at_ms: i64,
             updated_at_ms: i64,
             name_updated_at_ms: i64,
+            sort_order: i32,
+            order_updated_at_ms: i64,
         }
 
         struct ActiveCandidate {
@@ -1399,12 +1477,16 @@ impl HotState {
             }
         }
 
-        // 3. Merge bucket metadata with per-field name LWW
+        // 3. Merge bucket metadata with per-field name and order LWW
         let mut bucket_meta: HashMap<String, BucketMeta> = HashMap::new();
         for src in [self, remote] {
             for b in &src.buckets {
                 let b_name_ts = b.effective_name_ts();
-                let b_eff_updated = b.updated_at_ms.max(b.created_at_ms).max(b_name_ts);
+                let b_eff_updated = b
+                    .updated_at_ms
+                    .max(b.created_at_ms)
+                    .max(b_name_ts)
+                    .max(b.order_updated_at_ms);
                 bucket_meta
                     .entry(b.id.clone())
                     .and_modify(|existing| {
@@ -1415,18 +1497,28 @@ impl HotState {
                             existing.name = b.name.clone();
                             existing.name_updated_at_ms = b_name_ts;
                         }
+                        if b.order_updated_at_ms > existing.order_updated_at_ms
+                            || (b.order_updated_at_ms == existing.order_updated_at_ms
+                                && b.sort_order < existing.sort_order)
+                        {
+                            existing.sort_order = b.sort_order;
+                            existing.order_updated_at_ms = b.order_updated_at_ms;
+                        }
                         existing.created_at_ms =
                             min_nonzero(existing.created_at_ms, b.created_at_ms);
                         existing.updated_at_ms = existing
                             .updated_at_ms
                             .max(b_eff_updated)
-                            .max(existing.name_updated_at_ms);
+                            .max(existing.name_updated_at_ms)
+                            .max(existing.order_updated_at_ms);
                     })
                     .or_insert(BucketMeta {
                         name: b.name.clone(),
                         created_at_ms: b.created_at_ms,
                         updated_at_ms: b_eff_updated,
                         name_updated_at_ms: b_name_ts,
+                        sort_order: b.sort_order,
+                        order_updated_at_ms: b.order_updated_at_ms,
                     });
             }
         }
@@ -1595,6 +1687,8 @@ impl HotState {
                     created_at_ms: meta.created_at_ms,
                     updated_at_ms: revived_updated,
                     name_updated_at_ms: meta.name_updated_at_ms,
+                    sort_order: meta.sort_order,
+                    order_updated_at_ms: meta.order_updated_at_ms,
                 });
             } else {
                 merged_buckets.push(TaskBucket {
@@ -1604,6 +1698,8 @@ impl HotState {
                     created_at_ms: meta.created_at_ms,
                     updated_at_ms: meta.updated_at_ms,
                     name_updated_at_ms: meta.name_updated_at_ms,
+                    sort_order: meta.sort_order,
+                    order_updated_at_ms: meta.order_updated_at_ms,
                 });
             }
         }
@@ -1629,12 +1725,20 @@ impl HotState {
                 created_at_ms: current_ms,
                 updated_at_ms: max_task_ts.max(current_ms),
                 name_updated_at_ms: current_ms,
+                sort_order: 0,
+                order_updated_at_ms: 0,
             });
         }
 
         merged_buckets.sort_by(|a, b| {
-            a.created_at_ms
-                .cmp(&b.created_at_ms)
+            let a_ord = if a.order_updated_at_ms > 0 { 0 } else { 1 };
+            let b_ord = if b.order_updated_at_ms > 0 { 0 } else { 1 };
+            let a_pos = if a.order_updated_at_ms > 0 { a.sort_order } else { 0 };
+            let b_pos = if b.order_updated_at_ms > 0 { b.sort_order } else { 0 };
+            a_ord
+                .cmp(&b_ord)
+                .then_with(|| a_pos.cmp(&b_pos))
+                .then_with(|| a.created_at_ms.cmp(&b.created_at_ms))
                 .then_with(|| a.id.cmp(&b.id))
         });
 
@@ -1914,6 +2018,7 @@ mod tests {
             created_at_ms: 10_000,
             updated_at_ms: 10_000,
             name_updated_at_ms: 10_000,
+            ..Default::default()
         });
         assert!(dev_a.delete_bucket(TaskBucket::DEFAULT_ID, 20_000));
         assert_eq!(dev_a.buckets.len(), 1);
@@ -1963,6 +2068,7 @@ mod tests {
             created_at_ms: 5_000,
             updated_at_ms: 5_000,
             name_updated_at_ms: 5_000,
+            ..Default::default()
         });
         let dev_b = dev_a.clone();
 
@@ -2033,6 +2139,7 @@ mod tests {
             created_at_ms: base_ts,
             updated_at_ms: base_ts,
             name_updated_at_ms: base_ts,
+            ..Default::default()
         };
         let b2 = TaskBucket {
             id: "b2".into(),
@@ -2041,6 +2148,7 @@ mod tests {
             created_at_ms: base_ts + 5,
             updated_at_ms: base_ts,
             name_updated_at_ms: base_ts,
+            ..Default::default()
         };
 
         // Device A offline: edits description at 20_000, checks s1 at 21_000, deletes s2 at 22_000,
@@ -2072,6 +2180,7 @@ mod tests {
                 created_at_ms: base_ts,
                 updated_at_ms: 22_000,
                 name_updated_at_ms: 20_000,
+                ..Default::default()
             },
             b2.clone(),
         ];
@@ -2114,6 +2223,7 @@ mod tests {
                 created_at_ms: base_ts,
                 updated_at_ms: 25_000,
                 name_updated_at_ms: base_ts,
+                ..Default::default()
             },
             TaskBucket {
                 id: "b2".into(),
@@ -2122,6 +2232,7 @@ mod tests {
                 created_at_ms: base_ts + 5,
                 updated_at_ms: 25_000,
                 name_updated_at_ms: base_ts,
+                ..Default::default()
             },
         ];
         dev_b.timer = dev_b.timer.reset_at(Some(45), 18_000);
@@ -2191,6 +2302,7 @@ mod tests {
             created_at_ms: now,
             updated_at_ms: now,
             name_updated_at_ms: now,
+            ..Default::default()
         });
 
         let ordered = st.buckets[1].ordered_tasks();
@@ -2315,5 +2427,130 @@ mod tests {
             "## Subtask Details"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reorder_buckets_moves_and_preserves_all_buckets() {
+        let mut st = HotState::default();
+        st.buckets.push(TaskBucket {
+            id: "b2".into(),
+            name: "Bucket 2".into(),
+            ..Default::default()
+        });
+        st.buckets.push(TaskBucket {
+            id: "b3".into(),
+            name: "Bucket 3".into(),
+            ..Default::default()
+        });
+        let order = vec!["b3".to_string(), TaskBucket::DEFAULT_ID.to_string(), "b2".to_string()];
+        assert!(st.reorder_buckets(&order, 5_000));
+        let ids: Vec<&str> = st.buckets.iter().map(|b| b.id.as_str()).collect();
+        assert_eq!(ids, vec!["b3", TaskBucket::DEFAULT_ID, "b2"]);
+        assert_eq!(st.buckets[0].sort_order, 0);
+        assert_eq!(st.buckets[1].sort_order, 1);
+        assert_eq!(st.buckets[2].sort_order, 2);
+        assert_eq!(st.buckets[0].order_updated_at_ms, 5_000);
+        assert!(!st.reorder_buckets(&order, 6_000));
+    }
+
+    #[test]
+    fn merge_syncs_bucket_order_and_subtask_visibility_commutatively() {
+        let now = 100_000;
+        let base_sub = sample_sub("s1", "Sub 1", 10, false, 1_000);
+        let base_task = TaskNote::from_edit(
+            None,
+            "t1".into(),
+            "Main Task".into(),
+            "".into(),
+            25,
+            false,
+            now + 86_400_000,
+            false,
+            false,
+            false,
+            vec![base_sub],
+            1_000,
+        );
+
+        let b1 = TaskBucket {
+            id: "b1".into(),
+            name: "First".into(),
+            tasks: vec![base_task.clone()],
+            created_at_ms: 1_000,
+            updated_at_ms: 1_000,
+            name_updated_at_ms: 1_000,
+            ..Default::default()
+        };
+        let b2 = TaskBucket {
+            id: "b2".into(),
+            name: "Second".into(),
+            tasks: vec![],
+            created_at_ms: 2_000,
+            updated_at_ms: 2_000,
+            name_updated_at_ms: 2_000,
+            ..Default::default()
+        };
+        let b3 = TaskBucket {
+            id: "b3".into(),
+            name: "Third".into(),
+            tasks: vec![],
+            created_at_ms: 3_000,
+            updated_at_ms: 3_000,
+            name_updated_at_ms: 3_000,
+            ..Default::default()
+        };
+
+        // Device A reorders buckets to [b3, b1, b2] at 20_000 and opens t1 subtasks at 21_000.
+        let mut dev_a = HotState {
+            buckets: vec![b1.clone(), b2.clone(), b3.clone()],
+            ..Default::default()
+        };
+        assert!(dev_a.reorder_buckets(&["b3".into(), "b1".into(), "b2".into()], 20_000));
+        dev_a.buckets[1].tasks[0].is_sub_notes_visible = true;
+        dev_a.buckets[1].tasks[0].sub_notes_visible_updated_at_ms = 21_000;
+        dev_a.buckets[1].tasks[0].updated_at_ms = 21_000;
+
+        // Device B keeps creation order (order_updated_at_ms = 0) and edits task title at 25_000
+        // without touching sub_notes_visible_updated_at_ms (remains 0).
+        let mut task_b = base_task;
+        task_b.title = "Edited Title on B".into();
+        task_b.title_updated_at_ms = 25_000;
+        task_b.updated_at_ms = 25_000;
+        let dev_b = HotState {
+            buckets: vec![
+                TaskBucket {
+                    tasks: vec![task_b],
+                    ..b1
+                },
+                b2,
+                b3,
+            ],
+            ..Default::default()
+        };
+
+        let ab = dev_a.merge_with(&dev_b, now);
+        let ba = dev_b.merge_with(&dev_a, now);
+        assert_eq!(ab, ba);
+        let ids: Vec<&str> = ab.buckets.iter().map(|b| b.id.as_str()).collect();
+        assert_eq!(ids, vec!["b3", "b1", "b2"]);
+        let merged_t1 = &ab.buckets[1].tasks[0];
+        assert_eq!(merged_t1.title, "Edited Title on B");
+        assert!(merged_t1.is_sub_notes_visible);
+        assert_eq!(merged_t1.sub_notes_visible_updated_at_ms, 21_000);
+
+        // Now Device B collapses subtasks later at 30_000 and reorders to [b2, b3, b1] at 31_000.
+        let mut dev_b2 = ab.clone();
+        assert!(dev_b2.reorder_buckets(&["b2".into(), "b3".into(), "b1".into()], 31_000));
+        dev_b2.buckets[2].tasks[0].is_sub_notes_visible = false;
+        dev_b2.buckets[2].tasks[0].sub_notes_visible_updated_at_ms = 30_000;
+        dev_b2.buckets[2].tasks[0].updated_at_ms = 30_000;
+
+        let ab2 = dev_a.merge_with(&dev_b2, now);
+        let ba2 = dev_b2.merge_with(&dev_a, now);
+        assert_eq!(ab2, ba2);
+        let ids2: Vec<&str> = ab2.buckets.iter().map(|b| b.id.as_str()).collect();
+        assert_eq!(ids2, vec!["b2", "b3", "b1"]);
+        assert!(!ab2.buckets[2].tasks[0].is_sub_notes_visible);
+        assert_eq!(ab2.buckets[2].tasks[0].sub_notes_visible_updated_at_ms, 30_000);
     }
 }

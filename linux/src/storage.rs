@@ -15,7 +15,7 @@ use std::time::UNIX_EPOCH;
 pub const DB_FILE: &str = "ram_notes.db";
 pub const LEGACY_JSON_FILE: &str = "hot_state.json";
 pub const LEGACY_MIGRATED_FILE: &str = "hot_state.json.migrated";
-const SCHEMA_VERSION: i64 = 11;
+const SCHEMA_VERSION: i64 = 12;
 
 #[cfg(unix)]
 fn set_unix_mode(path: &Path, mode: u32) {
@@ -84,7 +84,9 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             name TEXT NOT NULL,
             created_at_ms INTEGER NOT NULL DEFAULT 0,
             updated_at_ms INTEGER NOT NULL DEFAULT 0,
-            name_updated_at_ms INTEGER NOT NULL DEFAULT 0
+            name_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            order_updated_at_ms INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS tasks (
             id TEXT PRIMARY KEY,
@@ -106,6 +108,7 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             is_pinned INTEGER NOT NULL DEFAULT 0,
             pinned_updated_at_ms INTEGER NOT NULL DEFAULT 0,
             is_sub_notes_visible INTEGER NOT NULL DEFAULT 0,
+            sub_notes_visible_updated_at_ms INTEGER NOT NULL DEFAULT 0,
             md_file_name TEXT NOT NULL DEFAULT '',
             md_content TEXT NOT NULL DEFAULT '',
             md_updated_at_ms INTEGER NOT NULL DEFAULT 0
@@ -166,6 +169,8 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     for stmt in [
         "ALTER TABLE buckets ADD COLUMN updated_at_ms INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE buckets ADD COLUMN name_updated_at_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE buckets ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE buckets ADD COLUMN order_updated_at_ms INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE tasks ADD COLUMN title_updated_at_ms INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE tasks ADD COLUMN description_updated_at_ms INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE tasks ADD COLUMN take_time_updated_at_ms INTEGER NOT NULL DEFAULT 0",
@@ -175,6 +180,7 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         "ALTER TABLE tasks ADD COLUMN important_updated_at_ms INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE tasks ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE tasks ADD COLUMN pinned_updated_at_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE tasks ADD COLUMN sub_notes_visible_updated_at_ms INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE tasks ADD COLUMN md_file_name TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE tasks ADD COLUMN md_content TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE tasks ADD COLUMN md_updated_at_ms INTEGER NOT NULL DEFAULT 0",
@@ -530,7 +536,8 @@ fn read_state_conn(conn: &Connection) -> rusqlite::Result<HotState> {
                     deadline_updated_at_ms, bucket_updated_at_ms,
                     is_important, important_updated_at_ms,
                     is_pinned, pinned_updated_at_ms,
-                    md_file_name, md_content, md_updated_at_ms
+                    md_file_name, md_content, md_updated_at_ms,
+                    sub_notes_visible_updated_at_ms
              FROM tasks",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -562,6 +569,7 @@ fn read_state_conn(conn: &Connection) -> rusqlite::Result<HotState> {
                     md_file_name: r.get(19)?,
                     md_content: r.get(20)?,
                     md_updated_at_ms: r.get(21)?,
+                    sub_notes_visible_updated_at_ms: r.get(22)?,
                     subtasks: subs,
                     deleted_subtasks: del_subs,
                 },
@@ -575,7 +583,7 @@ fn read_state_conn(conn: &Connection) -> rusqlite::Result<HotState> {
     let mut buckets = Vec::new();
     {
         let mut stmt = conn.prepare(
-            "SELECT id, name, created_at_ms, updated_at_ms, name_updated_at_ms FROM buckets ORDER BY rowid ASC",
+            "SELECT id, name, created_at_ms, updated_at_ms, name_updated_at_ms, sort_order, order_updated_at_ms FROM buckets ORDER BY rowid ASC",
         )?;
         let rows = stmt.query_map([], |r| {
             let id: String = r.get(0)?;
@@ -587,6 +595,8 @@ fn read_state_conn(conn: &Connection) -> rusqlite::Result<HotState> {
                 created_at_ms: r.get(2)?,
                 updated_at_ms: r.get(3)?,
                 name_updated_at_ms: r.get(4)?,
+                sort_order: r.get(5)?,
+                order_updated_at_ms: r.get(6)?,
             })
         })?;
         for row in rows.flatten() {
@@ -667,8 +677,8 @@ fn write_state_conn(conn: &mut Connection, state: &HotState) -> rusqlite::Result
 
     for b in &state.buckets {
         tx.execute(
-            "INSERT INTO buckets(id, name, created_at_ms, updated_at_ms, name_updated_at_ms) VALUES(?1, ?2, ?3, ?4, ?5)",
-            params![b.id, b.name, b.created_at_ms, b.updated_at_ms, b.name_updated_at_ms],
+            "INSERT INTO buckets(id, name, created_at_ms, updated_at_ms, name_updated_at_ms, sort_order, order_updated_at_ms) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![b.id, b.name, b.created_at_ms, b.updated_at_ms, b.name_updated_at_ms, b.sort_order, b.order_updated_at_ms],
         )?;
         for t in &b.tasks {
             tx.execute(
@@ -679,8 +689,9 @@ fn write_state_conn(conn: &mut Connection, state: &HotState) -> rusqlite::Result
                     deadline_updated_at_ms, bucket_updated_at_ms,
                     is_important, important_updated_at_ms,
                     is_pinned, pinned_updated_at_ms,
-                    md_file_name, md_content, md_updated_at_ms
-                 ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+                    md_file_name, md_content, md_updated_at_ms,
+                    sub_notes_visible_updated_at_ms
+                 ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
                 params![
                     t.id,
                     b.id,
@@ -703,7 +714,8 @@ fn write_state_conn(conn: &mut Connection, state: &HotState) -> rusqlite::Result
                     t.pinned_updated_at_ms,
                     t.md_file_name,
                     t.md_content,
-                    t.md_updated_at_ms
+                    t.md_updated_at_ms,
+                    t.sub_notes_visible_updated_at_ms
                 ],
             )?;
             for s in &t.subtasks {

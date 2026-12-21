@@ -143,7 +143,7 @@ struct ButtonRect {
 }
 
 fn button_rects() -> [ButtonRect; 4] {
-    let weights = [1.15f64, 1.0, 0.9, 0.9];
+    let weights = [1.15f64, 1.10, 0.85, 0.85];
     let total_w: f64 = weights.iter().sum();
     let pad_x = 6.0;
     let gap = 6.0;
@@ -332,7 +332,7 @@ fn measure_pango_text(cr: &cairo::Context, text: &str, px: f64, bold: bool) -> (
 }
 
 /// Renders the Linux notification-style timer bar mirroring Android's `TimerNotificationHelper`
-/// (`64dp` wave wash + corner time/state micro-badges + Pause/Play/Restart, Reset, +5m, Set pills).
+/// (`64dp` wave wash + corner time/state micro-badges + Pause/Play/Restart, Terminate, +5m, Set pills).
 fn render_tbar_argb8888(key: RenderKey) -> (u32, u32, Vec<u8>) {
     let width = TBAR_WIDTH;
     let height = TBAR_HEIGHT;
@@ -436,7 +436,7 @@ fn render_tbar_argb8888(key: RenderKey) -> (u32, u32, Vec<u8>) {
         state_rgba,
     );
 
-    // Bottom tactile action pills: [Pause/Play/Restart, Reset, +5m, Set]
+    // Bottom tactile action pills: [Pause/Play/Restart, Terminate, +5m, Set]
     let rects = button_rects();
     let play_pause_label = if key.is_completed {
         "Restart"
@@ -445,7 +445,7 @@ fn render_tbar_argb8888(key: RenderKey) -> (u32, u32, Vec<u8>) {
     } else {
         "Play"
     };
-    let labels = [play_pause_label, "Reset", "+5m", "Set"];
+    let labels = [play_pause_label, "Terminate", "+5m", "Set"];
 
     for (idx, rect) in rects.iter().enumerate() {
         let hovered = key.hovered_btn == Some(idx);
@@ -490,7 +490,7 @@ fn render_tbar_argb8888(key: RenderKey) -> (u32, u32, Vec<u8>) {
                 )
             }
             _ => {
-                // Reset / +5m -> Neutral tactile dark/light pills
+                // Terminate / +5m -> Neutral tactile dark/light pills
                 let boost: f64 = if hovered { 0.12 } else { 0.0 };
                 if key.is_dark {
                     (
@@ -1230,7 +1230,7 @@ pub fn run_overlay(data_dir: &Path) {
                     last_key = None;
                 }
                 1 => {
-                    // Reset
+                    // Terminate
                     st.timer = st.timer.reset_at(None, current_ms);
                     let _ = save_timer_state(data_dir, &st.timer);
                     break;
