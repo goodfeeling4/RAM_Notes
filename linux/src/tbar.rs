@@ -13,41 +13,28 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface,
+    wl_buffer, wl_callback, wl_compositor, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm,
+    wl_shm_pool, wl_surface,
 };
-use wayland_client::{delegate_noop, Connection, Dispatch, QueueHandle, WEnum};
+use wayland_client::{delegate_noop, Connection, Dispatch, Proxy, QueueHandle, WEnum};
+use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
 const META_TBAR_ENABLED: &str = "tbar_enabled";
-const META_TBAR_ANCHOR: &str = "tbar_anchor";
-const META_TBAR_TOP_PX: &str = "tbar_top_px";
-const META_TBAR_SIDE_PX: &str = "tbar_side_px";
-const META_TBAR_OVERLAP: &str = "tbar_overlap_panel";
+const META_TBAR_X: &str = "tbar_x";
+const META_TBAR_Y: &str = "tbar_y";
 const PID_FILE_NAME: &str = "tbar.pid";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TbarAnchor {
-    Left,
-    Center,
-    Right,
-}
+const MAX_SCREEN_COORD: i32 = 16_384;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TbarPosition {
-    pub anchor: TbarAnchor,
-    pub top_px: i32,
-    pub side_px: i32,
-    pub overlap_panel: bool,
+    pub x: i32,
+    pub y: i32,
 }
 
 impl Default for TbarPosition {
     fn default() -> Self {
-        Self {
-            anchor: TbarAnchor::Right,
-            top_px: 2,
-            side_px: 14,
-            overlap_panel: false,
-        }
+        Self { x: 14, y: 14 }
     }
 }
 
@@ -71,6 +58,7 @@ struct RenderKey {
     is_completed: bool,
     is_dark: bool,
     hovered_btn: Option<usize>,
+    is_dragging: bool,
 }
 
 fn color_for_remaining_fraction(frac: f64) -> (f64, f64, f64) {
@@ -125,6 +113,7 @@ fn compute_render_key(
     theme: ThemePreference,
     current_ms: i64,
     hovered_btn: Option<usize>,
+    is_dragging: bool,
 ) -> RenderKey {
     let rem_secs = timer.effective_remaining_seconds(current_ms);
     let is_completed = timer.is_completed(current_ms);
@@ -141,6 +130,7 @@ fn compute_render_key(
         is_completed,
         is_dark: matches!(theme, ThemePreference::Ink),
         hovered_btn,
+        is_dragging,
     }
 }
 
@@ -378,15 +368,19 @@ fn render_tbar_argb8888(key: RenderKey) -> (u32, u32, Vec<u8>) {
     };
     draw_wave_wash(&cr, wf, hf, frac, key.duration_minutes, key.is_dark);
 
-    // Outer subtle card border
+    // Outer subtle card border (highlighted while dragging)
     cr.reset_clip();
     rounded_rect_path(&cr, 0.5, 0.5, wf - 1.0, hf - 1.0, radius);
-    if key.is_dark {
+    if key.is_dragging {
+        cr.set_source_rgba(0x38 as f64 / 255.0, 0xBD as f64 / 255.0, 0xF8 as f64 / 255.0, 0.92);
+        cr.set_line_width(1.6);
+    } else if key.is_dark {
         cr.set_source_rgba(0.28, 0.36, 0.52, 0.72);
+        cr.set_line_width(1.0);
     } else {
         cr.set_source_rgba(0.60, 0.67, 0.76, 0.68);
+        cr.set_line_width(1.0);
     }
-    cr.set_line_width(1.0);
     let _ = cr.stroke();
 
     // Top-left: live digital remaining time micro-badge (#7DD3FC Sky Cyan)
@@ -562,45 +556,41 @@ pub fn set_tbar_enabled(data_dir: &Path, enabled: bool) {
     set_meta(data_dir, META_TBAR_ENABLED, if enabled { "1" } else { "0" });
 }
 
-pub fn get_tbar_position(data_dir: &Path) -> TbarPosition {
-    let def = TbarPosition::default();
-    let anchor = match get_meta(data_dir, META_TBAR_ANCHOR).as_deref() {
-        Some("left") => TbarAnchor::Left,
-        Some("center") => TbarAnchor::Center,
-        Some("right") => TbarAnchor::Right,
-        _ => def.anchor,
-    };
-    let top_px = get_meta(data_dir, META_TBAR_TOP_PX)
-        .and_then(|s| s.parse::<i32>().ok())
-        .unwrap_or(def.top_px)
-        .clamp(-24, 300);
-    let side_px = get_meta(data_dir, META_TBAR_SIDE_PX)
-        .and_then(|s| s.parse::<i32>().ok())
-        .unwrap_or(def.side_px)
-        .clamp(0, 600);
-    let overlap_panel = match get_meta(data_dir, META_TBAR_OVERLAP).as_deref() {
-        Some("1") | Some("true") => true,
-        Some("0") | Some("false") => false,
-        _ => def.overlap_panel,
-    };
+pub fn load_saved_tbar_position(data_dir: &Path) -> Option<TbarPosition> {
+    let x = get_meta(data_dir, META_TBAR_X)?.parse::<i32>().ok()?;
+    let y = get_meta(data_dir, META_TBAR_Y)?.parse::<i32>().ok()?;
+    Some(TbarPosition {
+        x: x.clamp(0, MAX_SCREEN_COORD),
+        y: y.clamp(0, MAX_SCREEN_COORD),
+    })
+}
+
+pub fn default_tbar_position(screen_size: Option<(i32, i32)>) -> TbarPosition {
+    match screen_size {
+        Some((w, _)) => TbarPosition {
+            x: (w - TBAR_WIDTH as i32 - 14).max(0),
+            y: 14,
+        },
+        None => TbarPosition::default(),
+    }
+}
+
+pub fn clamp_tbar_position(pos: TbarPosition, screen_size: Option<(i32, i32)>) -> TbarPosition {
+    let max_x = screen_size
+        .map(|(w, _)| (w - TBAR_WIDTH as i32).max(0))
+        .unwrap_or(MAX_SCREEN_COORD);
+    let max_y = screen_size
+        .map(|(_, h)| (h - TBAR_HEIGHT as i32).max(0))
+        .unwrap_or(MAX_SCREEN_COORD);
     TbarPosition {
-        anchor,
-        top_px,
-        side_px,
-        overlap_panel,
+        x: pos.x.clamp(0, max_x),
+        y: pos.y.clamp(0, max_y),
     }
 }
 
 pub fn set_tbar_position(data_dir: &Path, pos: TbarPosition) {
-    let anchor_str = match pos.anchor {
-        TbarAnchor::Left => "left",
-        TbarAnchor::Center => "center",
-        TbarAnchor::Right => "right",
-    };
-    set_meta(data_dir, META_TBAR_ANCHOR, anchor_str);
-    set_meta(data_dir, META_TBAR_TOP_PX, &pos.top_px.clamp(-24, 300).to_string());
-    set_meta(data_dir, META_TBAR_SIDE_PX, &pos.side_px.clamp(0, 600).to_string());
-    set_meta(data_dir, META_TBAR_OVERLAP, if pos.overlap_panel { "1" } else { "0" });
+    set_meta(data_dir, META_TBAR_X, &pos.x.clamp(0, MAX_SCREEN_COORD).to_string());
+    set_meta(data_dir, META_TBAR_Y, &pos.y.clamp(0, MAX_SCREEN_COORD).to_string());
 }
 
 fn apply_layer_position(
@@ -608,24 +598,19 @@ fn apply_layer_position(
     surface: &wl_surface::WlSurface,
     pos: TbarPosition,
 ) {
-    let anchor = match pos.anchor {
-        TbarAnchor::Left => {
-            zwlr_layer_surface_v1::Anchor::Top | zwlr_layer_surface_v1::Anchor::Left
-        }
-        TbarAnchor::Center => zwlr_layer_surface_v1::Anchor::Top,
-        TbarAnchor::Right => {
-            zwlr_layer_surface_v1::Anchor::Top | zwlr_layer_surface_v1::Anchor::Right
-        }
-    };
-    let (left, right) = match pos.anchor {
-        TbarAnchor::Left => (pos.side_px, 0),
-        TbarAnchor::Center => (0, 0),
-        TbarAnchor::Right => (0, pos.side_px),
-    };
-    layer_surface.set_anchor(anchor);
-    layer_surface.set_exclusive_zone(if pos.overlap_panel { -1 } else { 0 });
-    layer_surface.set_margin(pos.top_px, right, 0, left);
+    layer_surface.set_anchor(
+        zwlr_layer_surface_v1::Anchor::Top | zwlr_layer_surface_v1::Anchor::Left,
+    );
+    layer_surface.set_exclusive_zone(-1);
+    layer_surface.set_margin(pos.y, 0, 0, pos.x);
     surface.commit();
+}
+
+fn apply_layer_margin(
+    layer_surface: &zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+    pos: TbarPosition,
+) {
+    layer_surface.set_margin(pos.y, 0, 0, pos.x);
 }
 
 fn pid_file_path(data_dir: &Path) -> PathBuf {
@@ -697,18 +682,71 @@ pub fn handle_tbar_cli(data_dir: &Path, arg: Option<&str>) {
     sync_tbar_process(data_dir, &timer);
 }
 
+struct OutputInfo {
+    global_name: u32,
+    wl_output: wl_output::WlOutput,
+    xdg_output: Option<zxdg_output_v1::ZxdgOutputV1>,
+    logical_w: Option<i32>,
+    logical_h: Option<i32>,
+    mode_w: Option<i32>,
+    mode_h: Option<i32>,
+    scale: i32,
+}
+
+impl OutputInfo {
+    fn logical_size(&self) -> Option<(i32, i32)> {
+        if let (Some(w), Some(h)) = (self.logical_w, self.logical_h) {
+            if w > 0 && h > 0 {
+                return Some((w, h));
+            }
+        }
+        if let (Some(w), Some(h)) = (self.mode_w, self.mode_h) {
+            let s = self.scale.max(1);
+            let lw = w / s;
+            let lh = h / s;
+            if lw > 0 && lh > 0 {
+                return Some((lw, lh));
+            }
+        }
+        None
+    }
+}
+
 struct OverlayApp {
     compositor: Option<wl_compositor::WlCompositor>,
     shm: Option<wl_shm::WlShm>,
     layer_shell: Option<zwlr_layer_shell_v1::ZwlrLayerShellV1>,
+    xdg_output_manager: Option<zxdg_output_manager_v1::ZxdgOutputManagerV1>,
+    outputs: Vec<OutputInfo>,
+    active_output: Option<wl_output::WlOutput>,
     seat: Option<wl_seat::WlSeat>,
     pointer: Option<wl_pointer::WlPointer>,
     pointer_pos: Option<(f64, f64)>,
     hovered_btn: Option<usize>,
     pressed_btn: Option<usize>,
     clicked_btn: Option<usize>,
+    pointer_down: bool,
+    press_pos: Option<(f64, f64)>,
+    is_dragging: bool,
+    drag_grab_offset: (f64, f64),
+    cur_pos: TbarPosition,
+    awaiting_move_frame: Option<Instant>,
+    drag_just_finished: bool,
     configured: bool,
     closed: bool,
+}
+
+impl OverlayApp {
+    fn current_screen_size(&self) -> Option<(i32, i32)> {
+        if let Some(active) = &self.active_output {
+            if let Some(out) = self.outputs.iter().find(|o| o.wl_output.id() == active.id()) {
+                if let Some(sz) = out.logical_size() {
+                    return Some(sz);
+                }
+            }
+        }
+        self.outputs.iter().find_map(|o| o.logical_size())
+    }
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for OverlayApp {
@@ -720,13 +758,12 @@ impl Dispatch<wl_registry::WlRegistry, ()> for OverlayApp {
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
-        if let wl_registry::Event::Global {
-            name,
-            interface,
-            version,
-        } = event
-        {
-            match interface.as_str() {
+        match event {
+            wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } => match interface.as_str() {
                 "wl_compositor" => {
                     state.compositor =
                         Some(registry.bind::<wl_compositor::WlCompositor, _, _>(
@@ -750,6 +787,40 @@ impl Dispatch<wl_registry::WlRegistry, ()> for OverlayApp {
                         ),
                     );
                 }
+                "zxdg_output_manager_v1" => {
+                    if state.xdg_output_manager.is_none() {
+                        state.xdg_output_manager = Some(
+                            registry.bind::<zxdg_output_manager_v1::ZxdgOutputManagerV1, _, _>(
+                                name,
+                                version.min(3),
+                                qh,
+                                (),
+                            ),
+                        );
+                    }
+                }
+                "wl_output" => {
+                    let wl_out = registry.bind::<wl_output::WlOutput, _, _>(
+                        name,
+                        version.min(4),
+                        qh,
+                        name,
+                    );
+                    let xdg_out = state
+                        .xdg_output_manager
+                        .as_ref()
+                        .map(|mgr| mgr.get_xdg_output(&wl_out, qh, name));
+                    state.outputs.push(OutputInfo {
+                        global_name: name,
+                        wl_output: wl_out,
+                        xdg_output: xdg_out,
+                        logical_w: None,
+                        logical_h: None,
+                        mode_w: None,
+                        mode_h: None,
+                        scale: 1,
+                    });
+                }
                 "wl_seat" => {
                     if state.seat.is_none() {
                         state.seat = Some(registry.bind::<wl_seat::WlSeat, _, _>(
@@ -761,7 +832,91 @@ impl Dispatch<wl_registry::WlRegistry, ()> for OverlayApp {
                     }
                 }
                 _ => {}
+            },
+            wl_registry::Event::GlobalRemove { name } => {
+                state.outputs.retain(|o| o.global_name != name);
             }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_output::WlOutput, u32> for OverlayApp {
+    fn event(
+        state: &mut Self,
+        _: &wl_output::WlOutput,
+        event: wl_output::Event,
+        global_name: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let Some(out) = state.outputs.iter_mut().find(|o| o.global_name == *global_name) else {
+            return;
+        };
+        match event {
+            wl_output::Event::Mode {
+                flags: WEnum::Value(flags),
+                width,
+                height,
+                ..
+            } => {
+                if flags.contains(wl_output::Mode::Current) {
+                    out.mode_w = Some(width);
+                    out.mode_h = Some(height);
+                }
+            }
+            wl_output::Event::Scale { factor } => {
+                out.scale = factor.max(1);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<zxdg_output_v1::ZxdgOutputV1, u32> for OverlayApp {
+    fn event(
+        state: &mut Self,
+        _: &zxdg_output_v1::ZxdgOutputV1,
+        event: zxdg_output_v1::Event,
+        global_name: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zxdg_output_v1::Event::LogicalSize { width, height } = event {
+            if let Some(out) = state.outputs.iter_mut().find(|o| o.global_name == *global_name) {
+                out.logical_w = Some(width);
+                out.logical_h = Some(height);
+            }
+        }
+    }
+}
+
+impl Dispatch<wl_surface::WlSurface, ()> for OverlayApp {
+    fn event(
+        state: &mut Self,
+        _: &wl_surface::WlSurface,
+        event: wl_surface::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_surface::Event::Enter { output } = event {
+            state.active_output = Some(output);
+        }
+    }
+}
+
+impl Dispatch<wl_callback::WlCallback, ()> for OverlayApp {
+    fn event(
+        state: &mut Self,
+        _: &wl_callback::WlCallback,
+        event: wl_callback::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event {
+            state.awaiting_move_frame = None;
         }
     }
 }
@@ -802,7 +957,9 @@ impl Dispatch<wl_pointer::WlPointer, ()> for OverlayApp {
                 ..
             } => {
                 state.pointer_pos = Some((surface_x, surface_y));
-                state.hovered_btn = hit_test_button(surface_x, surface_y);
+                if !state.is_dragging {
+                    state.hovered_btn = hit_test_button(surface_x, surface_y);
+                }
             }
             wl_pointer::Event::Motion {
                 surface_x,
@@ -810,9 +967,30 @@ impl Dispatch<wl_pointer::WlPointer, ()> for OverlayApp {
                 ..
             } => {
                 state.pointer_pos = Some((surface_x, surface_y));
-                state.hovered_btn = hit_test_button(surface_x, surface_y);
+                if state.pointer_down && !state.is_dragging {
+                    let (px0, py0) = state.press_pos.unwrap_or((surface_x, surface_y));
+                    let dx = surface_x - px0;
+                    let dy = surface_y - py0;
+                    let threshold_sq = if state.pressed_btn.is_some() { 36.0 } else { 4.0 };
+                    if dx * dx + dy * dy >= threshold_sq {
+                        state.is_dragging = true;
+                        state.pressed_btn = None;
+                        state.hovered_btn = None;
+                        state.drag_grab_offset = (px0, py0);
+                    }
+                }
+                if !state.is_dragging {
+                    state.hovered_btn = hit_test_button(surface_x, surface_y);
+                }
             }
             wl_pointer::Event::Leave { .. } => {
+                if state.is_dragging {
+                    state.is_dragging = false;
+                    state.awaiting_move_frame = None;
+                    state.drag_just_finished = true;
+                }
+                state.pointer_down = false;
+                state.press_pos = None;
                 state.pointer_pos = None;
                 state.hovered_btn = None;
                 state.pressed_btn = None;
@@ -823,17 +1001,34 @@ impl Dispatch<wl_pointer::WlPointer, ()> for OverlayApp {
                 ..
             } => {
                 if button == BTN_LEFT {
-                    let hit = state
-                        .pointer_pos
-                        .and_then(|(x, y)| hit_test_button(x, y));
                     match btn_state {
                         wl_pointer::ButtonState::Pressed => {
-                            state.pressed_btn = hit;
+                            if let Some((px, py)) = state.pointer_pos {
+                                state.pointer_down = true;
+                                state.press_pos = Some((px, py));
+                                state.is_dragging = false;
+                                state.pressed_btn = hit_test_button(px, py);
+                                state.drag_grab_offset = (px, py);
+                            }
                         }
                         wl_pointer::ButtonState::Released => {
-                            if hit.is_some() && hit == state.pressed_btn {
-                                state.clicked_btn = hit;
+                            if state.is_dragging {
+                                state.is_dragging = false;
+                                state.awaiting_move_frame = None;
+                                state.drag_just_finished = true;
+                                state.hovered_btn = state
+                                    .pointer_pos
+                                    .and_then(|(x, y)| hit_test_button(x, y));
+                            } else {
+                                let hit = state
+                                    .pointer_pos
+                                    .and_then(|(x, y)| hit_test_button(x, y));
+                                if hit.is_some() && hit == state.pressed_btn {
+                                    state.clicked_btn = hit;
+                                }
                             }
+                            state.pointer_down = false;
+                            state.press_pos = None;
                             state.pressed_btn = None;
                         }
                         _ => {}
@@ -868,11 +1063,11 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, ()> for OverlayApp {
 }
 
 delegate_noop!(OverlayApp: ignore wl_compositor::WlCompositor);
-delegate_noop!(OverlayApp: ignore wl_surface::WlSurface);
 delegate_noop!(OverlayApp: ignore wl_shm::WlShm);
 delegate_noop!(OverlayApp: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(OverlayApp: ignore wl_buffer::WlBuffer);
 delegate_noop!(OverlayApp: ignore zwlr_layer_shell_v1::ZwlrLayerShellV1);
+delegate_noop!(OverlayApp: ignore zxdg_output_manager_v1::ZxdgOutputManagerV1);
 
 fn create_shm_file(size: usize) -> std::io::Result<File> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
@@ -913,16 +1108,38 @@ pub fn run_overlay(data_dir: &Path) {
         compositor: None,
         shm: None,
         layer_shell: None,
+        xdg_output_manager: None,
+        outputs: Vec::new(),
+        active_output: None,
         seat: None,
         pointer: None,
         pointer_pos: None,
         hovered_btn: None,
         pressed_btn: None,
         clicked_btn: None,
+        pointer_down: false,
+        press_pos: None,
+        is_dragging: false,
+        drag_grab_offset: (0.0, 0.0),
+        cur_pos: TbarPosition::default(),
+        awaiting_move_frame: None,
+        drag_just_finished: false,
         configured: false,
         closed: false,
     };
 
+    if event_queue.roundtrip(&mut app).is_err() {
+        let _ = fs::remove_file(&pid_path);
+        return;
+    }
+
+    if let Some(mgr) = app.xdg_output_manager.clone() {
+        for out in &mut app.outputs {
+            if out.xdg_output.is_none() {
+                out.xdg_output = Some(mgr.get_xdg_output(&out.wl_output, &qh, out.global_name));
+            }
+        }
+    }
     if event_queue.roundtrip(&mut app).is_err() {
         let _ = fs::remove_file(&pid_path);
         return;
@@ -942,7 +1159,12 @@ pub fn run_overlay(data_dir: &Path) {
         return;
     }
 
-    let mut cur_pos = get_tbar_position(data_dir);
+    let saved_pos = load_saved_tbar_position(data_dir);
+    let initial_screen = app.current_screen_size();
+    app.cur_pos = clamp_tbar_position(
+        saved_pos.unwrap_or_else(|| default_tbar_position(initial_screen)),
+        initial_screen,
+    );
     let surface = compositor.create_surface(&qh, ());
     let layer_surface = layer_shell.get_layer_surface(
         &surface,
@@ -954,13 +1176,28 @@ pub fn run_overlay(data_dir: &Path) {
     );
     layer_surface.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
     layer_surface.set_size(TBAR_WIDTH, TBAR_HEIGHT);
-    apply_layer_position(&layer_surface, &surface, cur_pos);
+    apply_layer_position(&layer_surface, &surface, app.cur_pos);
 
     while !app.configured && !app.closed {
         if event_queue.blocking_dispatch(&mut app).is_err() {
             let _ = fs::remove_file(&pid_path);
             return;
         }
+    }
+
+    let active_screen = app.current_screen_size();
+    let adjusted_pos = clamp_tbar_position(
+        if saved_pos.is_none() && active_screen != initial_screen {
+            default_tbar_position(active_screen)
+        } else {
+            app.cur_pos
+        },
+        active_screen,
+    );
+    if adjusted_pos != app.cur_pos {
+        app.cur_pos = adjusted_pos;
+        apply_layer_margin(&layer_surface, app.cur_pos);
+        surface.commit();
     }
 
     let watch_conn = open_db(data_dir).ok();
@@ -1035,10 +1272,15 @@ pub fn run_overlay(data_dir: &Path) {
                     if !st.timer.is_completed(current_ms) {
                         notified_completion = false;
                     }
-                    let next_pos = get_tbar_position(data_dir);
-                    if next_pos != cur_pos {
-                        cur_pos = next_pos;
-                        apply_layer_position(&layer_surface, &surface, cur_pos);
+                    if !app.is_dragging {
+                        if let Some(next_pos) = load_saved_tbar_position(data_dir) {
+                            let clamped = clamp_tbar_position(next_pos, app.current_screen_size());
+                            if clamped != app.cur_pos {
+                                app.cur_pos = clamped;
+                                apply_layer_margin(&layer_surface, app.cur_pos);
+                                surface.commit();
+                            }
+                        }
                     }
                     last_key = None;
                 }
@@ -1061,8 +1303,16 @@ pub fn run_overlay(data_dir: &Path) {
             }
         }
 
-        let key = compute_render_key(&st.timer, st.theme, current_ms, app.hovered_btn);
-        let needs_immediate = last_key.map(|k| k.hovered_btn != key.hovered_btn).unwrap_or(true);
+        let key = compute_render_key(
+            &st.timer,
+            st.theme,
+            current_ms,
+            app.hovered_btn,
+            app.is_dragging,
+        );
+        let needs_immediate = last_key
+            .map(|k| k.hovered_btn != key.hovered_btn || k.is_dragging != key.is_dragging)
+            .unwrap_or(true);
         if needs_immediate || (last_tick.elapsed() >= Duration::from_millis(250) && last_key != Some(key)) {
             last_tick = Instant::now();
             if last_key != Some(key) {
@@ -1104,7 +1354,46 @@ pub fn run_overlay(data_dir: &Path) {
         if event_queue.dispatch_pending(&mut app).is_err() {
             break;
         }
-        let sleep_ms = if st.timer.is_running || app.hovered_btn.is_some() {
+
+        if let Some(started) = app.awaiting_move_frame {
+            if started.elapsed() >= Duration::from_millis(25) {
+                app.awaiting_move_frame = None;
+            }
+        }
+        if app.is_dragging && app.awaiting_move_frame.is_none() {
+            if let Some((px, py)) = app.pointer_pos {
+                let dx = (px - app.drag_grab_offset.0).round() as i32;
+                let dy = (py - app.drag_grab_offset.1).round() as i32;
+                if dx != 0 || dy != 0 {
+                    let next = clamp_tbar_position(
+                        TbarPosition {
+                            x: app.cur_pos.x + dx,
+                            y: app.cur_pos.y + dy,
+                        },
+                        app.current_screen_size(),
+                    );
+                    if next != app.cur_pos {
+                        app.cur_pos = next;
+                        apply_layer_margin(&layer_surface, app.cur_pos);
+                        surface.frame(&qh, ());
+                        surface.commit();
+                        let _ = conn.flush();
+                        app.awaiting_move_frame = Some(Instant::now());
+                    }
+                }
+            }
+        }
+        if app.drag_just_finished {
+            app.drag_just_finished = false;
+            app.cur_pos = clamp_tbar_position(app.cur_pos, app.current_screen_size());
+            apply_layer_margin(&layer_surface, app.cur_pos);
+            surface.commit();
+            set_tbar_position(data_dir, app.cur_pos);
+        }
+
+        let sleep_ms = if app.is_dragging || app.pointer_down {
+            4
+        } else if st.timer.is_running || app.hovered_btn.is_some() {
             100
         } else {
             350
@@ -1112,6 +1401,10 @@ pub fn run_overlay(data_dir: &Path) {
         std::thread::sleep(Duration::from_millis(sleep_ms));
     }
 
+    if app.is_dragging || app.drag_just_finished {
+        app.cur_pos = clamp_tbar_position(app.cur_pos, app.current_screen_size());
+        set_tbar_position(data_dir, app.cur_pos);
+    }
     drop(shm_file);
     if let Some(buf) = active_buffer.take() {
         buf.destroy();
@@ -1121,6 +1414,17 @@ pub fn run_overlay(data_dir: &Path) {
     }
     if let Some(ptr) = app.pointer.take() {
         ptr.release();
+    }
+    for out in app.outputs.drain(..) {
+        if let Some(xdg) = out.xdg_output {
+            xdg.destroy();
+        }
+        if out.wl_output.version() >= 3 {
+            out.wl_output.release();
+        }
+    }
+    if let Some(mgr) = app.xdg_output_manager.take() {
+        mgr.destroy();
     }
     layer_surface.destroy();
     surface.destroy();
@@ -1136,12 +1440,13 @@ mod tests {
     fn render_key_and_spectrum_track_remaining_fraction() {
         let now = 1_000_000_000i64;
         let timer = RunwayTimerState::default().reset_at(Some(60), now).start(now);
-        let key_full = compute_render_key(&timer, ThemePreference::Ink, now + 1_000, None);
+        let key_full = compute_render_key(&timer, ThemePreference::Ink, now + 1_000, None, false);
         assert!(key_full.is_running);
         assert!(!key_full.is_completed);
         assert!(key_full.wave_step >= WAVE_QUANTIZE_STEPS - 2);
 
-        let key_done = compute_render_key(&timer, ThemePreference::Paper, now + 61 * 60 * 1000, None);
+        let key_done =
+            compute_render_key(&timer, ThemePreference::Paper, now + 61 * 60 * 1000, None, false);
         assert!(key_done.is_completed);
         assert_eq!(key_done.wave_step, 0);
 
@@ -1161,6 +1466,7 @@ mod tests {
             is_completed: false,
             is_dark: true,
             hovered_btn: Some(0),
+            is_dragging: false,
         };
         let (w, h, buf) = render_tbar_argb8888(key);
         assert_eq!((w, h), (TBAR_WIDTH, TBAR_HEIGHT));
@@ -1174,26 +1480,26 @@ mod tests {
     }
 
     #[test]
-    fn tbar_position_persists_and_clamps_offsets() {
+    fn tbar_position_persists_and_clamps_to_screen_bounds() {
         let dir = std::env::temp_dir().join(format!("ram_notes_tbar_pos_{}", now_ms()));
         let _ = fs::remove_dir_all(&dir);
-        let def = get_tbar_position(&dir);
-        assert_eq!(def, TbarPosition::default());
+        assert_eq!(load_saved_tbar_position(&dir), None);
 
-        set_tbar_position(
-            &dir,
-            TbarPosition {
-                anchor: TbarAnchor::Left,
-                top_px: -100,
-                side_px: 9999,
-                overlap_panel: true,
-            },
+        set_tbar_position(&dir, TbarPosition { x: -40, y: 420 });
+        let loaded = load_saved_tbar_position(&dir);
+        assert_eq!(loaded, Some(TbarPosition { x: 0, y: 420 }));
+
+        let clamped = clamp_tbar_position(
+            TbarPosition { x: 5000, y: 5000 },
+            Some((1920, 1080)),
         );
-        let loaded = get_tbar_position(&dir);
-        assert_eq!(loaded.anchor, TbarAnchor::Left);
-        assert_eq!(loaded.top_px, -24);
-        assert_eq!(loaded.side_px, 600);
-        assert!(loaded.overlap_panel);
+        assert_eq!(
+            clamped,
+            TbarPosition {
+                x: 1920 - TBAR_WIDTH as i32,
+                y: 1080 - TBAR_HEIGHT as i32,
+            }
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
