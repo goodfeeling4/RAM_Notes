@@ -95,15 +95,26 @@ class HotStateStore(
         }
     }
 
-    private fun writeHotLocked(state: HotState) {
+    private fun writeHotLocked(
+        state: HotState,
+        syncMdToDisk: Boolean = true,
+        fastDbWrite: ((RamNotesDbHelper, HotState) -> Boolean)? = null
+    ) {
         if (dbHelper != null) {
-            dbHelper.writeState(state)
-            MarkdownFileStore.syncToDisk(filesDir, state)
+            val usedFast = fastDbWrite?.invoke(dbHelper, state) == true
+            if (!usedFast) {
+                dbHelper.writeState(state)
+            }
+            if (syncMdToDisk) {
+                MarkdownFileStore.syncToDisk(filesDir, state)
+            }
             return
         }
         val file = File(filesDir, HOT_STATE_FILE)
         writeAtomic(file, state.toJson().toString())
-        MarkdownFileStore.syncToDisk(filesDir, state)
+        if (syncMdToDisk) {
+            MarkdownFileStore.syncToDisk(filesDir, state)
+        }
     }
 
     fun read(): HotState {
@@ -113,7 +124,11 @@ class HotStateStore(
         }
     }
 
-    fun update(transform: (HotState, Long) -> HotState): HotState {
+    fun update(
+        syncMdToDisk: Boolean = true,
+        fastDbWrite: ((RamNotesDbHelper, HotState) -> Boolean)? = null,
+        transform: (HotState, Long) -> HotState
+    ): HotState {
         var changed = false
         val updated = withFileLock {
             val nowMs = nowProvider()
@@ -123,7 +138,7 @@ class HotStateStore(
                 cachedState = base
                 base
             } else {
-                writeHotLocked(next)
+                writeHotLocked(next, syncMdToDisk = syncMdToDisk, fastDbWrite = fastDbWrite)
                 cachedState = next
                 changed = true
                 next

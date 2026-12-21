@@ -2,6 +2,8 @@ package com.ramnotes.ram_notes.data
 
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.util.TreeMap
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Materializes linked task/subtask Markdown documents as real `.md` files under
@@ -9,6 +11,7 @@ import java.nio.charset.StandardCharsets
  */
 object MarkdownFileStore {
     private const val MD_DIR = "md_notes"
+    private val lastSyncedHashByRoot = ConcurrentHashMap<String, Long>()
 
     fun defaultFileName(title: String): String {
         val raw = title.trim().map { ch ->
@@ -43,31 +46,59 @@ object MarkdownFileStore {
         }
     }
 
+    fun sanitizeOwnerId(ownerId: String): String {
+        val cleaned = ownerId.map { ch ->
+            if ((ch.isLetterOrDigit() && ch.code < 128) || ch == '-' || ch == '_') ch else '_'
+        }.joinToString("").trim('.')
+        return cleaned.ifEmpty { "invalid_owner" }
+    }
+
     fun mdNotesRoot(filesDir: File): File = File(filesDir, MD_DIR)
 
     fun docDiskFile(filesDir: File, ownerId: String, fileName: String, fallbackTitle: String): File {
-        val safeOwner = ownerId.map { ch ->
-            if ((ch.isLetterOrDigit() && ch.code < 128) || ch == '-' || ch == '_') ch else '_'
-        }.joinToString("")
+        val safeOwner = sanitizeOwnerId(ownerId)
         val resolvedName = sanitizeFileName(fileName, fallbackTitle)
         return File(File(mdNotesRoot(filesDir), safeOwner), resolvedName)
     }
 
+    private fun fnv1aStep(hash: Long, s: String): Long {
+        var h = hash
+        for (b in s.toByteArray(StandardCharsets.UTF_8)) {
+            h = h xor (b.toLong() and 0xffL)
+            h *= 1099511628211L
+        }
+        return (h xor 0xffL) * 1099511628211L
+    }
+
     fun syncToDisk(filesDir: File, state: HotState) {
         val root = mdNotesRoot(filesDir)
-        val activeOwners = mutableMapOf<String, Pair<String, String>>()
+        val activeOwners = TreeMap<String, Pair<String, String>>()
         for (bucket in state.buckets) {
             for (task in bucket.tasks) {
                 if (task.hasMarkdown) {
-                    activeOwners[task.id] = sanitizeFileName(task.mdFileName, task.title) to task.mdContent
+                    activeOwners[sanitizeOwnerId(task.id)] = sanitizeFileName(task.mdFileName, task.title) to task.mdContent
                 }
                 for (sub in task.subtasks) {
                     if (sub.hasMarkdown) {
-                        activeOwners[sub.id] = sanitizeFileName(sub.mdFileName, sub.title) to sub.mdContent
+                        activeOwners[sanitizeOwnerId(sub.id)] = sanitizeFileName(sub.mdFileName, sub.title) to sub.mdContent
                     }
                 }
             }
         }
+
+        var fp = -3750763034362895579L
+        for ((owner, pair) in activeOwners) {
+            fp = fnv1aStep(fp, owner)
+            fp = fnv1aStep(fp, pair.first)
+            fp = fnv1aStep(fp, pair.second)
+        }
+        val rootKey = root.absolutePath
+        if ((root.exists() || activeOwners.isEmpty()) && lastSyncedHashByRoot[rootKey] == fp) {
+            return
+        }
+
+        if (!root.exists()) root.mkdirs()
+        val rootCanon = runCatching { root.canonicalPath }.getOrNull() ?: root.absolutePath
 
         root.listFiles()?.forEach { child ->
             if (child.isDirectory && !activeOwners.containsKey(child.name)) {
@@ -75,13 +106,19 @@ object MarkdownFileStore {
             }
         }
 
-        for ((ownerId, pair) in activeOwners) {
+        for ((safeOwner, pair) in activeOwners) {
             val (fileName, content) = pair
-            val dir = File(root, ownerId)
+            val dir = File(root, safeOwner)
             val target = File(dir, fileName)
             if (!dir.exists()) dir.mkdirs()
+            val targetCanon = runCatching { target.canonicalPath }.getOrNull() ?: continue
+            if (!targetCanon.startsWith("$rootCanon${File.separator}")) {
+                continue
+            }
             dir.listFiles()?.forEach { existing ->
-                if (existing.absolutePath != target.absolutePath) {
+                val lower = existing.name.lowercase()
+                val isMdFile = existing.isFile && (lower.endsWith(".md") || lower.endsWith(".markdown"))
+                if (isMdFile && existing.absolutePath != target.absolutePath) {
                     existing.delete()
                 }
             }
@@ -92,5 +129,6 @@ object MarkdownFileStore {
                 runCatching { target.writeText(content, StandardCharsets.UTF_8) }
             }
         }
+        lastSyncedHashByRoot[rootKey] = fp
     }
 }

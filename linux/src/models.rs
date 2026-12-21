@@ -178,6 +178,33 @@ impl RunwayTimerState {
         }
     }
 
+    pub fn extend_by_minutes(&self, extra_minutes: u32, current_ms: i64) -> Self {
+        let add_mins = extra_minutes.max(1);
+        let add_secs = add_mins * 60;
+        let current_remaining = self.effective_remaining_seconds(current_ms);
+        let next_remaining = current_remaining + add_secs;
+        let next_duration = (self.duration_minutes + add_mins).max((next_remaining + 59) / 60);
+        if self.is_running {
+            Self {
+                duration_minutes: next_duration,
+                remaining_seconds: next_remaining,
+                is_running: true,
+                ends_at_ms: Some(current_ms + (next_remaining as i64) * 1000),
+                has_started: true,
+                updated_at_ms: current_ms,
+            }
+        } else {
+            Self {
+                duration_minutes: next_duration,
+                remaining_seconds: next_remaining,
+                is_running: false,
+                ends_at_ms: None,
+                has_started: self.has_started,
+                updated_at_ms: current_ms,
+            }
+        }
+    }
+
     pub fn merge_with(&self, other: &Self) -> Self {
         let pick_self = match self.updated_at_ms.cmp(&other.updated_at_ms) {
             Ordering::Greater => true,

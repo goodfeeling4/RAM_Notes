@@ -626,12 +626,15 @@ pub fn open_markdown_editor(
         })
     };
 
+    let cached_doc_stats = Rc::new(RefCell::new((1usize, 0usize, 0usize)));
+
     {
         let editor_buffer = editor_buffer.clone();
         let preview_box = preview_box.clone();
         let preview_scroll = preview_scroll.clone();
         let outline_box = outline_box.clone();
         let stats_lbl = stats_lbl.clone();
+        let cached_doc_stats_c = cached_doc_stats.clone();
         let editor_view = editor_view.clone();
         let anchor_widgets = anchor_widgets.clone();
         let external_link_path = external_link_path.clone();
@@ -657,7 +660,11 @@ pub fn open_markdown_editor(
         let render_fn: Rc<dyn Fn()> = Rc::new(move || {
             let text = buffer_text(&editor_buffer);
             apply_editor_syntax_highlighting(&editor_buffer, &text);
-            update_stats_label(&stats_lbl, &editor_buffer, &text);
+            let lines = text.lines().count().max(1);
+            let words = text.split_whitespace().count();
+            let chars = text.chars().count();
+            *cached_doc_stats_c.borrow_mut() = (lines, words, chars);
+            update_stats_cursor_only(&stats_lbl, &editor_buffer, (lines, words, chars));
 
             // Rebuild outline
             while let Some(ch) = outline_box.first_child() {
@@ -813,9 +820,9 @@ pub fn open_markdown_editor(
     }
     {
         let stats_lbl = stats_lbl.clone();
+        let cached_doc_stats = cached_doc_stats.clone();
         editor_buffer.connect_cursor_position_notify(move |buf| {
-            let txt = buffer_text(buf);
-            update_stats_label(&stats_lbl, buf, &txt);
+            update_stats_cursor_only(&stats_lbl, buf, *cached_doc_stats.borrow());
         });
     }
 
@@ -936,8 +943,16 @@ pub fn open_markdown_editor(
             let refresh_inner = refresh_slot.clone();
 
             dialog.open(Some(&win_c), gio::Cancellable::NONE, move |res| {
+                const MAX_IMPORT_BYTES: u64 = 4 * 1024 * 1024;
                 if let Ok(file) = res {
                     if let Some(path) = file.path() {
+                        let too_large = std::fs::metadata(&path)
+                            .map(|m| m.len() > MAX_IMPORT_BYTES)
+                            .unwrap_or(false);
+                        if too_large {
+                            fn_entry.set_text("file-too-large-gt-4mb.md");
+                            return;
+                        }
                         if let Ok(text) = std::fs::read_to_string(&path) {
                             let name = path
                                 .file_name()
@@ -1059,10 +1074,7 @@ fn buffer_text(buf: &TextBuffer) -> String {
     buf.text(&buf.start_iter(), &buf.end_iter(), false).to_string()
 }
 
-fn update_stats_label(lbl: &Label, buf: &TextBuffer, text: &str) {
-    let lines = text.lines().count().max(1);
-    let words = text.split_whitespace().count();
-    let chars = text.chars().count();
+fn update_stats_cursor_only(lbl: &Label, buf: &TextBuffer, (lines, words, chars): (usize, usize, usize)) {
     let mark = buf.get_insert();
     let iter = buf.iter_at_mark(&mark);
     let ln = iter.line() + 1;
@@ -1809,7 +1821,7 @@ pub fn render_markdown_preview(
     let mut image_url = String::new();
     let mut image_alt = String::new();
 
-    let mut details_expander: Option<Expander> = None;
+    let mut details_depth: usize = 0;
 
     let events: Vec<(Event, std::ops::Range<usize>)> =
         Parser::new_ext(markdown, markdown_options())
@@ -2240,13 +2252,14 @@ pub fn render_markdown_preview(
                     inner_box.set_margin_top(4);
                     exp.set_child(Some(&inner_box));
                     stack.last().unwrap().container.append(&exp);
-                    details_expander = Some(exp);
+                    details_depth += 1;
                     stack.push(PreviewFrame {
                         container: inner_box,
                         list_stack: Vec::new(),
                     });
                 } else if lower.starts_with("</details>") {
-                    if details_expander.take().is_some() && stack.len() > 1 {
+                    if details_depth > 0 && stack.len() > 1 {
+                        details_depth -= 1;
                         stack.pop();
                     }
                 } else if lower == "<br>" || lower == "<br/>" || lower == "<br />" {
@@ -2698,7 +2711,7 @@ fn build_rich_text_view(
                     if off >= *s && off < *e {
                         if let Some(slug) = url.strip_prefix('#') {
                             jump(slug);
-                        } else {
+                        } else if is_safe_external_uri(url) {
                             let _ = gio::AppInfo::launch_default_for_uri(
                                 url,
                                 None::<&gio::AppLaunchContext>,
@@ -2970,12 +2983,19 @@ fn build_image_widget(alt: &str, url: &str, base_dir: Option<&Path>) -> GtkBox {
         link.set_halign(Align::Start);
         let u = url.to_string();
         link.connect_clicked(move |_| {
-            let _ = gio::AppInfo::launch_default_for_uri(&u, None::<&gio::AppLaunchContext>);
+            if is_safe_external_uri(&u) {
+                let _ = gio::AppInfo::launch_default_for_uri(&u, None::<&gio::AppLaunchContext>);
+            }
         });
         box_wrap.append(&link);
     }
 
     box_wrap
+}
+
+fn is_safe_external_uri(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
 }
 
 #[cfg(test)]

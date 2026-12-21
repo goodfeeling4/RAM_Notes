@@ -11,7 +11,6 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.Build
-import android.os.PowerManager
 import android.os.SystemClock
 import android.view.View
 import android.widget.RemoteViews
@@ -31,9 +30,9 @@ object TimerNotificationHelper {
     private const val NOTIFICATION_ID = 4748
     private const val WAVE_BITMAP_WIDTH = 720
     private const val WAVE_BITMAP_HEIGHT = 128
-    private const val WAVE_TICK_STEPS = 80
-    private const val MIN_TICK_INTERVAL_MS = 15_000L
-    private const val MAX_TICK_INTERVAL_MS = 30_000L
+    private const val WAVE_TICK_STEPS = 240
+    private const val MIN_TICK_INTERVAL_MS = 5_000L
+    private const val MAX_TICK_INTERVAL_MS = 15_000L
 
     // Distinct micro-badge colors (high contrast inside the translucent dark badge pill)
     private const val COLOR_REMAINING_TIME = 0xFF7DD3FC.toInt() // Sky cyan
@@ -72,9 +71,6 @@ object TimerNotificationHelper {
         val staticSecKey = if (timer.isRunning && !isDone) -1 else timer.effectiveRemainingSeconds(nowMs)
         val renderKey = "$zoneId:${timer.durationMinutes}:$edgeStep:${timer.isRunning}:$isDone:$isDark:$staticSecKey"
 
-        val screenOn = (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)
-            ?.isInteractive ?: true
-
         if (renderKey != lastRenderKey) {
             lastRenderKey = renderKey
             val notification = buildNotification(
@@ -88,7 +84,7 @@ object TimerNotificationHelper {
             nm.notify(NOTIFICATION_ID, notification)
         }
 
-        if (timer.isRunning && !isDone && screenOn) {
+        if (timer.isRunning && !isDone) {
             scheduleNextTick(context, timer, nowMs)
         } else {
             cancelTickAlarm(context)
@@ -291,18 +287,24 @@ object TimerNotificationHelper {
         val remainingMs = (endsAtMs - nowMs).coerceAtLeast(0L)
         if (remainingMs <= 0L) return
 
-        // Quantized step updates (15s–30s) cut AlarmManager wakeups & bitmap redraws drastically;
-        // the live Chronometer keeps the digital countdown ticking every second at 0% app CPU.
+        // Schedule a non-wakeup ELAPSED_REALTIME alarm: it will not wake a sleeping screen,
+        // fires cleanly on CPU/screen wake if overdue, and avoids Android 12+ inexact batching delays.
         val msPerStep = (timer.totalSeconds * 1000L) / WAVE_TICK_STEPS
         val intervalMs = msPerStep.coerceIn(MIN_TICK_INTERVAL_MS, MAX_TICK_INTERVAL_MS)
         val delayMs = minOf(intervalMs, remainingMs)
         val triggerAtElapsed = SystemClock.elapsedRealtime() + delayMs
+        val pending = timerBroadcastPendingIntent(context, 305, TimerWidgetProvider.ACTION_TIMER_TICK)
 
-        alarmManager.set(
-            AlarmManager.ELAPSED_REALTIME,
-            triggerAtElapsed,
-            timerBroadcastPendingIntent(context, 305, TimerWidgetProvider.ACTION_TIMER_TICK)
-        )
+        val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            alarmManager.canScheduleExactAlarms()
+        } else {
+            true
+        }
+        if (canExact) {
+            alarmManager.setExact(AlarmManager.ELAPSED_REALTIME, triggerAtElapsed, pending)
+        } else {
+            alarmManager.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME, triggerAtElapsed, pending)
+        }
     }
 
     private fun cancelTickAlarm(context: Context) {

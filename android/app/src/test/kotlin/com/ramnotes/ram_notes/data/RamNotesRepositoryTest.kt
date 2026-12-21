@@ -978,4 +978,35 @@ class RamNotesRepositoryTest {
         assertEquals("design-api.md", ab.orderedTasks.first().mdFileName)
         assertEquals("## SQLite", ab.orderedTasks.first().subtasks.first().mdContent)
     }
+
+    @Test
+    fun markdownFileStore_sanitizesPathTraversalOwnerId() {
+        val state = HotState(
+            buckets = listOf(
+                TaskBucket(
+                    id = "b1",
+                    name = "B1",
+                    tasks = listOf(
+                        TaskNote(
+                            id = "../../outside",
+                            title = "Safe Title",
+                            takeTimeMinutes = 10,
+                            deadlineAtMs = nowMs + 60_000L,
+                            createdAtMs = nowMs,
+                            updatedAtMs = nowMs,
+                            mdFileName = "../bad.md",
+                            mdContent = "# Safe",
+                            mdUpdatedAtMs = nowMs
+                        )
+                    )
+                )
+            )
+        )
+        MarkdownFileStore.syncToDisk(tempDir, state)
+        val root = MarkdownFileStore.mdNotesRoot(tempDir).canonicalPath
+        val expected = MarkdownFileStore.docDiskFile(tempDir, "../../outside", "../bad.md", "Safe Title")
+        assertTrue(expected.canonicalPath.startsWith(root + java.io.File.separator))
+        assertTrue(expected.exists())
+        assertEquals("# Safe", expected.readText())
+    }
 }

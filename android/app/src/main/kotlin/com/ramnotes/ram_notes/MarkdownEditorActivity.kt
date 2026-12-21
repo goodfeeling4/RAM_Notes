@@ -76,10 +76,21 @@ class MarkdownEditorActivity : Activity() {
     private var suppressWatcher: Boolean = false
     private var lastSavedFileName: String = ""
     private var lastSavedContent: String = ""
+    private var loadedMdUpdatedAtMs: Long = 0L
+    private var remoteConflictNotified: Boolean = false
     private var lastSearchIndex: Int = -1
+    private var stateListener: ((com.ramnotes.ram_notes.data.HotState) -> Unit)? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingRefreshRunnable: Runnable? = null
+    private var pendingSyntaxRunnable: Runnable? = null
+    private val jsBridgeToken: String = com.ramnotes.ram_notes.data.DeviceIdentity.randomHex16()
+    private var previewShellLoaded: Boolean = false
+    private var previewShellNight: Boolean = false
+    private var cachedStatsSource: String? = null
+    private var cachedLinesCount: Int = 1
+    private var cachedWordsCount: Int = 0
+    private var cachedCharsCount: Int = 0
 
     private val undoStack = ArrayDeque<String>()
     private val redoStack = ArrayDeque<String>()
@@ -153,6 +164,7 @@ class MarkdownEditorActivity : Activity() {
 
         lastSavedFileName = initialFileName
         lastSavedContent = initialContent
+        loadedMdUpdatedAtMs = subTask?.mdUpdatedAtMs ?: task.mdUpdatedAtMs
         lastSnapshot = initialContent
 
         suppressWatcher = true
@@ -166,8 +178,48 @@ class MarkdownEditorActivity : Activity() {
         // Default to Preview when opening an existing non-empty .md file, Edit when empty
         val startMode = if (initialContent.isBlank()) ViewMode.EDIT else ViewMode.PREVIEW
         setViewMode(startMode)
-        renderPreview()
         updateDirtyUi(false)
+
+        val listener: (com.ramnotes.ram_notes.data.HotState) -> Unit = { updatedState ->
+            val targetTask = (if (bucketId.isNotBlank()) updatedState.bucketById(bucketId) else null)
+                ?.tasks?.firstOrNull { it.id == taskId }
+                ?: updatedState.findBucketContainingTask(taskId)?.tasks?.firstOrNull { it.id == taskId }
+            val remoteSub = subTaskId?.let { sid -> targetTask?.subtasks?.firstOrNull { it.id == sid } }
+            val remoteUpdatedAt = if (subTaskId != null) remoteSub?.mdUpdatedAtMs ?: 0L else targetTask?.mdUpdatedAtMs ?: 0L
+            val remoteFile = (if (subTaskId != null) remoteSub?.mdFileName else targetTask?.mdFileName)
+                .orEmpty().ifBlank { MarkdownFileStore.defaultFileName(ownerTitle) }
+            val remoteBody = if (subTaskId != null) remoteSub?.mdContent.orEmpty() else targetTask?.mdContent.orEmpty()
+            if (remoteUpdatedAt > loadedMdUpdatedAtMs && (remoteFile != lastSavedFileName || remoteBody != lastSavedContent)) {
+                mainHandler.post {
+                    if (isDestroyed) return@post
+                    if (!isDirty) {
+                        loadedMdUpdatedAtMs = remoteUpdatedAt
+                        lastSavedFileName = remoteFile
+                        lastSavedContent = remoteBody
+                        lastSnapshot = remoteBody
+                        suppressWatcher = true
+                        filenameInput.setText(remoteFile)
+                        editorInput.setText(remoteBody)
+                        suppressWatcher = false
+                        applyEditorSyntaxSpans(editorInput.text)
+                        updateStats()
+                        updateDirtyUi(false)
+                        if (currentMode != ViewMode.EDIT) {
+                            renderPreview()
+                        }
+                    } else if (!remoteConflictNotified) {
+                        remoteConflictNotified = true
+                        Toast.makeText(
+                            this,
+                            "Remote update synced while editing — saving keeps your local edits",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            }
+        }
+        stateListener = listener
+        repo.addListener(listener)
     }
 
     override fun onPause() {
@@ -178,7 +230,10 @@ class MarkdownEditorActivity : Activity() {
     }
 
     override fun onDestroy() {
+        stateListener?.let { repo.removeListener(it) }
+        stateListener = null
         pendingRefreshRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingSyntaxRunnable?.let { mainHandler.removeCallbacks(it) }
         previewWebView.destroy()
         super.onDestroy()
     }
@@ -215,12 +270,21 @@ class MarkdownEditorActivity : Activity() {
         previewWebView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = false
-            allowFileAccess = true
+            allowFileAccess = false
+            allowContentAccess = false
+            @Suppress("DEPRECATION")
+            allowFileAccessFromFileURLs = false
+            @Suppress("DEPRECATION")
+            allowUniversalAccessFromFileURLs = false
             builtInZoomControls = true
             displayZoomControls = false
         }
         previewWebView.addJavascriptInterface(MdJsBridge(), "MdBridge")
         previewWebView.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                previewShellLoaded = true
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val url = request?.url?.toString().orEmpty()
                 if (url.startsWith("#")) {
@@ -234,14 +298,16 @@ class MarkdownEditorActivity : Activity() {
                     }
                     return true
                 }
-                return false
+                // Block any unexpected scheme (file://, content://, javascript:, intent:, etc.)
+                return true
             }
         }
     }
 
     private inner class MdJsBridge {
         @JavascriptInterface
-        fun toggleTask(index: Int, checked: Boolean) {
+        fun toggleTask(index: Int, checked: Boolean, token: String) {
+            if (token != jsBridgeToken) return
             mainHandler.post {
                 val current = editorInput.text?.toString().orEmpty()
                 val updated = MarkdownEngine.toggleTaskCheckbox(current, index, checked)
@@ -261,7 +327,8 @@ class MarkdownEditorActivity : Activity() {
         }
 
         @JavascriptInterface
-        fun copyCode(text: String) {
+        fun copyCode(text: String, token: String) {
+            if (token != jsBridgeToken) return
             mainHandler.post {
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                 cm?.setPrimaryClip(ClipData.newPlainText("Markdown code", text))
@@ -327,7 +394,7 @@ class MarkdownEditorActivity : Activity() {
                     if (handled) return
                 }
                 lastSnapshot = s.toString()
-                applyEditorSyntaxSpans(s)
+                scheduleSyntaxHighlight(s)
                 updateStats()
                 updateDirtyUi(true)
                 schedulePreviewRefresh()
@@ -528,6 +595,20 @@ class MarkdownEditorActivity : Activity() {
         editorInput.requestFocus()
     }
 
+    private fun scheduleSyntaxHighlight(editable: Editable?) {
+        if (editable == null) return
+        pendingSyntaxRunnable?.let { mainHandler.removeCallbacks(it) }
+        if (editable.length <= 800) {
+            applyEditorSyntaxSpans(editable)
+            return
+        }
+        val r = Runnable {
+            applyEditorSyntaxSpans(editorInput.text)
+        }
+        pendingSyntaxRunnable = r
+        mainHandler.postDelayed(r, 110L)
+    }
+
     private fun applyEditorSyntaxSpans(editable: Editable?) {
         if (editable == null) return
         val existingSpans = editable.getSpans(0, editable.length, Any::class.java)
@@ -535,6 +616,10 @@ class MarkdownEditorActivity : Activity() {
             if (sp is ForegroundColorSpan || sp is BackgroundColorSpan || sp is StyleSpan || sp is StrikethroughSpan) {
                 editable.removeSpan(sp)
             }
+        }
+        if (editable.length > 32_000) {
+            // Skip full-document span rebuild on very large files to avoid main-thread stutter.
+            return
         }
 
         val text = editable.toString()
@@ -590,16 +675,16 @@ class MarkdownEditorActivity : Activity() {
                 }
             }
 
-            for (m in Regex("""`[^`\n]+`""").findAll(line)) {
+            for (m in REGEX_INLINE_CODE.findAll(line)) {
                 editable.setSpan(BackgroundColorSpan(codeBg), offset + m.range.first, offset + m.range.last + 1, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
-            for (m in Regex("""\*\*[^*\n]+\*\*""").findAll(line)) {
+            for (m in REGEX_BOLD.findAll(line)) {
                 editable.setSpan(StyleSpan(Typeface.BOLD), offset + m.range.first, offset + m.range.last + 1, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
-            for (m in Regex("""~~[^~\n]+~~""").findAll(line)) {
+            for (m in REGEX_STRIKE.findAll(line)) {
                 editable.setSpan(StrikethroughSpan(), offset + m.range.first, offset + m.range.last + 1, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
-            for (m in Regex("""\[[^\]\n]+\]\([^)\n]+\)""").findAll(line)) {
+            for (m in REGEX_LINK.findAll(line)) {
                 editable.setSpan(ForegroundColorSpan(linkCol), offset + m.range.first, offset + m.range.last + 1, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
 
@@ -697,20 +782,53 @@ class MarkdownEditorActivity : Activity() {
 
     private fun renderPreview() {
         val md = editorInput.text?.toString().orEmpty()
-        val html = MarkdownEngine.renderFullHtml(md, isDark = isNightTheme())
-        previewWebView.loadDataWithBaseURL("file:///android_asset/", html, "text/html", "UTF-8", null)
+        val night = isNightTheme()
+        if (previewShellLoaded && previewShellNight == night) {
+            val bodyHtml = MarkdownEngine.renderBodyHtml(md, bridgeToken = jsBridgeToken)
+            previewWebView.evaluateJavascript("mdUpdateBody(${org.json.JSONObject.quote(bodyHtml)})", null)
+        } else {
+            previewShellLoaded = false
+            previewShellNight = night
+            val html = MarkdownEngine.renderFullHtml(md, isDark = night, bridgeToken = jsBridgeToken)
+            previewWebView.loadDataWithBaseURL(
+                "https://appassets.androidplatform.net/",
+                html,
+                "text/html",
+                "UTF-8",
+                null
+            )
+        }
     }
 
     private fun updateStats() {
         val text = editorInput.text?.toString().orEmpty()
-        val lines = if (text.isEmpty()) 1 else text.count { it == '\n' } + 1
-        val words = text.trim().split(Regex("""\s+""")).count { it.isNotEmpty() }
-        val chars = text.length
+        if (text != cachedStatsSource) {
+            cachedStatsSource = text
+            cachedLinesCount = if (text.isEmpty()) 1 else text.count { it == '\n' } + 1
+            var words = 0
+            var inWord = false
+            for (ch in text) {
+                if (ch.isWhitespace()) {
+                    inWord = false
+                } else if (!inWord) {
+                    inWord = true
+                    words++
+                }
+            }
+            cachedWordsCount = words
+            cachedCharsCount = text.length
+        }
         val sel = editorInput.selectionStart.coerceIn(0, text.length)
-        val before = text.substring(0, sel)
-        val ln = before.count { it == '\n' } + 1
-        val col = sel - (before.lastIndexOf('\n') + 1) + 1
-        statusStats.text = "Ln $ln, Col $col · $lines lines · $words words · $chars chars"
+        var ln = 1
+        var lastNl = -1
+        for (idx in 0 until sel) {
+            if (text[idx] == '\n') {
+                ln++
+                lastNl = idx
+            }
+        }
+        val col = sel - lastNl
+        statusStats.text = "Ln $ln, Col $col · $cachedLinesCount lines · $cachedWordsCount words · $cachedCharsCount chars"
     }
 
     private fun updateDirtyUi(dirty: Boolean) {
@@ -727,11 +845,20 @@ class MarkdownEditorActivity : Activity() {
             suppressWatcher = false
         }
         val content = editorInput.text?.toString().orEmpty()
-        if (subTaskId != null) {
+        val updated = if (subTaskId != null) {
             repo.updateSubTaskMarkdown(taskId, subTaskId!!, cleanName, content, bucketId = bucketId)
         } else {
             repo.updateTaskMarkdown(taskId, cleanName, content, bucketId = bucketId)
         }
+        val savedTask = (if (bucketId.isNotBlank()) updated.bucketById(bucketId) else null)
+            ?.tasks?.firstOrNull { it.id == taskId }
+            ?: updated.findBucketContainingTask(taskId)?.tasks?.firstOrNull { it.id == taskId }
+        loadedMdUpdatedAtMs = if (subTaskId != null) {
+            savedTask?.subtasks?.firstOrNull { it.id == subTaskId }?.mdUpdatedAtMs ?: System.currentTimeMillis()
+        } else {
+            savedTask?.mdUpdatedAtMs ?: System.currentTimeMillis()
+        }
+        remoteConflictNotified = false
         lastSavedFileName = cleanName
         lastSavedContent = content
         updateDirtyUi(false)
@@ -917,11 +1044,21 @@ class MarkdownEditorActivity : Activity() {
         val uri = data?.data ?: return
         when (requestCode) {
             REQ_OPEN_MD -> {
+                val maxImportBytes = 4 * 1024 * 1024
                 val content = runCatching {
-                    contentResolver.openInputStream(uri)?.use { it.readBytes().toString(StandardCharsets.UTF_8) }
+                    contentResolver.openInputStream(uri)?.use { stream ->
+                        val limited = ByteArray(maxImportBytes + 1)
+                        var total = 0
+                        while (total < limited.size) {
+                            val r = stream.read(limited, total, limited.size - total)
+                            if (r <= 0) break
+                            total += r
+                        }
+                        if (total > maxImportBytes) null else String(limited, 0, total, StandardCharsets.UTF_8)
+                    }
                 }.getOrNull()
                 if (content == null) {
-                    Toast.makeText(this, "Could not read .md file", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Could not read .md file (or file exceeds 4 MB)", Toast.LENGTH_SHORT).show()
                     return
                 }
                 val displayName = resolveDisplayName(uri) ?: MarkdownFileStore.defaultFileName(ownerTitle)
@@ -967,6 +1104,11 @@ class MarkdownEditorActivity : Activity() {
 
         private const val REQ_OPEN_MD = 501
         private const val REQ_EXPORT_MD = 502
+
+        private val REGEX_INLINE_CODE = Regex("""`[^`\n]+`""")
+        private val REGEX_BOLD = Regex("""\*\*[^*\n]+\*\*""")
+        private val REGEX_STRIKE = Regex("""~~[^~\n]+~~""")
+        private val REGEX_LINK = Regex("""\[[^\]\n]+\]\([^)\n]+\)""")
 
         fun createIntent(
             context: Context,
