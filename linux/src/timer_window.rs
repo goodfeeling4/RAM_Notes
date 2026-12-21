@@ -140,6 +140,7 @@ pub fn create_timer_window(
     let window = Window::builder()
         .application(app)
         .title("Set Timer")
+        .icon_name(crate::install::APP_ID)
         .default_width(326)
         .resizable(false)
         .build();

@@ -27,6 +27,48 @@ Low-RAM, ADHD-friendly sticky task buckets & runway timer for **Android** and **
   cargo build --release
   ```
 
+## Linux Installation (Pop!_OS / Ubuntu / Debian)
+
+### 1. Install build dependencies (source build only)
+```bash
+sudo apt update
+sudo apt install -y libgtk-4-dev libsqlite3-dev pkg-config build-essential
+```
+
+### 2. Build & install from source
+```bash
+cd linux
+./install.sh
+```
+Or run the Rust binary installer directly:
+```bash
+cd linux
+cargo build --release --locked
+./target/release/ram-notes --install
+```
+
+### Or install from a GitHub Release binary
+```bash
+chmod +x ram-notes-linux-x86_64
+./ram-notes-linux-x86_64 --install
+```
+
+This installs:
+- Binary: `~/.local/bin/ram-notes`
+- Desktop entry: `~/.local/share/applications/com.ramnotes.linux.desktop`
+- App icon: `~/.local/share/icons/hicolor/scalable/apps/com.ramnotes.linux.svg`
+- User daemon: `~/.config/systemd/user/ram-notesd.service` (pass `--install --no-daemon` to skip enabling the daemon)
+
+### Launch in Pop!_OS
+Press the **Super** (Windows) key, type `RAM-Notes`, and press **Enter** (also searchable by `hram`, `notes`, `sticky`, `timer`, or `todo`).
+
+### Uninstall
+```bash
+ram-notes --uninstall
+# or from the repo:
+./linux/uninstall.sh
+```
+
 ## Docs
 - [Architecture](docs/00_ARCHITECTURE_DECISION_RECORD.md)
 - [Data, Storage & Sync](docs/01_DATA_AND_STORAGE_SPEC.md)

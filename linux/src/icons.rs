@@ -51,15 +51,17 @@ const ICONS: &[(&str, &str)] = &[
     ("ram-note-symbolic", r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="currentColor" d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg>"#),
 ];
 
-/// Writes the unified `-symbolic.svg` icon theme under `<data_dir>/icons` and registers it with GTK4.
+/// Writes the unified `-symbolic.svg` icon theme and app icon under `<data_dir>/icons` and registers it with GTK4.
 pub fn register_icons(data_dir: &Path) {
     let icons_root = data_dir.join("icons");
     let hicolor_dir = icons_root.join("hicolor");
     let actions_dir = hicolor_dir.join("scalable/actions");
+    let apps_dir = hicolor_dir.join("scalable/apps");
     let _ = fs::create_dir_all(&actions_dir);
+    let _ = fs::create_dir_all(&apps_dir);
 
     let index_path = hicolor_dir.join("index.theme");
-    let index_content = "[Icon Theme]\nName=Hicolor\nDirectories=scalable/actions\n\n[scalable/actions]\nSize=24\nType=Scalable\nMinSize=8\nMaxSize=512\n";
+    let index_content = "[Icon Theme]\nName=Hicolor\nDirectories=scalable/actions,scalable/apps\n\n[scalable/actions]\nSize=24\nType=Scalable\nMinSize=8\nMaxSize=512\n\n[scalable/apps]\nSize=64\nType=Scalable\nMinSize=16\nMaxSize=512\n";
     if fs::read_to_string(&index_path).ok().as_deref() != Some(index_content) {
         let _ = fs::write(&index_path, index_content);
     }
@@ -69,6 +71,11 @@ pub fn register_icons(data_dir: &Path) {
         if fs::read_to_string(&target).ok().as_deref() != Some(*svg) {
             let _ = fs::write(&target, svg.as_bytes());
         }
+    }
+
+    let app_icon_path = apps_dir.join(format!("{}.svg", crate::install::APP_ID));
+    if fs::read_to_string(&app_icon_path).ok().as_deref() != Some(crate::install::APP_ICON_SVG) {
+        let _ = fs::write(&app_icon_path, crate::install::APP_ICON_SVG.as_bytes());
     }
 
     if let Some(display) = gtk4::gdk::Display::default() {

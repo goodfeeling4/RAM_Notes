@@ -2,6 +2,7 @@ mod app;
 mod crypto;
 mod editor;
 mod icons;
+mod install;
 mod markdown_editor;
 mod models;
 mod storage;
@@ -15,6 +16,18 @@ use std::path::PathBuf;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        install::print_help();
+        return;
+    }
+    if args.iter().any(|a| a == "--install") {
+        std::process::exit(install::run_install_cli(&args));
+    }
+    if args.iter().any(|a| a == "--uninstall") {
+        std::process::exit(install::run_uninstall_cli());
+    }
+
     let data_dir = storage::default_data_dir();
 
     if args.iter().any(|a| a == "--daemon") {
