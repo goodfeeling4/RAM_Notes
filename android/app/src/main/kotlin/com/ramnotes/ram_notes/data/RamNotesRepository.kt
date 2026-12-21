@@ -682,9 +682,12 @@ class RamNotesRepository(
         syncMdToDisk = true,
         fastDbWrite = { db, st -> db.updateTaskMarkdownFast(taskId, st) }
     ) { state, nowMs ->
+        val resolvedBucketId = bucketId?.takeIf { bid ->
+            state.bucketById(bid)?.tasks?.any { it.id == taskId } == true
+        }
         val touchedBucketIds = mutableSetOf<String>()
         val nextBuckets = state.buckets.map { bucket ->
-            if (bucketId == null || bucket.id == bucketId) {
+            if (resolvedBucketId == null || bucket.id == resolvedBucketId) {
                 var matched = false
                 val nextTasks = bucket.tasks.map { task ->
                     if (task.id == taskId) {
@@ -729,9 +732,12 @@ class RamNotesRepository(
         syncMdToDisk = true,
         fastDbWrite = { db, st -> db.updateSubTaskMarkdownFast(taskId, subTaskId, st) }
     ) { state, nowMs ->
+        val resolvedBucketId = bucketId?.takeIf { bid ->
+            state.bucketById(bid)?.tasks?.any { it.id == taskId } == true
+        }
         val touchedBucketIds = mutableSetOf<String>()
         val nextBuckets = state.buckets.map { bucket ->
-            if (bucketId == null || bucket.id == bucketId) {
+            if (resolvedBucketId == null || bucket.id == resolvedBucketId) {
                 var taskMatched = false
                 val nextTasks = bucket.tasks.map { task ->
                     if (task.id == taskId) {

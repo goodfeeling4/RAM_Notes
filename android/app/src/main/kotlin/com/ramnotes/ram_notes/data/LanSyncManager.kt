@@ -156,7 +156,8 @@ object LanSyncManager {
             return "replayed nonce" to null
         }
         val (pubB64, wrappedKey) = repo.getTrustedPeerKeys(devId) ?: return "untrusted device" to null
-        val sharedKey = SyncCipher.unwrapKeyFromStorage(wrappedKey)
+        val sharedKey = runCatching { SyncCipher.unwrapKeyFromStorage(wrappedKey) }.getOrNull()
+            ?: return "shared key unwrap failed (re-pair)" to null
         if (!DeviceIdentity.verifySignature(pubB64, tsMs, nonce, body, sig)) {
             return "invalid signature" to null
         }
