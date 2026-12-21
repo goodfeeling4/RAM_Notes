@@ -263,6 +263,76 @@
     }
     .pill svg { color: var(--accent); flex-shrink: 0; }
 
+    /* Linux Installer Box */
+    .install-box {
+      margin: 22px auto 0;
+      max-width: 760px;
+      padding: 14px 16px;
+      border-radius: 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .install-label {
+      font-size: 0.82rem;
+      font-weight: 650;
+      color: var(--muted);
+    }
+    .install-cmd-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      background: var(--bg);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      padding: 8px 10px 8px 14px;
+    }
+    .install-cmd-row code {
+      flex: 1;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.84rem;
+      color: var(--text);
+      overflow-x: auto;
+      white-space: nowrap;
+    }
+    .copy-btn {
+      flex-shrink: 0;
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 0.8rem;
+      font-weight: 650;
+      cursor: pointer;
+      transition: border-color 0.16s ease, color 0.16s ease;
+    }
+    .copy-btn:hover { border-color: var(--accent); color: var(--accent); }
+    .install-sub {
+      font-size: 0.78rem;
+      color: var(--dim);
+    }
+    .install-sub code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      color: var(--muted);
+    }
+    .linux-hint {
+      margin-top: 10px;
+      font-size: 0.82rem;
+      color: var(--accent);
+      min-height: 1.2em;
+    }
+    .linux-hint code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 2px 7px;
+      border-radius: 6px;
+      color: var(--text);
+    }
+
     /* Lightbox */
     .lightbox {
       position: fixed;
@@ -367,7 +437,7 @@
           </svg>
           Android APK
         </a>
-        <a class="btn btn-secondary" id="linuxBtn" href="https://github.com/goodfeeling4/RAM_Notes/releases/latest/download/ram-notes-linux-x86_64" rel="noopener">
+        <a class="btn btn-secondary" id="linuxBtn" href="install-linux.sh" download="install-linux.sh">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
             <polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
@@ -376,6 +446,7 @@
         </a>
       </div>
       <div class="version-line" id="versionLine">Free · No account · v1.0.0</div>
+      <div class="linux-hint" id="linuxHint" aria-live="polite"></div>
     </section>
 
     <!-- Android Screenshots -->
@@ -452,6 +523,17 @@
           Private &amp; encrypted
         </span>
       </div>
+
+      <div class="install-box">
+        <div class="install-label">Quick Linux install — downloads the latest GitHub release &amp; adds RAM-Notes to your Super app launcher</div>
+        <div class="install-cmd-row">
+          <code id="linuxInstallCmd">curl -fsSL https://raw.githubusercontent.com/goodfeeling4/RAM_Notes/main/install-linux.sh | bash</code>
+          <button type="button" class="copy-btn" id="copyInstallBtn">Copy</button>
+        </div>
+        <div class="install-sub">
+          Or click <strong>Linux App</strong> above to download <code>install-linux.sh</code> and run <code>bash ~/Downloads/install-linux.sh</code>. Then press <strong>Super</strong> and search <strong>RAM-Notes</strong>.
+        </div>
+      </div>
     </section>
 
     <footer>
@@ -508,7 +590,35 @@
         if (e.key === 'Escape') lb.classList.remove('open');
       });
 
-      // Hydrate latest GitHub release version & sizes
+      // Linux installer script click hint & copy button
+      document.getElementById('linuxBtn').addEventListener('click', () => {
+        document.getElementById('linuxHint').innerHTML =
+          'Installer saved as <code>install-linux.sh</code> — run <code>bash ~/Downloads/install-linux.sh</code> to install &amp; add to Super launcher.';
+      });
+
+      const copyBtn = document.getElementById('copyInstallBtn');
+      const installCmd = document.getElementById('linuxInstallCmd');
+      copyBtn.addEventListener('click', () => {
+        const text = installCmd.textContent;
+        const done = () => {
+          copyBtn.textContent = 'Copied!';
+          setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1800);
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(done).catch(() => {});
+        } else {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          try { document.execCommand('copy'); done(); } catch (_) {}
+          document.body.removeChild(ta);
+        }
+      });
+
+      // Hydrate latest GitHub release version & sizes (keep Linux button pointing to install-linux.sh)
       fetch('https://api.github.com/repos/goodfeeling4/RAM_Notes/releases/latest', {
         headers: { 'Accept': 'application/vnd.github+json' }
       })
@@ -519,7 +629,6 @@
           const apk = assets.find(a => a.name.toLowerCase().endsWith('.apk'));
           const lin = assets.find(a => a.name.toLowerCase().includes('linux'));
           if (apk) document.getElementById('apkBtn').href = apk.browser_download_url;
-          if (lin) document.getElementById('linuxBtn').href = lin.browser_download_url;
           const fmt = b => b < 1048576 ? `${Math.round(b / 1024)} KB` : `${(b / 1048576).toFixed(1)} MB`;
           document.getElementById('versionLine').textContent =
             `Free · No account · ${rel.tag_name}${apk ? ' · Android ' + fmt(apk.size) : ''}${lin ? ' · Linux ' + fmt(lin.size) : ''}`;

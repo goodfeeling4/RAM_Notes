@@ -29,14 +29,24 @@ Low-RAM, ADHD-friendly sticky task buckets & runway timer for **Android** and **
 
 ## Linux Installation (Pop!_OS / Ubuntu / Debian)
 
-### 1. Install build dependencies (source build only)
+### Quick Install from GitHub Releases (Recommended)
+```bash
+curl -fsSL https://raw.githubusercontent.com/goodfeeling4/RAM_Notes/main/install-linux.sh | bash
+```
+Or download [`install-linux.sh`](install-linux.sh) and run:
+```bash
+bash install-linux.sh
+```
+This downloads the latest `ram-notes-linux-x86_64` release binary from GitHub and installs:
+- Binary: `~/.local/bin/ram-notes`
+- Desktop entry: `~/.local/share/applications/com.ramnotes.linux.desktop`
+- App icon: `~/.local/share/icons/hicolor/scalable/apps/com.ramnotes.linux.svg`
+- User daemon: `~/.config/systemd/user/ram-notesd.service` (pass `--no-daemon` to skip enabling the daemon)
+
+### Build & Install from Source
 ```bash
 sudo apt update
 sudo apt install -y libgtk-4-dev libsqlite3-dev pkg-config build-essential
-```
-
-### 2. Build & install from source
-```bash
 cd linux
 ./install.sh
 ```
@@ -47,23 +57,13 @@ cargo build --release --locked
 ./target/release/ram-notes --install
 ```
 
-### Or install from a GitHub Release binary
-```bash
-chmod +x ram-notes-linux-x86_64
-./ram-notes-linux-x86_64 --install
-```
-
-This installs:
-- Binary: `~/.local/bin/ram-notes`
-- Desktop entry: `~/.local/share/applications/com.ramnotes.linux.desktop`
-- App icon: `~/.local/share/icons/hicolor/scalable/apps/com.ramnotes.linux.svg`
-- User daemon: `~/.config/systemd/user/ram-notesd.service` (pass `--install --no-daemon` to skip enabling the daemon)
-
-### Launch in Pop!_OS
+### Launch in Linux (Super key)
 Press the **Super** (Windows) key, type `RAM-Notes`, and press **Enter** (also searchable by `hram`, `notes`, `sticky`, `timer`, or `todo`).
 
 ### Uninstall
 ```bash
+./install-linux.sh --uninstall
+# or:
 ram-notes --uninstall
 # or from the repo:
 ./linux/uninstall.sh
