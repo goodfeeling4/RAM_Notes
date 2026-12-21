@@ -1,4 +1,4 @@
-use crate::icons::icon_text_button;
+use crate::icons::fixed_icon_button;
 use crate::models::{format_minutes_label, now_ms, HotState};
 use crate::storage::{get_frequent_timer_presets, record_timer_usage, save_state};
 use crate::tbar::{is_tbar_enabled, set_tbar_enabled, sync_tbar_process};
@@ -291,22 +291,26 @@ pub fn create_timer_window(
     let action_row = GtkBox::new(Orientation::Horizontal, 6);
     action_row.set_margin_top(2);
 
-    let tbar_btn = icon_text_button("ram-timer-symbolic", "Top Bar", 13);
-    tbar_btn.set_tooltip_text(Some("Toggle draggable floating timer widget"));
+    let tbar_btn = fixed_icon_button(
+        "ram-tbar-symbolic",
+        19,
+        36,
+        "Toggle draggable floating timer widget",
+    );
     if is_tbar_enabled(&data_dir) {
-        tbar_btn.add_css_class("timer-preset-active");
+        tbar_btn.add_css_class("header-icon-btn-active");
     } else {
-        tbar_btn.add_css_class("timer-preset");
+        tbar_btn.add_css_class("header-icon-btn");
     }
 
     let spacer = GtkBox::new(Orientation::Horizontal, 0);
     spacer.set_hexpand(true);
 
-    let stop_btn = icon_text_button("ram-stop-symbolic", "Stop", 13);
-    stop_btn.add_css_class("danger-btn");
+    let stop_btn = fixed_icon_button("ram-stop-symbolic", 19, 36, "Terminate timer");
+    stop_btn.add_css_class("header-danger-btn");
 
-    let start_btn = icon_text_button("ram-play-symbolic", "Start", 13);
-    start_btn.add_css_class("timer-preset-active");
+    let start_btn = fixed_icon_button("ram-play-symbolic", 19, 36, "Start timer");
+    start_btn.add_css_class("header-icon-btn-active");
 
     action_row.append(&tbar_btn);
     action_row.append(&spacer);
@@ -351,12 +355,12 @@ pub fn create_timer_window(
             let st = state.borrow();
             stop_btn.set_visible(st.timer.is_running || st.timer.has_started);
 
-            tbar_btn.remove_css_class("timer-preset");
-            tbar_btn.remove_css_class("timer-preset-active");
+            tbar_btn.remove_css_class("header-icon-btn");
+            tbar_btn.remove_css_class("header-icon-btn-active");
             if is_tbar_enabled(&data_dir) {
-                tbar_btn.add_css_class("timer-preset-active");
+                tbar_btn.add_css_class("header-icon-btn-active");
             } else {
-                tbar_btn.add_css_class("timer-preset");
+                tbar_btn.add_css_class("header-icon-btn");
             }
             drop(st);
             update_preview_and_chips();

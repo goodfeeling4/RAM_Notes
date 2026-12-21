@@ -78,6 +78,12 @@ window, .app-root {{
     font-size: 12px;
 }}
 
+button {{
+    outline-style: none;
+    box-shadow: none;
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}}
+
 button.pill-btn {{
     background-color: {surface_alt};
     background-image: none;
@@ -85,10 +91,10 @@ button.pill-btn {{
     border: 1px solid {border};
     border-radius: 10px;
     padding: 4px 12px;
-    min-height: 28px;
+    min-height: 30px;
     min-width: 0;
     font-size: 12px;
-    font-weight: 600;
+    font-weight: 700;
 }}
 
 button.pill-btn label,
@@ -108,7 +114,7 @@ button.pill-btn-active {{
     border: 1px solid {accent};
     border-radius: 10px;
     padding: 4px 12px;
-    min-height: 28px;
+    min-height: 30px;
     min-width: 0;
     font-size: 12px;
     font-weight: 700;
@@ -119,13 +125,125 @@ button.pill-btn-active image {{
     color: #FFFFFF;
 }}
 
+button.header-icon-btn {{
+    background-color: {surface_alt};
+    background-image: none;
+    color: {text};
+    border: 1px solid {border};
+    border-radius: 10px;
+    padding: 0;
+    min-width: 36px;
+    min-height: 36px;
+}}
+
+button.header-icon-btn image,
+button.header-icon-btn label {{
+    color: {text};
+}}
+
+button.header-icon-btn:hover {{
+    border-color: {accent};
+    background-color: {accent_soft};
+}}
+
+button.header-icon-btn-active {{
+    background-color: {accent};
+    background-image: none;
+    color: #FFFFFF;
+    border: 1px solid {accent};
+    border-radius: 10px;
+    padding: 0;
+    min-width: 36px;
+    min-height: 36px;
+}}
+
+button.header-icon-btn-active image,
+button.header-icon-btn-active label {{
+    color: #FFFFFF;
+}}
+
+button.header-danger-btn {{
+    background-color: {danger_soft};
+    background-image: none;
+    color: {danger};
+    border: 1px solid {danger_border};
+    border-radius: 10px;
+    padding: 0;
+    min-width: 36px;
+    min-height: 36px;
+}}
+
+button.header-danger-btn image,
+button.header-danger-btn label {{
+    color: {danger};
+}}
+
+button.header-danger-btn:hover {{
+    background-color: #DC2626;
+    border-color: #DC2626;
+    color: #FFFFFF;
+}}
+
+button.header-danger-btn:hover image,
+button.header-danger-btn:hover label {{
+    color: #FFFFFF;
+}}
+
+button.bucket-icon-btn {{
+    background-color: {surface_alt};
+    background-image: none;
+    color: {text};
+    border: 1px solid {border};
+    border-radius: 8px;
+    padding: 0;
+    min-width: 32px;
+    min-height: 32px;
+}}
+
+button.bucket-icon-btn image,
+button.bucket-icon-btn label {{
+    color: {text};
+}}
+
+button.bucket-icon-btn:hover {{
+    border-color: {accent};
+    background-color: {accent_soft};
+}}
+
+button.bucket-danger-btn {{
+    background-color: {surface_alt};
+    background-image: none;
+    color: {muted};
+    border: 1px solid {border};
+    border-radius: 8px;
+    padding: 0;
+    min-width: 32px;
+    min-height: 32px;
+}}
+
+button.bucket-danger-btn image,
+button.bucket-danger-btn label {{
+    color: {muted};
+}}
+
+button.bucket-danger-btn:hover {{
+    background-color: {danger_soft};
+    border-color: {danger_border};
+    color: {danger};
+}}
+
+button.bucket-danger-btn:hover image,
+button.bucket-danger-btn:hover label {{
+    color: {danger};
+}}
+
 .icon-btn {{
     background-color: transparent;
     background-image: none;
     color: {muted};
     border: 1px solid transparent;
     border-radius: 8px;
-    padding: 3px 6px;
+    padding: 0;
     min-width: 26px;
     min-height: 26px;
 }}
@@ -152,7 +270,7 @@ button.pill-btn-active image {{
     color: {accent};
     border: 1px solid {accent};
     border-radius: 8px;
-    padding: 3px 6px;
+    padding: 0;
     min-width: 26px;
     min-height: 26px;
 }}
@@ -162,11 +280,76 @@ button.pill-btn-active image {{
     color: {accent};
 }}
 
+button.danger-icon-btn {{
+    background-color: {danger_soft};
+    background-image: none;
+    color: {danger};
+    border: 1px solid {danger_border};
+    border-radius: 8px;
+    padding: 0;
+    min-width: 26px;
+    min-height: 26px;
+}}
+
+button.danger-icon-btn image,
+button.danger-icon-btn label {{
+    color: {danger};
+}}
+
+button.danger-icon-btn:hover {{
+    background-color: #DC2626;
+    border-color: #DC2626;
+    color: #FFFFFF;
+}}
+
+button.danger-icon-btn:hover image,
+button.danger-icon-btn:hover label {{
+    color: #FFFFFF;
+}}
+
 .bucket-card {{
     background-color: {card_bg};
     border: 1px solid {border};
     border-radius: 14px;
-    padding: 12px;
+    padding: 10px;
+}}
+
+.bucket-card-dragging {{
+    opacity: 0.48;
+    border-color: {accent};
+}}
+
+.bucket-drop-left {{
+    border-color: {accent};
+    box-shadow: inset 4px 0 0 0 {accent};
+}}
+
+.bucket-drop-right {{
+    border-color: {accent};
+    box-shadow: inset -4px 0 0 0 {accent};
+}}
+
+.bucket-drag-handle {{
+    background-color: {surface_alt};
+    color: {muted};
+    border: 1px solid {border};
+    border-radius: 8px;
+    min-width: 32px;
+    min-height: 32px;
+}}
+
+.bucket-drag-handle image {{
+    color: {muted};
+}}
+
+.bucket-drag-handle:hover {{
+    border-color: {accent};
+    background-color: {accent_soft};
+    color: {text};
+}}
+
+.bucket-drag-handle:hover image {{
+    color: {text};
 }}
 
 .bucket-title-entry {{
@@ -186,7 +369,7 @@ button.pill-btn-active image {{
 
 .task-card {{
     border-radius: 11px;
-    padding: 10px 12px;
+    padding: 9px 11px;
     transition: background-color 150ms ease;
 }}
 
@@ -255,10 +438,10 @@ button.timer-preset {{
     border: 1px solid {border};
     border-radius: 10px;
     padding: 4px 10px;
-    min-height: 26px;
+    min-height: 28px;
     min-width: 0;
     font-size: 12px;
-    font-weight: 600;
+    font-weight: 700;
 }}
 
 button.timer-preset label,
@@ -277,7 +460,7 @@ button.timer-preset-active {{
     border: 1px solid {accent};
     border-radius: 10px;
     padding: 4px 10px;
-    min-height: 26px;
+    min-height: 28px;
     min-width: 0;
     font-size: 12px;
     font-weight: 700;
@@ -367,8 +550,8 @@ button.danger-btn {{
     color: {danger};
     border: 1px solid {danger_border};
     border-radius: 10px;
-    padding: 4px 10px;
-    min-height: 26px;
+    padding: 4px 12px;
+    min-height: 30px;
     min-width: 0;
     font-size: 12px;
     font-weight: 700;
@@ -414,11 +597,9 @@ entry.subtask-input {{
     color: {muted};
     border: 1px solid {border};
     border-radius: 8px;
-    padding: 3px 8px;
-    font-size: 10.5px;
-    font-weight: 700;
-    min-height: 24px;
-    min-width: 0;
+    padding: 0;
+    min-height: 26px;
+    min-width: 26px;
 }}
 
 .md-btn label,
@@ -443,11 +624,9 @@ entry.subtask-input {{
     color: #FFFFFF;
     border: 1px solid {accent};
     border-radius: 8px;
-    padding: 3px 8px;
-    font-size: 10.5px;
-    font-weight: 800;
-    min-height: 24px;
-    min-width: 0;
+    padding: 0;
+    min-height: 26px;
+    min-width: 26px;
 }}
 
 .md-btn-linked label,
@@ -487,13 +666,11 @@ entry.subtask-input {{
     background-color: transparent;
     background-image: none;
     color: {muted};
-    border: none;
+    border: 1px solid transparent;
     border-radius: 7px;
-    padding: 3px 10px;
-    min-height: 24px;
-    min-width: 0;
-    font-size: 12px;
-    font-weight: 600;
+    padding: 0;
+    min-height: 32px;
+    min-width: 32px;
 }}
 
 .md-seg-btn label,
@@ -511,13 +688,11 @@ entry.subtask-input {{
     background-color: {accent};
     background-image: none;
     color: #FFFFFF;
-    border: none;
+    border: 1px solid {accent};
     border-radius: 7px;
-    padding: 3px 10px;
-    min-height: 24px;
-    min-width: 0;
-    font-size: 12px;
-    font-weight: 700;
+    padding: 0;
+    min-height: 32px;
+    min-width: 32px;
 }}
 
 .md-seg-btn-active label,
@@ -531,11 +706,9 @@ button.md-top-btn {{
     color: {text};
     border: 1px solid {border};
     border-radius: 9px;
-    padding: 4px 10px;
-    min-height: 26px;
-    min-width: 0;
-    font-size: 12px;
-    font-weight: 600;
+    padding: 0;
+    min-height: 34px;
+    min-width: 34px;
 }}
 
 button.md-top-btn label,
@@ -554,11 +727,9 @@ button.md-top-btn-active {{
     color: #FFFFFF;
     border: 1px solid {accent};
     border-radius: 9px;
-    padding: 4px 10px;
-    min-height: 26px;
-    min-width: 0;
-    font-size: 12px;
-    font-weight: 700;
+    padding: 0;
+    min-height: 34px;
+    min-width: 34px;
 }}
 
 button.md-top-btn-active label,
@@ -572,11 +743,9 @@ button.md-save-btn {{
     color: #FFFFFF;
     border: 1px solid {accent};
     border-radius: 9px;
-    padding: 4px 14px;
-    min-height: 26px;
-    min-width: 0;
-    font-size: 12px;
-    font-weight: 700;
+    padding: 0;
+    min-height: 34px;
+    min-width: 34px;
 }}
 
 button.md-save-btn label,
@@ -590,11 +759,9 @@ button.md-danger-btn {{
     color: {danger};
     border: 1px solid {danger_border};
     border-radius: 9px;
-    padding: 4px 10px;
-    min-height: 26px;
-    min-width: 0;
-    font-size: 12px;
-    font-weight: 600;
+    padding: 0;
+    min-height: 34px;
+    min-width: 34px;
 }}
 
 button.md-danger-btn label,
@@ -625,11 +792,9 @@ button.md-danger-btn:hover image {{
     color: {text};
     border: 1px solid {border};
     border-radius: 7px;
-    padding: 3px 9px;
-    font-size: 11px;
-    font-weight: 700;
-    min-height: 24px;
-    min-width: 0;
+    padding: 0;
+    min-height: 30px;
+    min-width: 30px;
 }}
 
 .md-tool-btn label,
@@ -846,36 +1011,59 @@ button.md-danger-btn:hover image {{
     color: #FFFFFF;
 }
 
-.deadline-light-text .pin-btn-active,
-.deadline-light-text .pin-btn-active image,
-.deadline-light-text .pin-btn-active label {
+.deadline-light-text .pin-btn-active {
     background-color: rgba(255, 255, 255, 0.24);
     border-color: rgba(255, 255, 255, 0.85);
     color: #FFFFFF;
 }
 
-.deadline-light-text .md-btn,
-.deadline-light-text .md-btn label,
-.deadline-light-text .md-btn image {
+.deadline-light-text .pin-btn-active image,
+.deadline-light-text .pin-btn-active label {
+    color: #FFFFFF;
+}
+
+.deadline-light-text .md-btn {
     background-color: rgba(255, 255, 255, 0.16);
     border-color: rgba(255, 255, 255, 0.48);
     color: #FFFFFF;
 }
 
-.deadline-light-text .md-btn:hover,
-.deadline-light-text .md-btn:hover label,
-.deadline-light-text .md-btn:hover image {
+.deadline-light-text .md-btn label,
+.deadline-light-text .md-btn image {
+    color: #FFFFFF;
+}
+
+.deadline-light-text .md-btn:hover {
     background-color: rgba(255, 255, 255, 0.28);
     border-color: #FFFFFF;
     color: #FFFFFF;
 }
 
-.deadline-light-text .md-btn-linked,
-.deadline-light-text .md-btn-linked label,
-.deadline-light-text .md-btn-linked image {
+.deadline-light-text .md-btn:hover label,
+.deadline-light-text .md-btn:hover image {
+    color: #FFFFFF;
+}
+
+.deadline-light-text .md-btn-linked {
     background-color: #FFFFFF;
     border-color: #FFFFFF;
     color: #1D4ED8;
+}
+
+.deadline-light-text .md-btn-linked label,
+.deadline-light-text .md-btn-linked image {
+    color: #1D4ED8;
+}
+
+.deadline-light-text button.danger-icon-btn {
+    background-color: rgba(220, 38, 38, 0.30);
+    border-color: rgba(255, 255, 255, 0.65);
+    color: #FFFFFF;
+}
+
+.deadline-light-text button.danger-icon-btn image,
+.deadline-light-text button.danger-icon-btn label {
+    color: #FFFFFF;
 }
 "#,
     );

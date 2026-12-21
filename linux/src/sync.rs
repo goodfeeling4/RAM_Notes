@@ -999,6 +999,7 @@ mod tests {
             created_at_ms: ts,
             updated_at_ms: ts,
             name_updated_at_ms: ts,
+            ..Default::default()
         });
         assert!(state_a.delete_bucket(TaskBucket::DEFAULT_ID, ts + 10));
         save_state(&dir_a, &state_a).unwrap();
@@ -1013,6 +1014,7 @@ mod tests {
             created_at_ms: ts + 30,
             updated_at_ms: ts + 30,
             name_updated_at_ms: ts + 30,
+            ..Default::default()
         });
         save_state(&dir_b, &state_b).unwrap();
 
@@ -1169,6 +1171,104 @@ mod tests {
             std::fs::read_to_string(&disk_b).unwrap(),
             "# Edited on Linux Disk\n\nSync me!"
         );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn bucket_order_and_subtask_visibility_sync_over_sqlite_and_tcp() {
+        let base = std::env::temp_dir().join(format!("ram_notes_sync_order_subvis_{}", now_ms()));
+        let dir_a = base.join("a");
+        let dir_b = base.join("b");
+        let _ = std::fs::remove_dir_all(&base);
+
+        let id_a = DeviceIdentity::load_or_create(&dir_a).unwrap();
+        let id_b = DeviceIdentity::load_or_create(&dir_b).unwrap();
+        let shared = B64_STD.encode([11u8; 32]);
+        let ts = now_ms() - 20_000;
+
+        upsert_trusted_peer(
+            &dir_a,
+            &TrustedPeer {
+                device_id: id_b.device_id.clone(),
+                label: "B".into(),
+                public_key_b64: id_b.public_key_b64(),
+                shared_key_b64: shared.clone(),
+                paired_at_ms: ts,
+            },
+        );
+        upsert_trusted_peer(
+            &dir_b,
+            &TrustedPeer {
+                device_id: id_a.device_id.clone(),
+                label: "A".into(),
+                public_key_b64: id_a.public_key_b64(),
+                shared_key_b64: shared,
+                paired_at_ms: ts,
+            },
+        );
+
+        let mut initial = HotState::default();
+        let mut t1 = make_task("t1", "Expandable", ts);
+        t1.subtasks.push(crate::models::SubTask {
+            id: "s1".into(),
+            title: "Child".into(),
+            take_time_minutes: 10,
+            done: false,
+            created_at_ms: ts,
+            updated_at_ms: ts,
+            ..Default::default()
+        });
+        initial.buckets[0].tasks.push(t1);
+        initial.buckets.push(TaskBucket {
+            id: "b2".into(),
+            name: "Two".into(),
+            created_at_ms: ts + 10,
+            updated_at_ms: ts + 10,
+            name_updated_at_ms: ts + 10,
+            ..Default::default()
+        });
+        initial.buckets.push(TaskBucket {
+            id: "b3".into(),
+            name: "Three".into(),
+            created_at_ms: ts + 20,
+            updated_at_ms: ts + 20,
+            name_updated_at_ms: ts + 20,
+            ..Default::default()
+        });
+
+        save_state(&dir_b, &initial).unwrap();
+
+        let mut state_a = initial.clone();
+        assert!(state_a.reorder_buckets(
+            &["b3".into(), "b2".into(), TaskBucket::DEFAULT_ID.into()],
+            ts + 500
+        ));
+        state_a.buckets[2].tasks[0].is_sub_notes_visible = true;
+        state_a.buckets[2].tasks[0].sub_notes_visible_updated_at_ms = ts + 600;
+        state_a.buckets[2].tasks[0].updated_at_ms = ts + 600;
+        save_state(&dir_a, &state_a).unwrap();
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let handle = start_sync_server(port, dir_b.clone(), Arc::new(|| {})).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+
+        let local_a = load_state(&dir_a);
+        let merged_a = sync_with_peer(&dir_a, &format!("127.0.0.1:{port}"), &local_a).unwrap();
+        save_state(&dir_a, &merged_a).unwrap();
+        handle.stop();
+
+        let final_a = load_state(&dir_a);
+        let final_b = load_state(&dir_b);
+        for st in [&final_a, &final_b] {
+            let ids: Vec<&str> = st.buckets.iter().map(|b| b.id.as_str()).collect();
+            assert_eq!(ids, vec!["b3", "b2", TaskBucket::DEFAULT_ID]);
+            let task = &st.buckets[2].tasks[0];
+            assert!(task.is_sub_notes_visible);
+            assert_eq!(task.sub_notes_visible_updated_at_ms, ts + 600);
+        }
 
         let _ = std::fs::remove_dir_all(&base);
     }

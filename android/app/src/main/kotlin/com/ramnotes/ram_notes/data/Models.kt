@@ -360,6 +360,7 @@ data class TaskNote(
     val isPinned: Boolean = false,
     val pinnedUpdatedAtMs: Long = 0L,
     val isSubNotesVisible: Boolean = false,
+    val subNotesVisibleUpdatedAtMs: Long = 0L,
     val mdFileName: String = "",
     val mdContent: String = "",
     val mdUpdatedAtMs: Long = 0L,
@@ -451,6 +452,8 @@ data class TaskNote(
 
     fun effectiveMdTs(): Long = mdUpdatedAtMs
 
+    fun effectiveSubNotesVisibleTs(): Long = subNotesVisibleUpdatedAtMs
+
     fun effectiveUpdatedAtMs(): Long {
         var maxTs = maxOf(
             updatedAtMs,
@@ -462,6 +465,7 @@ data class TaskNote(
             bucketUpdatedAtMs,
             importantUpdatedAtMs,
             pinnedUpdatedAtMs,
+            subNotesVisibleUpdatedAtMs,
             mdUpdatedAtMs
         )
         for (sub in subtasks) {
@@ -535,6 +539,16 @@ data class TaskNote(
             other.isPinned to bPinTs
         }
 
+        val aSubVisTs = effectiveSubNotesVisibleTs()
+        val bSubVisTs = other.effectiveSubNotesVisibleTs()
+        val (mergedSubVis, mergedSubVisTs) = if (aSubVisTs > bSubVisTs ||
+            (aSubVisTs == bSubVisTs && (isSubNotesVisible || !other.isSubNotesVisible))
+        ) {
+            isSubNotesVisible to aSubVisTs
+        } else {
+            other.isSubNotesVisible to bSubVisTs
+        }
+
         val aMdTs = effectiveMdTs()
         val bMdTs = other.effectiveMdTs()
         val mdTieWin = mdContent > other.mdContent ||
@@ -590,6 +604,7 @@ data class TaskNote(
             mergedBucketTs,
             mergedImpTs,
             mergedPinTs,
+            mergedSubVisTs,
             mergedMdTs
         )
         for (sub in mergedSubtasks) {
@@ -617,7 +632,8 @@ data class TaskNote(
             importantUpdatedAtMs = mergedImpTs,
             isPinned = mergedPinned,
             pinnedUpdatedAtMs = mergedPinTs,
-            isSubNotesVisible = isSubNotesVisible,
+            isSubNotesVisible = mergedSubVis,
+            subNotesVisibleUpdatedAtMs = mergedSubVisTs,
             mdFileName = mergedMdName,
             mdContent = mergedMdContent,
             mdUpdatedAtMs = mergedMdTs,
@@ -650,6 +666,7 @@ data class TaskNote(
             .put("isPinned", isPinned)
             .put("pinnedUpdatedAtMs", pinnedUpdatedAtMs)
             .put("isSubNotesVisible", isSubNotesVisible)
+            .put("subNotesVisibleUpdatedAtMs", subNotesVisibleUpdatedAtMs)
             .put("mdFileName", mdFileName)
             .put("mdContent", mdContent)
             .put("mdUpdatedAtMs", mdUpdatedAtMs)
@@ -709,6 +726,7 @@ data class TaskNote(
                 isPinned = json.optBoolean("isPinned", false),
                 pinnedUpdatedAtMs = json.optLong("pinnedUpdatedAtMs", 0L),
                 isSubNotesVisible = json.optBoolean("isSubNotesVisible", false),
+                subNotesVisibleUpdatedAtMs = json.optLong("subNotesVisibleUpdatedAtMs", 0L),
                 mdFileName = json.optString("mdFileName", ""),
                 mdContent = json.optString("mdContent", ""),
                 mdUpdatedAtMs = json.optLong("mdUpdatedAtMs", 0L),

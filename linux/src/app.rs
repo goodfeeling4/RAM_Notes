@@ -1,5 +1,8 @@
 use crate::editor::open_task_editor;
-use crate::icons::{icon_only_button, icon_text_button, register_icons, update_icon_text_button};
+use crate::icons::{
+    fixed_icon_button, icon_text_button, register_icons, update_icon_only_button,
+    update_icon_text_button,
+};
 use crate::markdown_editor::{open_markdown_editor, MarkdownTarget};
 use crate::models::{new_id, now_ms, sort_subtasks_in_place, HotState, TaskBucket, ThemePreference};
 use crate::storage::{
@@ -10,10 +13,11 @@ use crate::style::build_css;
 use crate::timer_window::{create_timer_window, TimerWindowHandle};
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Application, ApplicationWindow, Box as GtkBox, Button, CheckButton, CssProvider, Entry,
-    Label, Orientation, PolicyType, ScrolledWindow, Window,
+    Align, Application, ApplicationWindow, Box as GtkBox, Button, CenterBox, CheckButton,
+    CssProvider, Entry, Label, Orientation, PolicyType, ScrolledWindow, Stack,
+    StackTransitionType, Window,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -21,9 +25,16 @@ struct AppCtx {
     state: Rc<RefCell<HotState>>,
     data_dir: PathBuf,
     show_history: Rc<RefCell<bool>>,
+    content_stack: Stack,
+    buckets_scroll: ScrolledWindow,
+    buckets_row: GtkBox,
+    last_rendered_bucket_count: Rc<Cell<usize>>,
+    pending_scroll_bucket_idx: Rc<Cell<Option<usize>>>,
+    history_scroll: ScrolledWindow,
+    history_row: GtkBox,
+    history_empty_lbl: Label,
     css_provider: CssProvider,
     main_window: ApplicationWindow,
-    content_box: GtkBox,
     history_btn: Button,
     theme_btn: Button,
     timer_handle: TimerWindowHandle,
@@ -78,29 +89,30 @@ pub fn run(start_timer_only: bool) {
         let spacer = GtkBox::new(Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
 
-        let add_bucket_btn = icon_text_button("ram-add-symbolic", "Bucket", 14);
-        add_bucket_btn.add_css_class("pill-btn-active");
-        add_bucket_btn.set_tooltip_text(Some("Create a new bucket"));
+        let add_bucket_btn =
+            fixed_icon_button("ram-bucket-add-symbolic", 19, 36, "Create a new bucket");
+        add_bucket_btn.add_css_class("header-icon-btn-active");
 
-        let sync_btn = icon_text_button("ram-sync-symbolic", "Sync", 14);
-        sync_btn.add_css_class("pill-btn");
-        sync_btn.set_tooltip_text(Some("Direct Hotspot / LAN Sync"));
+        let sync_btn = fixed_icon_button("ram-sync-symbolic", 19, 36, "Direct Hotspot / LAN Sync");
+        sync_btn.add_css_class("header-icon-btn");
 
-        let timer_btn = icon_text_button("ram-timer-symbolic", "Timer", 14);
-        timer_btn.add_css_class("pill-btn");
-        timer_btn.set_tooltip_text(Some("Open focus timer"));
+        let timer_btn = fixed_icon_button("ram-timer-symbolic", 19, 36, "Open focus timer");
+        timer_btn.add_css_class("header-icon-btn");
 
-        let history_btn = icon_text_button("ram-history-symbolic", "History", 14);
-        history_btn.add_css_class("pill-btn");
-        history_btn.set_tooltip_text(Some("View 30-day deleted task history"));
+        let history_btn = fixed_icon_button(
+            "ram-history-symbolic",
+            19,
+            36,
+            "View 30-day deleted task history",
+        );
+        history_btn.add_css_class("header-icon-btn");
 
-        let (theme_icon, theme_label) = match state.borrow().theme {
-            ThemePreference::Paper => ("ram-theme-dark-symbolic", "Ink"),
-            ThemePreference::Ink => ("ram-theme-light-symbolic", "Paper"),
+        let (theme_icon, theme_tip) = match state.borrow().theme {
+            ThemePreference::Paper => ("ram-theme-dark-symbolic", "Switch to Ink theme"),
+            ThemePreference::Ink => ("ram-theme-light-symbolic", "Switch to Paper theme"),
         };
-        let theme_btn = icon_text_button(theme_icon, theme_label, 14);
-        theme_btn.add_css_class("pill-btn");
-        theme_btn.set_tooltip_text(Some("Switch theme (Paper / Ink)"));
+        let theme_btn = fixed_icon_button(theme_icon, 19, 36, theme_tip);
+        theme_btn.add_css_class("header-icon-btn");
 
         header.append(&title);
         header.append(&spacer);
@@ -110,24 +122,123 @@ pub fn run(start_timer_only: bool) {
         header.append(&history_btn);
         header.append(&theme_btn);
 
-        let content_box = GtkBox::new(Orientation::Vertical, 10);
-        content_box.set_vexpand(true);
-        content_box.set_margin_top(12);
-        content_box.set_margin_bottom(12);
-        content_box.set_margin_start(12);
-        content_box.set_margin_end(12);
+        let content_stack = Stack::new();
+        content_stack.set_transition_type(StackTransitionType::None);
+        content_stack.set_vexpand(true);
+        content_stack.set_hexpand(true);
+        content_stack.set_margin_top(12);
+        content_stack.set_margin_bottom(12);
+        content_stack.set_margin_start(12);
+        content_stack.set_margin_end(12);
+
+        // Persistent buckets page (keeping ScrolledWindow alive avoids 1-frame scroll-to-0 glitches)
+        let buckets_scroll = ScrolledWindow::builder()
+            .hscrollbar_policy(PolicyType::Automatic)
+            .vscrollbar_policy(PolicyType::Never)
+            .vexpand(true)
+            .hexpand(true)
+            .build();
+        let buckets_row = GtkBox::new(Orientation::Horizontal, 12);
+        buckets_row.set_vexpand(true);
+        buckets_row.set_halign(Align::Center);
+        buckets_scroll.set_child(Some(&buckets_row));
+
+        // Edge auto-scroll during bucket drag-and-drop
+        {
+            let drop_motion = gtk4::DropControllerMotion::new();
+            let h_scroll_c = buckets_scroll.clone();
+            drop_motion.connect_motion(move |_, x, _| {
+                let w = h_scroll_c.width() as f64;
+                if w <= 0.0 {
+                    return;
+                }
+                let hadj = h_scroll_c.hadjustment();
+                let max_x = (hadj.upper() - hadj.page_size()).max(0.0);
+                if max_x <= 0.0 {
+                    return;
+                }
+                if x < 56.0 {
+                    hadj.set_value((hadj.value() - 20.0).max(0.0));
+                } else if x > w - 56.0 {
+                    hadj.set_value((hadj.value() + 20.0).min(max_x));
+                }
+            });
+            buckets_scroll.add_controller(drop_motion);
+        }
+
+        // Persistent history page
+        let history_page = GtkBox::new(Orientation::Vertical, 10);
+        history_page.set_vexpand(true);
+        history_page.set_hexpand(true);
+
+        let banner = GtkBox::new(Orientation::Horizontal, 8);
+        banner.add_css_class("history-banner");
+        let banner_lbl = Label::new(Some(
+            "30-Day Deleted History · Separated by bucket, ordered by deleted date. Auto-purged after 30 days.",
+        ));
+        banner_lbl.add_css_class("muted-label");
+        banner_lbl.set_hexpand(true);
+        banner_lbl.set_halign(Align::Start);
+        banner.append(&banner_lbl);
+        history_page.append(&banner);
+
+        let history_empty_lbl = Label::new(Some("No deleted tasks in the last 30 days."));
+        history_empty_lbl.add_css_class("muted-label");
+        history_empty_lbl.set_vexpand(true);
+        history_page.append(&history_empty_lbl);
+
+        let history_scroll = ScrolledWindow::builder()
+            .hscrollbar_policy(PolicyType::Automatic)
+            .vscrollbar_policy(PolicyType::Never)
+            .vexpand(true)
+            .hexpand(true)
+            .build();
+        let history_row = GtkBox::new(Orientation::Horizontal, 12);
+        history_row.set_vexpand(true);
+        history_row.set_halign(Align::Center);
+        history_scroll.set_child(Some(&history_row));
+        history_page.append(&history_scroll);
+
+        content_stack.add_named(&buckets_scroll, Some("buckets"));
+        content_stack.add_named(&history_page, Some("history"));
 
         root.append(&header);
-        root.append(&content_box);
+        root.append(&content_stack);
         main_window.set_child(Some(&root));
+
+        let pending_scroll_bucket_idx = Rc::new(Cell::new(None::<usize>));
+        {
+            let pending_idx = pending_scroll_bucket_idx.clone();
+            buckets_scroll.hadjustment().connect_changed(move |adj| {
+                if let Some(idx) = pending_idx.get() {
+                    let upper = adj.upper();
+                    let page = adj.page_size();
+                    if upper > 0.0 && page > 0.0 {
+                        let max_x = (upper - page).max(0.0);
+                        let step = 370.0 + 12.0;
+                        let center = (idx as f64) * step + 185.0;
+                        let target_x = (center - page * 0.5).clamp(0.0, max_x);
+                        adj.set_value(target_x);
+                        pending_idx.set(None);
+                    }
+                }
+            });
+        }
 
         let ctx = Rc::new(AppCtx {
             state,
             data_dir,
             show_history: Rc::new(RefCell::new(false)),
+            content_stack,
+            buckets_scroll,
+            buckets_row,
+            last_rendered_bucket_count: Rc::new(Cell::new(0)),
+            pending_scroll_bucket_idx,
+            history_scroll,
+            history_row,
+            history_empty_lbl,
             css_provider,
             main_window: main_window.clone(),
-            content_box,
             history_btn: history_btn.clone(),
             theme_btn: theme_btn.clone(),
             timer_handle,
@@ -138,10 +249,16 @@ pub fn run(start_timer_only: bool) {
         {
             let ctx = ctx.clone();
             add_bucket_btn.connect_clicked(move |_| {
-                {
+                let new_idx = {
                     let mut st = ctx.state.borrow_mut();
                     let count = st.buckets.len() + 1;
                     let ts = now_ms();
+                    let has_explicit_order = st.buckets.iter().any(|b| b.order_updated_at_ms > 0);
+                    let next_sort_order = if has_explicit_order {
+                        st.buckets.iter().map(|b| b.sort_order).max().unwrap_or(-1) + 1
+                    } else {
+                        0
+                    };
                     st.buckets.push(TaskBucket {
                         id: new_id("bucket"),
                         name: format!("Bucket {count}"),
@@ -149,10 +266,14 @@ pub fn run(start_timer_only: bool) {
                         created_at_ms: ts,
                         updated_at_ms: ts,
                         name_updated_at_ms: ts,
+                        sort_order: next_sort_order,
+                        order_updated_at_ms: if has_explicit_order { ts } else { 0 },
                     });
                     let _ = save_state(&ctx.data_dir, &st);
-                }
+                    st.buckets.len().saturating_sub(1)
+                };
                 *ctx.show_history.borrow_mut() = false;
+                ctx.pending_scroll_bucket_idx.set(Some(new_idx));
                 render(&ctx);
             });
         }
@@ -194,11 +315,11 @@ pub fn run(start_timer_only: bool) {
                     st.theme
                 };
                 ctx.css_provider.load_from_string(&build_css(new_theme));
-                let (icon_name, label_text) = match new_theme {
-                    ThemePreference::Paper => ("ram-theme-dark-symbolic", "Ink"),
-                    ThemePreference::Ink => ("ram-theme-light-symbolic", "Paper"),
+                let (icon_name, theme_tip) = match new_theme {
+                    ThemePreference::Paper => ("ram-theme-dark-symbolic", "Switch to Ink theme"),
+                    ThemePreference::Ink => ("ram-theme-light-symbolic", "Switch to Paper theme"),
                 };
-                update_icon_text_button(&ctx.theme_btn, icon_name, label_text);
+                update_icon_only_button(&ctx.theme_btn, icon_name, theme_tip);
                 ctx.timer_handle.refresh();
             });
         }
@@ -226,15 +347,47 @@ pub fn run(start_timer_only: bool) {
                         *prev = query_data_version(conn);
                         *last_disk_fp.borrow_mut() = disk_md_fingerprint(&ctx.data_dir);
                         crate::tbar::sync_tbar_process(&ctx.data_dir, &reloaded.timer);
+                        let (theme_changed, ui_changed) = {
+                            let cur = ctx.state.borrow();
+                            (
+                                cur.theme != reloaded.theme,
+                                cur.theme != reloaded.theme
+                                    || cur.buckets != reloaded.buckets
+                                    || cur.deleted_history != reloaded.deleted_history,
+                            )
+                        };
+                        let new_theme = reloaded.theme;
                         *ctx.state.borrow_mut() = reloaded;
                         ctx.timer_handle.refresh();
-                        render(&ctx);
+                        if theme_changed {
+                            ctx.css_provider.load_from_string(&build_css(new_theme));
+                            let (icon_name, theme_tip) = match new_theme {
+                                ThemePreference::Paper => {
+                                    ("ram-theme-dark-symbolic", "Switch to Ink theme")
+                                }
+                                ThemePreference::Ink => {
+                                    ("ram-theme-light-symbolic", "Switch to Paper theme")
+                                }
+                            };
+                            update_icon_only_button(&ctx.theme_btn, icon_name, theme_tip);
+                        }
+                        if ui_changed {
+                            render(&ctx);
+                        }
                     }
                 } else if disk_changed {
                     let reloaded = load_state(&ctx.data_dir);
                     *last_disk_fp.borrow_mut() = disk_md_fingerprint(&ctx.data_dir);
+                    let ui_changed = {
+                        let cur = ctx.state.borrow();
+                        cur.theme != reloaded.theme
+                            || cur.buckets != reloaded.buckets
+                            || cur.deleted_history != reloaded.deleted_history
+                    };
                     *ctx.state.borrow_mut() = reloaded;
-                    render(&ctx);
+                    if ui_changed {
+                        render(&ctx);
+                    }
                 }
                 gtk4::glib::ControlFlow::Continue
             });
@@ -279,34 +432,39 @@ pub fn run(start_timer_only: bool) {
 }
 
 fn render(ctx: &Rc<AppCtx>) {
-    while let Some(child) = ctx.content_box.first_child() {
-        ctx.content_box.remove(&child);
+    // Clear focus if it was inside the content stack so rebuilding cards never triggers
+    // GTK4 fallback focus onto the first bucket's title Entry.
+    if let Some(focused) = gtk4::prelude::GtkWindowExt::focus(&ctx.main_window) {
+        if focused.is_ancestor(&ctx.content_stack) {
+            gtk4::prelude::GtkWindowExt::set_focus(&ctx.main_window, None::<&gtk4::Widget>);
+        }
     }
 
     let show_history = *ctx.show_history.borrow();
     let history_count = ctx.state.borrow().deleted_history.len();
 
-    ctx.history_btn.remove_css_class("pill-btn");
-    ctx.history_btn.remove_css_class("pill-btn-active");
+    ctx.history_btn.remove_css_class("header-icon-btn");
+    ctx.history_btn.remove_css_class("header-icon-btn-active");
     if show_history {
-        ctx.history_btn.add_css_class("pill-btn-active");
-        update_icon_text_button(&ctx.history_btn, "ram-close-symbolic", "Close History");
+        ctx.history_btn.add_css_class("header-icon-btn-active");
+        ctx.history_btn.set_tooltip_text(Some("Close History"));
     } else {
-        ctx.history_btn.add_css_class("pill-btn");
+        ctx.history_btn.add_css_class("header-icon-btn");
         if history_count > 0 {
-            update_icon_text_button(
-                &ctx.history_btn,
-                "ram-history-symbolic",
-                &format!("History ({history_count})"),
-            );
+            ctx.history_btn.set_tooltip_text(Some(&format!(
+                "View 30-day deleted task history ({history_count})"
+            )));
         } else {
-            update_icon_text_button(&ctx.history_btn, "ram-history-symbolic", "History");
+            ctx.history_btn
+                .set_tooltip_text(Some("View 30-day deleted task history"));
         }
     }
 
     if show_history {
+        ctx.content_stack.set_visible_child_name("history");
         render_history_view(ctx);
     } else {
+        ctx.content_stack.set_visible_child_name("buckets");
         render_buckets_view(ctx);
     }
 }
@@ -315,30 +473,144 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
     let current_ms = now_ms();
     let st = ctx.state.borrow();
     let bucket_count = st.buckets.len();
+    let prev_bucket_count = ctx.last_rendered_bucket_count.get();
+    ctx.last_rendered_bucket_count.set(bucket_count);
 
-    let h_scroll = ScrolledWindow::builder()
-        .hscrollbar_policy(PolicyType::Automatic)
-        .vscrollbar_policy(PolicyType::Never)
-        .vexpand(true)
-        .hexpand(true)
-        .build();
-
-    let buckets_row = GtkBox::new(Orientation::Horizontal, 12);
-    buckets_row.set_vexpand(true);
+    while let Some(child) = ctx.buckets_row.first_child() {
+        ctx.buckets_row.remove(&child);
+    }
 
     for bucket in &st.buckets {
         let card = GtkBox::new(Orientation::Vertical, 10);
         card.add_css_class("bucket-card");
-        card.set_size_request(340, -1);
+        card.set_size_request(370, -1);
         card.set_vexpand(true);
 
-        // Top row: optional delete bucket, centered editable name, + Add task
-        let top_row = GtkBox::new(Orientation::Horizontal, 6);
+        // Allow dropping another bucket onto this card (left half = before, right half = after)
+        if bucket_count > 1 {
+            let drop_target =
+                gtk4::DropTarget::new(String::static_type(), gtk4::gdk::DragAction::MOVE);
+            {
+                let card_c = card.clone();
+                drop_target.connect_motion(move |_, x, _| {
+                    let w = card_c.width() as f64;
+                    card_c.remove_css_class("bucket-drop-left");
+                    card_c.remove_css_class("bucket-drop-right");
+                    if x < w * 0.5 {
+                        card_c.add_css_class("bucket-drop-left");
+                    } else {
+                        card_c.add_css_class("bucket-drop-right");
+                    }
+                    gtk4::gdk::DragAction::MOVE
+                });
+            }
+            {
+                let card_c = card.clone();
+                drop_target.connect_leave(move |_| {
+                    card_c.remove_css_class("bucket-drop-left");
+                    card_c.remove_css_class("bucket-drop-right");
+                });
+            }
+            {
+                let card_c = card.clone();
+                let target_b_id = bucket.id.clone();
+                let ctx_c = ctx.clone();
+                drop_target.connect_drop(move |_, value, x, _| {
+                    card_c.remove_css_class("bucket-drop-left");
+                    card_c.remove_css_class("bucket-drop-right");
+                    let Ok(src_b_id) = value.get::<String>() else {
+                        return false;
+                    };
+                    if src_b_id == target_b_id {
+                        return false;
+                    }
+                    let drop_after = x >= (card_c.width() as f64) * 0.5;
+                    let new_idx = {
+                        let mut st = ctx_c.state.borrow_mut();
+                        let mut ids: Vec<String> =
+                            st.buckets.iter().map(|b| b.id.clone()).collect();
+                        if let Some(from_idx) = ids.iter().position(|id| id == &src_b_id) {
+                            ids.remove(from_idx);
+                            if let Some(target_idx) = ids.iter().position(|id| id == &target_b_id) {
+                                let insert_idx =
+                                    if drop_after { target_idx + 1 } else { target_idx };
+                                ids.insert(insert_idx, src_b_id.clone());
+                                let current_ids: Vec<String> =
+                                    st.buckets.iter().map(|b| b.id.clone()).collect();
+                                if ids != current_ids {
+                                    st.reorder_buckets(&ids, now_ms());
+                                    let _ = save_state(&ctx_c.data_dir, &st);
+                                    Some(insert_idx)
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(idx) = new_idx {
+                        ctx_c.pending_scroll_bucket_idx.set(Some(idx));
+                        render(&ctx_c);
+                        true
+                    } else {
+                        false
+                    }
+                });
+            }
+            card.add_controller(drop_target);
+        }
+
+        // Top row: drag handle + optional delete on left, centered click-to-rename title, + Add task on right
+        let top_row = CenterBox::new();
+        let left_box = GtkBox::new(Orientation::Horizontal, 4);
+        left_box.set_valign(Align::Center);
+
+        if bucket_count > 1 {
+            let drag_handle = GtkBox::new(Orientation::Horizontal, 0);
+            drag_handle.set_size_request(32, 32);
+            drag_handle.set_halign(Align::Center);
+            drag_handle.set_valign(Align::Center);
+            drag_handle.add_css_class("bucket-drag-handle");
+            drag_handle.set_cursor_from_name(Some("grab"));
+            drag_handle.set_tooltip_text(Some("Drag to reorder bucket"));
+            let drag_icon = crate::icons::make_icon("ram-drag-handle-symbolic", 17);
+            drag_icon.set_halign(Align::Center);
+            drag_icon.set_valign(Align::Center);
+            drag_icon.set_hexpand(true);
+            drag_handle.append(&drag_icon);
+
+            let drag_src = gtk4::DragSource::new();
+            drag_src.set_actions(gtk4::gdk::DragAction::MOVE);
+            {
+                let b_id = bucket.id.clone();
+                drag_src.connect_prepare(move |_, _, _| {
+                    Some(gtk4::gdk::ContentProvider::for_value(&b_id.to_value()))
+                });
+            }
+            {
+                let card_c = card.clone();
+                drag_src.connect_drag_begin(move |src, _| {
+                    card_c.add_css_class("bucket-card-dragging");
+                    let paintable = gtk4::WidgetPaintable::new(Some(&card_c));
+                    src.set_icon(Some(&paintable), 24, 24);
+                });
+            }
+            {
+                let card_c = card.clone();
+                drag_src.connect_drag_end(move |_, _, _| {
+                    card_c.remove_css_class("bucket-card-dragging");
+                });
+            }
+            drag_handle.add_controller(drag_src);
+            left_box.append(&drag_handle);
+        }
 
         if bucket_count > 1 && !bucket.tasks.iter().any(|t| t.is_pinned) {
-            let del_bucket_btn = icon_only_button("ram-delete-symbolic", 14, "Delete bucket");
-            del_bucket_btn.add_css_class("icon-btn");
-            del_bucket_btn.set_valign(Align::Center);
+            let del_bucket_btn = fixed_icon_button("ram-delete-symbolic", 17, 32, "Delete bucket");
+            del_bucket_btn.add_css_class("bucket-danger-btn");
             let b_id = bucket.id.clone();
             let ctx_c = ctx.clone();
             del_bucket_btn.connect_clicked(move |_| {
@@ -349,22 +621,72 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
                 }
                 render(&ctx_c);
             });
-            top_row.append(&del_bucket_btn);
+            left_box.append(&del_bucket_btn);
         }
 
         let name_entry = Entry::new();
         name_entry.set_text(&bucket.name);
         gtk4::prelude::EditableExt::set_alignment(&name_entry, 0.5);
         name_entry.set_has_frame(false);
-        name_entry.set_hexpand(true);
+        name_entry.set_width_chars(16);
+        name_entry.set_can_focus(false);
         name_entry.add_css_class("bucket-title-entry");
+        name_entry.set_tooltip_text(Some("Click to rename bucket"));
 
+        {
+            let entry_c = name_entry.clone();
+            let click_ctrl = gtk4::GestureClick::new();
+            click_ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
+            click_ctrl.connect_pressed(move |_, _, _, _| {
+                if !entry_c.is_focus() {
+                    entry_c.set_can_focus(true);
+                    entry_c.grab_focus();
+                }
+            });
+            name_entry.add_controller(click_ctrl);
+        }
         {
             let b_id = bucket.id.clone();
             let ctx_c = ctx.clone();
             name_entry.connect_activate(move |entry| {
-                save_bucket_name(&ctx_c, &b_id, &entry.text());
+                if let Some(name) = save_bucket_name(&ctx_c, &b_id, &entry.text()) {
+                    if entry.text().as_str() != name {
+                        entry.set_text(&name);
+                    }
+                }
+                entry.select_region(0, 0);
+                entry.set_can_focus(false);
+                gtk4::prelude::GtkWindowExt::set_focus(&ctx_c.main_window, None::<&gtk4::Widget>);
             });
+        }
+        {
+            let b_id = bucket.id.clone();
+            let ctx_c = ctx.clone();
+            let entry_c = name_entry.clone();
+            let key_ctrl = gtk4::EventControllerKey::new();
+            key_ctrl.connect_key_pressed(move |_, key, _, _| {
+                if key == gtk4::gdk::Key::Escape {
+                    if let Some(name) = ctx_c
+                        .state
+                        .borrow()
+                        .buckets
+                        .iter()
+                        .find(|b| b.id == b_id)
+                        .map(|b| b.name.clone())
+                    {
+                        entry_c.set_text(&name);
+                    }
+                    entry_c.select_region(0, 0);
+                    entry_c.set_can_focus(false);
+                    gtk4::prelude::GtkWindowExt::set_focus(
+                        &ctx_c.main_window,
+                        None::<&gtk4::Widget>,
+                    );
+                    return gtk4::glib::Propagation::Stop;
+                }
+                gtk4::glib::Propagation::Proceed
+            });
+            name_entry.add_controller(key_ctrl);
         }
         {
             let b_id = bucket.id.clone();
@@ -372,14 +694,20 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
             let entry_c = name_entry.clone();
             let focus_ctrl = gtk4::EventControllerFocus::new();
             focus_ctrl.connect_leave(move |_| {
-                save_bucket_name(&ctx_c, &b_id, &entry_c.text());
+                if let Some(name) = save_bucket_name(&ctx_c, &b_id, &entry_c.text()) {
+                    if entry_c.text().as_str() != name {
+                        entry_c.set_text(&name);
+                    }
+                }
+                entry_c.select_region(0, 0);
+                entry_c.set_can_focus(false);
             });
             name_entry.add_controller(focus_ctrl);
         }
 
-        let add_task_btn = icon_only_button("ram-add-symbolic", 14, "Add task to this bucket");
-        add_task_btn.add_css_class("pill-btn");
-        add_task_btn.set_valign(Align::Center);
+        let add_task_btn =
+            fixed_icon_button("ram-add-symbolic", 17, 32, "Add task to this bucket");
+        add_task_btn.add_css_class("bucket-icon-btn");
         {
             let b_id = bucket.id.clone();
             let ctx_c = ctx.clone();
@@ -410,8 +738,9 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
             });
         }
 
-        top_row.append(&name_entry);
-        top_row.append(&add_task_btn);
+        top_row.set_start_widget(Some(&left_box));
+        top_row.set_center_widget(Some(&name_entry));
+        top_row.set_end_widget(Some(&add_task_btn));
         card.append(&top_row);
 
         // Tasks list
@@ -437,11 +766,29 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
 
         list_scroll.set_child(Some(&list_box));
         card.append(&list_scroll);
-        buckets_row.append(&card);
+        ctx.buckets_row.append(&card);
     }
 
-    h_scroll.set_child(Some(&buckets_row));
-    ctx.content_box.append(&h_scroll);
+    // If bucket count didn't change (e.g. drag-and-drop reorder) or all buckets fit inside
+    // the viewport, apply/clear pending scroll synchronously because upper() won't emit `changed`.
+    if let Some(idx) = ctx.pending_scroll_bucket_idx.get() {
+        let hadj = ctx.buckets_scroll.hadjustment();
+        let upper = hadj.upper();
+        let page = hadj.page_size();
+        let content_w = if bucket_count > 0 {
+            (bucket_count as f64) * 382.0 - 12.0
+        } else {
+            0.0
+        };
+        if upper > 0.0 && page > 0.0 && (bucket_count == prev_bucket_count || content_w <= page) {
+            let max_x = (upper - page).max(0.0);
+            let step = 370.0 + 12.0;
+            let center = (idx as f64) * step + 185.0;
+            let target_x = (center - page * 0.5).clamp(0.0, max_x);
+            hadj.set_value(target_x);
+            ctx.pending_scroll_bucket_idx.set(None);
+        }
+    }
 }
 
 fn build_task_card(
@@ -451,28 +798,44 @@ fn build_task_card(
     current_ms: i64,
 ) -> gtk4::Widget {
     let level = task.deadline_color_level(current_ms);
-    let card = GtkBox::new(Orientation::Vertical, 4);
+    let card = GtkBox::new(Orientation::Vertical, 6);
     card.add_css_class("task-card");
     card.add_css_class(&format!("deadline-level-{level}"));
     if task.uses_light_text(current_ms) {
         card.add_css_class("deadline-light-text");
     }
 
-    // Header row
-    let header_row = GtkBox::new(Orientation::Horizontal, 6);
-
+    // Full-width title row so long notes use the entire card width cleanly
     let title_lbl = Label::new(Some(&task.title));
     title_lbl.add_css_class("task-title");
     title_lbl.set_hexpand(true);
-    title_lbl.set_halign(Align::Start);
+    title_lbl.set_halign(Align::Fill);
     title_lbl.set_xalign(0.0);
     title_lbl.set_wrap(true);
+    title_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+    if task.is_important {
+        title_lbl.set_margin_end(10);
+    }
+    card.append(&title_lbl);
+
+    // Compact footer row: deadline on left, duration pill + action icons on right
+    let footer_row = GtkBox::new(Orientation::Horizontal, 6);
+    let deadline_lbl = Label::new(Some(&task.formatted_deadline(current_ms)));
+    deadline_lbl.add_css_class("task-meta");
+    deadline_lbl.set_hexpand(true);
+    deadline_lbl.set_halign(Align::Start);
+    deadline_lbl.set_xalign(0.0);
+    deadline_lbl.set_valign(Align::Center);
+    deadline_lbl.set_wrap(true);
+    deadline_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+
+    let actions_box = GtkBox::new(Orientation::Horizontal, 4);
+    actions_box.set_valign(Align::Center);
 
     let time_badge = Label::new(Some(&task.formatted_take_time()));
     time_badge.add_css_class("time-badge");
-
-    header_row.append(&title_lbl);
-    header_row.append(&time_badge);
+    time_badge.set_valign(Align::Center);
+    actions_box.append(&time_badge);
 
     if task.has_sub_notes() {
         let toggle_icon = if task.is_sub_notes_visible {
@@ -480,8 +843,7 @@ fn build_task_card(
         } else {
             "ram-chevron-right-symbolic"
         };
-        let toggle_btn = icon_only_button(toggle_icon, 14, "Show/hide sub-notes");
-        toggle_btn.set_valign(Align::Center);
+        let toggle_btn = fixed_icon_button(toggle_icon, 16, 28, "Show/hide sub-notes");
         toggle_btn.add_css_class("icon-btn");
         let b_id = bucket_id.to_string();
         let t_id = task.id.clone();
@@ -489,20 +851,28 @@ fn build_task_card(
         toggle_btn.connect_clicked(move |_| {
             {
                 let mut st = ctx_c.state.borrow_mut();
+                let ts = now_ms();
+                let mut changed = false;
                 if let Some(b) = st.buckets.iter_mut().find(|b| b.id == b_id) {
                     if let Some(t) = b.tasks.iter_mut().find(|t| t.id == t_id) {
                         t.is_sub_notes_visible = !t.is_sub_notes_visible;
+                        t.sub_notes_visible_updated_at_ms = ts;
+                        t.updated_at_ms = t.updated_at_ms.max(ts);
+                        b.updated_at_ms = b.updated_at_ms.max(ts);
+                        changed = true;
                     }
                 }
-                let _ = save_state(&ctx_c.data_dir, &st);
+                if changed {
+                    st.deleted_buckets.retain(|db| db.id != b_id);
+                    let _ = save_state(&ctx_c.data_dir, &st);
+                }
             }
             render(&ctx_c);
         });
-        header_row.append(&toggle_btn);
+        actions_box.append(&toggle_btn);
     }
 
-    let edit_btn = icon_only_button("ram-edit-symbolic", 14, "Edit task");
-    edit_btn.set_valign(Align::Center);
+    let edit_btn = fixed_icon_button("ram-edit-symbolic", 16, 28, "Edit task");
     edit_btn.add_css_class("icon-btn");
     {
         let b_id = bucket_id.to_string();
@@ -551,20 +921,20 @@ fn build_task_card(
         });
     }
 
-    let pin_btn = icon_only_button(
+    let pin_btn = fixed_icon_button(
         if task.is_pinned {
             "ram-pin-on-symbolic"
         } else {
             "ram-pin-off-symbolic"
         },
-        14,
+        16,
+        28,
         if task.is_pinned {
             "Unpin task"
         } else {
             "Pin task (never deletable)"
         },
     );
-    pin_btn.set_valign(Align::Center);
     pin_btn.add_css_class(if task.is_pinned {
         "pin-btn-active"
     } else {
@@ -584,26 +954,25 @@ fn build_task_card(
         });
     }
 
-    let md_btn = icon_text_button(
+    let md_btn = fixed_icon_button(
         if task.has_markdown() {
             "ram-md-linked-symbolic"
         } else {
             "ram-md-symbolic"
         },
-        "MD",
-        12,
+        17,
+        28,
+        if task.has_markdown() {
+            "Open linked .md editor & preview"
+        } else {
+            "Create or link .md file"
+        },
     );
-    md_btn.set_valign(Align::Center);
     md_btn.add_css_class(if task.has_markdown() {
         "md-btn-linked"
     } else {
         "md-btn"
     });
-    md_btn.set_tooltip_text(Some(if task.has_markdown() {
-        "Open linked .md editor & preview"
-    } else {
-        "Create or link .md file"
-    }));
     {
         let b_id = bucket_id.to_string();
         let t_clone = task.clone();
@@ -655,16 +1024,16 @@ fn build_task_card(
         });
     }
 
-    header_row.append(&md_btn);
-    header_row.append(&pin_btn);
-    header_row.append(&edit_btn);
+    actions_box.append(&md_btn);
+    actions_box.append(&pin_btn);
+    actions_box.append(&edit_btn);
     if !task.is_pinned {
-        let del_btn = icon_only_button(
+        let del_btn = fixed_icon_button(
             "ram-delete-symbolic",
-            14,
+            16,
+            28,
             "Delete (moves to 30-day history)",
         );
-        del_btn.set_valign(Align::Center);
         del_btn.add_css_class("icon-btn");
         {
             let b_id = bucket_id.to_string();
@@ -679,20 +1048,16 @@ fn build_task_card(
                 render(&ctx_c);
             });
         }
-        header_row.append(&del_btn);
+        actions_box.append(&del_btn);
     }
-    card.append(&header_row);
-
-    // Deadline line
-    let deadline_lbl = Label::new(Some(&task.formatted_deadline(current_ms)));
-    deadline_lbl.add_css_class("task-meta");
-    deadline_lbl.set_halign(Align::Start);
-    card.append(&deadline_lbl);
+    footer_row.append(&deadline_lbl);
+    footer_row.append(&actions_box);
+    card.append(&footer_row);
 
     // Collapsible sub-notes & subtasks
     if task.has_sub_notes() && task.is_sub_notes_visible {
         let sub_box = GtkBox::new(Orientation::Vertical, 4);
-        sub_box.set_margin_top(6);
+        sub_box.set_margin_top(4);
 
         if !task.description.trim().is_empty() {
             let desc_lbl = Label::new(Some(&task.description));
@@ -700,6 +1065,7 @@ fn build_task_card(
             desc_lbl.set_halign(Align::Start);
             desc_lbl.set_xalign(0.0);
             desc_lbl.set_wrap(true);
+            desc_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
             sub_box.append(&desc_lbl);
         }
 
@@ -710,13 +1076,19 @@ fn build_task_card(
                 row.add_css_class("subtask-done");
             }
 
-            let chk = CheckButton::with_label(&format!(
-                "{} ({})",
-                sub.title,
-                sub.formatted_take_time()
-            ));
+            let chk_lbl = Label::new(Some(&sub.title));
+            chk_lbl.set_wrap(true);
+            chk_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+            chk_lbl.set_xalign(0.0);
+            chk_lbl.set_halign(Align::Start);
+            let chk = CheckButton::new();
+            chk.set_child(Some(&chk_lbl));
             chk.set_active(sub.done);
             chk.set_hexpand(true);
+
+            let sub_time_badge = Label::new(Some(&sub.formatted_take_time()));
+            sub_time_badge.add_css_class("time-badge");
+            sub_time_badge.set_valign(Align::Center);
 
             let b_id = bucket_id.to_string();
             let t_id = task.id.clone();
@@ -745,8 +1117,7 @@ fn build_task_card(
                 render(&ctx_c);
             });
 
-            let edit_sub_btn = icon_only_button("ram-edit-symbolic", 13, "Edit subtask");
-            edit_sub_btn.set_valign(Align::Center);
+            let edit_sub_btn = fixed_icon_button("ram-edit-symbolic", 15, 26, "Edit subtask");
             edit_sub_btn.add_css_class("icon-btn");
             {
                 let b_id = bucket_id.to_string();
@@ -796,26 +1167,25 @@ fn build_task_card(
                 });
             }
 
-            let md_sub_btn = icon_text_button(
+            let md_sub_btn = fixed_icon_button(
                 if sub.has_markdown() {
                     "ram-md-linked-symbolic"
                 } else {
                     "ram-md-symbolic"
                 },
-                "MD",
-                11,
+                16,
+                26,
+                if sub.has_markdown() {
+                    "Open linked .md editor & preview"
+                } else {
+                    "Create or link .md file to subtask"
+                },
             );
-            md_sub_btn.set_valign(Align::Center);
             md_sub_btn.add_css_class(if sub.has_markdown() {
                 "md-btn-linked"
             } else {
                 "md-btn"
             });
-            md_sub_btn.set_tooltip_text(Some(if sub.has_markdown() {
-                "Open linked .md editor & preview"
-            } else {
-                "Create or link .md file to subtask"
-            }));
             {
                 let b_id = bucket_id.to_string();
                 let t_id = task.id.clone();
@@ -873,6 +1243,7 @@ fn build_task_card(
             }
 
             row.append(&chk);
+            row.append(&sub_time_badge);
             row.append(&md_sub_btn);
             row.append(&edit_sub_btn);
             sub_box.append(&row);
@@ -901,46 +1272,33 @@ fn build_task_card(
 
 fn render_history_view(ctx: &Rc<AppCtx>) {
     let current_ms = now_ms();
-    let banner = GtkBox::new(Orientation::Horizontal, 8);
-    banner.add_css_class("history-banner");
-    let banner_lbl = Label::new(Some(
-        "30-Day Deleted History · Separated by bucket, ordered by deleted date. Auto-purged after 30 days.",
-    ));
-    banner_lbl.add_css_class("muted-label");
-    banner_lbl.set_hexpand(true);
-    banner_lbl.set_halign(Align::Start);
-    banner.append(&banner_lbl);
-    ctx.content_box.append(&banner);
-
     let st = ctx.state.borrow();
     let groups = st.deleted_grouped_by_bucket();
 
+    while let Some(child) = ctx.history_row.first_child() {
+        ctx.history_row.remove(&child);
+    }
+
     if groups.is_empty() {
-        let empty = Label::new(Some("No deleted tasks in the last 30 days."));
-        empty.add_css_class("muted-label");
-        empty.set_vexpand(true);
-        ctx.content_box.append(&empty);
+        ctx.history_empty_lbl.set_visible(true);
+        ctx.history_scroll.set_visible(false);
         return;
     }
 
-    let h_scroll = ScrolledWindow::builder()
-        .hscrollbar_policy(PolicyType::Automatic)
-        .vscrollbar_policy(PolicyType::Never)
-        .vexpand(true)
-        .hexpand(true)
-        .build();
-    let row = GtkBox::new(Orientation::Horizontal, 12);
-    row.set_vexpand(true);
+    ctx.history_empty_lbl.set_visible(false);
+    ctx.history_scroll.set_visible(true);
 
     for (_b_id, b_name, entries) in groups {
         let card = GtkBox::new(Orientation::Vertical, 10);
         card.add_css_class("bucket-card");
-        card.set_size_request(340, -1);
+        card.set_size_request(370, -1);
         card.set_vexpand(true);
 
         let header = Label::new(Some(&b_name));
         header.add_css_class("bucket-title-entry");
         header.set_halign(Align::Center);
+        header.set_wrap(true);
+        header.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
         card.append(&header);
 
         let list_scroll = ScrolledWindow::builder()
@@ -951,34 +1309,51 @@ fn render_history_view(ctx: &Rc<AppCtx>) {
         let list_box = GtkBox::new(Orientation::Vertical, 8);
 
         for entry in entries {
-            let item = GtkBox::new(Orientation::Vertical, 4);
+            let item = GtkBox::new(Orientation::Vertical, 6);
             item.add_css_class("task-card");
             item.add_css_class("deadline-level-0");
 
-            let top = GtkBox::new(Orientation::Horizontal, 6);
             let title_lbl = Label::new(Some(&entry.task.title));
             title_lbl.add_css_class("task-title");
             title_lbl.set_hexpand(true);
-            title_lbl.set_halign(Align::Start);
+            title_lbl.set_halign(Align::Fill);
+            title_lbl.set_xalign(0.0);
             title_lbl.set_wrap(true);
+            title_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+            item.append(&title_lbl);
+
+            let footer = GtkBox::new(Orientation::Horizontal, 6);
+            let meta = Label::new(Some(&entry.formatted_deleted_meta(current_ms)));
+            meta.add_css_class("task-meta");
+            meta.add_css_class("muted-label");
+            meta.set_hexpand(true);
+            meta.set_halign(Align::Start);
+            meta.set_xalign(0.0);
+            meta.set_valign(Align::Center);
+            meta.set_wrap(true);
+            meta.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+
+            let actions_box = GtkBox::new(Orientation::Horizontal, 4);
+            actions_box.set_valign(Align::Center);
 
             let badge = Label::new(Some(&entry.task.formatted_take_time()));
             badge.add_css_class("time-badge");
+            badge.set_valign(Align::Center);
 
-            let pin_btn = icon_only_button(
+            let pin_btn = fixed_icon_button(
                 if entry.task.is_pinned {
                     "ram-pin-on-symbolic"
                 } else {
                     "ram-pin-off-symbolic"
                 },
-                14,
+                16,
+                28,
                 if entry.task.is_pinned {
                     "Unpin task"
                 } else {
                     "Pin task (no auto-delete)"
                 },
             );
-            pin_btn.set_valign(Align::Center);
             pin_btn.add_css_class(if entry.task.is_pinned {
                 "pin-btn-active"
             } else {
@@ -998,10 +1373,13 @@ fn render_history_view(ctx: &Rc<AppCtx>) {
                 });
             }
 
-            let restore_btn = icon_text_button("ram-restore-symbolic", "Restore", 13);
-            restore_btn.set_valign(Align::Center);
-            restore_btn.add_css_class("pill-btn");
-            restore_btn.set_tooltip_text(Some("Restore task back to bucket"));
+            let restore_btn = fixed_icon_button(
+                "ram-restore-symbolic",
+                16,
+                28,
+                "Restore task back to bucket",
+            );
+            restore_btn.add_css_class("icon-btn");
             {
                 let t_id = entry.task.id.clone();
                 let del_at = entry.deleted_at_ms;
@@ -1016,14 +1394,13 @@ fn render_history_view(ctx: &Rc<AppCtx>) {
                 });
             }
 
-            top.append(&title_lbl);
-            top.append(&badge);
-            top.append(&pin_btn);
-            top.append(&restore_btn);
+            actions_box.append(&badge);
+            actions_box.append(&pin_btn);
+            actions_box.append(&restore_btn);
             if !entry.task.is_pinned {
-                let purge_btn = icon_only_button("ram-delete-symbolic", 14, "Delete permanently");
-                purge_btn.set_valign(Align::Center);
-                purge_btn.add_css_class("danger-btn");
+                let purge_btn =
+                    fixed_icon_button("ram-delete-symbolic", 16, 28, "Delete permanently");
+                purge_btn.add_css_class("danger-icon-btn");
                 {
                     let t_id = entry.task.id.clone();
                     let del_at = entry.deleted_at_ms;
@@ -1037,42 +1414,38 @@ fn render_history_view(ctx: &Rc<AppCtx>) {
                         render(&ctx_c);
                     });
                 }
-                top.append(&purge_btn);
+                actions_box.append(&purge_btn);
             }
 
-            let meta = Label::new(Some(&entry.formatted_deleted_meta(current_ms)));
-            meta.add_css_class("task-meta");
-            meta.add_css_class("muted-label");
-            meta.set_halign(Align::Start);
-
-            item.append(&top);
-            item.append(&meta);
+            footer.append(&meta);
+            footer.append(&actions_box);
+            item.append(&footer);
             list_box.append(&item);
         }
 
         list_scroll.set_child(Some(&list_box));
         card.append(&list_scroll);
-        row.append(&card);
+        ctx.history_row.append(&card);
     }
-
-    h_scroll.set_child(Some(&row));
-    ctx.content_box.append(&h_scroll);
 }
 
-fn save_bucket_name(ctx: &Rc<AppCtx>, bucket_id: &str, raw_name: &str) {
+fn save_bucket_name(ctx: &Rc<AppCtx>, bucket_id: &str, raw_name: &str) -> Option<String> {
     let trimmed = raw_name.trim();
-    if trimmed.is_empty() {
-        return;
-    }
     let mut st = ctx.state.borrow_mut();
-    if let Some(b) = st.buckets.iter_mut().find(|b| b.id == bucket_id) {
-        if b.name != trimmed {
-            let ts = now_ms();
-            b.name = trimmed.to_string();
-            b.name_updated_at_ms = ts;
-            b.updated_at_ms = b.updated_at_ms.max(ts);
-            let _ = save_state(&ctx.data_dir, &st);
-        }
+    let b = st.buckets.iter_mut().find(|b| b.id == bucket_id)?;
+    if trimmed.is_empty() {
+        return Some(b.name.clone());
+    }
+    if b.name != trimmed {
+        let ts = now_ms();
+        b.name = trimmed.to_string();
+        b.name_updated_at_ms = ts;
+        b.updated_at_ms = b.updated_at_ms.max(ts);
+        let saved = b.name.clone();
+        let _ = save_state(&ctx.data_dir, &st);
+        Some(saved)
+    } else {
+        Some(b.name.clone())
     }
 }
 
@@ -1252,8 +1625,8 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
     peer_entry.set_text(&saved_peer);
     peer_entry.set_hexpand(true);
 
-    let sync_now_btn = icon_text_button("ram-sync-symbolic", "Sync Now", 14);
-    sync_now_btn.add_css_class("pill-btn-active");
+    let sync_now_btn = fixed_icon_button("ram-sync-symbolic", 18, 34, "Sync Now");
+    sync_now_btn.add_css_class("header-icon-btn-active");
     peer_row.append(&peer_entry);
     peer_row.append(&sync_now_btn);
 
@@ -1345,8 +1718,9 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
             p_lbl.set_halign(Align::Start);
             p_lbl.add_css_class("muted-label");
 
-            let revoke_btn = icon_text_button("ram-unlink-symbolic", "Revoke", 12);
-            revoke_btn.add_css_class("danger-btn");
+            let revoke_btn =
+                fixed_icon_button("ram-unlink-symbolic", 16, 28, "Revoke paired device");
+            revoke_btn.add_css_class("danger-icon-btn");
             let d_id = peer.device_id.clone();
             let dir_r = ctx.data_dir.clone();
             let row_ref = p_row.clone();
