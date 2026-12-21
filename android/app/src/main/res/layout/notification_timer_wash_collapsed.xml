@@ -12,58 +12,82 @@
         android:importantForAccessibility="no"
         android:scaleType="fitXY" />
 
-    <!-- Top corner micro-badges: remaining time (left) & timer state (right) -->
-    <FrameLayout
+    <!-- Top corner micro-badges: remaining time + optional sync badge (left) & timer state (right) -->
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="top"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
         android:paddingStart="8dp"
         android:paddingTop="3dp"
         android:paddingEnd="8dp">
 
-        <!-- Top-left: live digital remaining time -->
+        <!-- Top-left: live digital remaining time (+ foreground sync address when listening) -->
         <LinearLayout
-            android:layout_width="wrap_content"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_gravity="start|center_vertical"
-            android:background="@drawable/notif_corner_badge"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingStart="6dp"
-            android:paddingTop="1dp"
-            android:paddingEnd="6dp"
-            android:paddingBottom="1dp">
+            android:layout_marginEnd="6dp"
+            android:layout_weight="1"
+            android:gravity="start|center_vertical"
+            android:orientation="horizontal">
 
-            <Chronometer
-                android:id="@+id/notif_remaining_chronometer"
+            <LinearLayout
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:countDown="true"
-                android:fontFeatureSettings="tnum"
-                android:includeFontPadding="false"
-                android:textColor="#FF7DD3FC"
-                android:textSize="10sp"
-                android:textStyle="bold" />
+                android:background="@drawable/notif_corner_badge"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="6dp"
+                android:paddingTop="1dp"
+                android:paddingEnd="6dp"
+                android:paddingBottom="1dp">
 
-            <TextView
-                android:id="@+id/notif_remaining_static"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:fontFeatureSettings="tnum"
-                android:includeFontPadding="false"
-                android:text="00:00"
-                android:textColor="#FF7DD3FC"
-                android:textSize="10sp"
-                android:textStyle="bold"
-                android:visibility="gone" />
+                <Chronometer
+                    android:id="@+id/notif_remaining_chronometer"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:countDown="true"
+                    android:fontFeatureSettings="tnum"
+                    android:includeFontPadding="false"
+                    android:textColor="#FF7DD3FC"
+                    android:textSize="10sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/notif_remaining_static"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFeatureSettings="tnum"
+                    android:includeFontPadding="false"
+                    android:text="00:00"
+                    android:textColor="#FF7DD3FC"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+
+                <TextView
+                    android:id="@+id/notif_sync_badge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:ellipsize="end"
+                    android:fontFeatureSettings="tnum"
+                    android:includeFontPadding="false"
+                    android:maxLines="1"
+                    android:singleLine="true"
+                    android:textColor="#FFE2E8F0"
+                    android:textSize="9sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+            </LinearLayout>
         </LinearLayout>
 
-        <!-- Top-right: timer state (Running / Stopped / Done) -->
+        <!-- Top-right: timer state (Running / Stopped / Done / Ready) -->
         <TextView
             android:id="@+id/notif_state_badge"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_gravity="end|center_vertical"
             android:background="@drawable/notif_corner_badge"
             android:includeFontPadding="false"
             android:paddingStart="6dp"
@@ -74,7 +98,7 @@
             android:textColor="#FF4ADE80"
             android:textSize="9.5sp"
             android:textStyle="bold" />
-    </FrameLayout>
+    </LinearLayout>
 
     <!-- Bottom tactile action pills -->
     <LinearLayout

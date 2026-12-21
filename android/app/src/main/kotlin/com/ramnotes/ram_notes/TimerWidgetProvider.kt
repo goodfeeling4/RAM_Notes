@@ -89,7 +89,7 @@ class TimerWidgetProvider : AppWidgetProvider() {
                     }
                     ACTION_TIMER_REPOST -> {
                         val (timer, nowMs) = resolveTimerState(repo)
-                        if (timer.isRunning && !timer.isCompleted(nowMs)) {
+                        if ((timer.isRunning && !timer.isCompleted(nowMs)) || SyncForegroundService.isActive()) {
                             TimerNotificationHelper.forceRepost(appCtx, timer, nowMs)
                         }
                     }
