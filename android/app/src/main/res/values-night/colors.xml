@@ -40,4 +40,11 @@
     <color name="border_input_main">#3B82F6</color>
     <color name="bg_input_subtask">#064E3B</color>
     <color name="border_input_subtask">#10B981</color>
+
+    <!-- Unlinked .md History Bucket (distinct Ink indigo-violet tint) -->
+    <color name="unlinked_bucket_bg">#1A1630</color>
+    <color name="unlinked_bucket_border">#4C3F78</color>
+    <color name="unlinked_item_bg">#231E40</color>
+    <color name="unlinked_item_border">#3E3363</color>
+    <color name="unlinked_badge_fg">#C4B5FD</color>
 </resources>

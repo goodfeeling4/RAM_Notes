@@ -572,11 +572,270 @@ class RamNotesRepository(
 
     fun pruneExpiredDeletedHistory(): HotState = mutate { state, nowMs ->
         val activeHistory = state.activeDeletedHistory(nowMs)
-        if (activeHistory.size == state.deletedHistory.size) {
+        val activeDelBuckets = state.deletedBuckets.filter { nowMs - it.deletedAtMs < DeletedTaskEntry.RETENTION_MS }
+        val activePurgedTasks = state.purgedTasks.filter { nowMs - it.purgedAtMs < DeletedTaskEntry.RETENTION_MS }
+        val activeUnlinkedMd = state.activeUnlinkedMdHistory(nowMs)
+        val activePurgedUnlinked = state.purgedUnlinkedMd.filter { nowMs - it.purgedAtMs < DeletedTaskEntry.RETENTION_MS }
+        if (activeHistory.size == state.deletedHistory.size &&
+            activeDelBuckets.size == state.deletedBuckets.size &&
+            activePurgedTasks.size == state.purgedTasks.size &&
+            activeUnlinkedMd.size == state.unlinkedMdHistory.size &&
+            activePurgedUnlinked.size == state.purgedUnlinkedMd.size
+        ) {
             state
         } else {
-            state.copy(deletedHistory = activeHistory)
+            state.copy(
+                deletedHistory = activeHistory,
+                deletedBuckets = activeDelBuckets,
+                purgedTasks = activePurgedTasks,
+                unlinkedMdHistory = activeUnlinkedMd,
+                purgedUnlinkedMd = activePurgedUnlinked
+            )
         }
+    }
+
+    private fun mdFileStem(fileName: String): String {
+        val trimmed = fileName.trim()
+        val lower = trimmed.lowercase()
+        val stem = when {
+            lower.endsWith(".markdown") -> trimmed.dropLast(".markdown".length)
+            lower.endsWith(".md") -> trimmed.dropLast(".md".length)
+            else -> trimmed
+        }.trim()
+        return stem.ifBlank { "Restored Note" }
+    }
+
+    private fun buildUnlinkedMdEntry(
+        fileName: String,
+        content: String,
+        bucketId: String,
+        bucketName: String,
+        taskId: String,
+        taskTitle: String,
+        subtaskId: String = "",
+        subtaskTitle: String = "",
+        nowMs: Long
+    ): UnlinkedMdEntry {
+        val fallbackTitle = subtaskTitle.ifBlank { taskTitle }
+        val cleanName = MarkdownFileStore.sanitizeFileName(fileName, fallbackTitle)
+        return UnlinkedMdEntry(
+            id = nextId("umd", nowMs),
+            fileName = cleanName,
+            content = content,
+            bucketId = bucketId,
+            bucketName = bucketName,
+            taskId = taskId,
+            taskTitle = taskTitle,
+            subtaskId = subtaskId,
+            subtaskTitle = subtaskTitle,
+            isPinned = false,
+            pinnedUpdatedAtMs = 0L,
+            unlinkedAtMs = nowMs
+        )
+    }
+
+    fun toggleUnlinkedMdPinned(id: String): HotState = mutate { state, nowMs ->
+        val active = state.activeUnlinkedMdHistory(nowMs)
+        var changed = false
+        val next = active.map { entry ->
+            if (entry.id == id) {
+                changed = true
+                entry.copy(
+                    isPinned = !entry.isPinned,
+                    pinnedUpdatedAtMs = nowMs
+                )
+            } else {
+                entry
+            }
+        }
+        if (changed) state.copy(unlinkedMdHistory = next) else state
+    }
+
+    fun permanentlyDeleteUnlinkedMd(id: String): HotState = mutate { state, nowMs ->
+        val active = state.activeUnlinkedMdHistory(nowMs)
+        val target = active.firstOrNull { it.id == id }
+        if (target == null || target.isPinned) {
+            return@mutate state
+        }
+        val next = active.filterNot { it.id == id }
+        val nextPurged = state.purgedUnlinkedMd.filterNot { it.id == id } +
+            PurgedUnlinkedMdTombstone(id = id, purgedAtMs = nowMs)
+        state.copy(unlinkedMdHistory = next, purgedUnlinkedMd = nextPurged)
+    }
+
+    fun restoreUnlinkedMd(id: String): HotState = mutate { state, nowMs ->
+        val active = state.activeUnlinkedMdHistory(nowMs)
+        val entry = active.firstOrNull { it.id == id } ?: return@mutate state
+        var nextUnlinked = active.filterNot { it.id == id }
+        val nextPurged = state.purgedUnlinkedMd.filterNot { it.id == id } +
+            PurgedUnlinkedMdTombstone(id = id, purgedAtMs = nowMs)
+
+        val targetBucket = state.bucketById(entry.bucketId)?.takeIf { b ->
+            b.tasks.any { it.id == entry.taskId }
+        } ?: state.buckets.firstOrNull { b ->
+            b.tasks.any { it.id == entry.taskId }
+        }
+
+        if (targetBucket != null) {
+            val displaced = mutableListOf<UnlinkedMdEntry>()
+            val nextBuckets = state.buckets.map { bucket ->
+                if (bucket.id != targetBucket.id) {
+                    bucket
+                } else {
+                    val nextTasks = bucket.tasks.map { task ->
+                        if (task.id != entry.taskId) {
+                            task
+                        } else if (entry.subtaskId.isBlank()) {
+                            if (task.hasMarkdown) {
+                                displaced.add(
+                                    buildUnlinkedMdEntry(
+                                        fileName = task.mdFileName,
+                                        content = task.mdContent,
+                                        bucketId = bucket.id,
+                                        bucketName = bucket.name,
+                                        taskId = task.id,
+                                        taskTitle = task.title,
+                                        nowMs = nowMs
+                                    )
+                                )
+                            }
+                            task.copy(
+                                mdFileName = entry.fileName,
+                                mdContent = entry.content,
+                                mdUpdatedAtMs = nowMs,
+                                updatedAtMs = maxOf(task.updatedAtMs, nowMs)
+                            )
+                        } else {
+                            val existingSub = task.subtasks.firstOrNull { it.id == entry.subtaskId }
+                            val nextSubs = if (existingSub != null) {
+                                task.subtasks.map { sub ->
+                                    if (sub.id == entry.subtaskId) {
+                                        if (sub.hasMarkdown) {
+                                            displaced.add(
+                                                buildUnlinkedMdEntry(
+                                                    fileName = sub.mdFileName,
+                                                    content = sub.mdContent,
+                                                    bucketId = bucket.id,
+                                                    bucketName = bucket.name,
+                                                    taskId = task.id,
+                                                    taskTitle = task.title,
+                                                    subtaskId = sub.id,
+                                                    subtaskTitle = sub.title,
+                                                    nowMs = nowMs
+                                                )
+                                            )
+                                        }
+                                        sub.copy(
+                                            mdFileName = entry.fileName,
+                                            mdContent = entry.content,
+                                            mdUpdatedAtMs = nowMs,
+                                            updatedAtMs = maxOf(sub.updatedAtMs, nowMs)
+                                        )
+                                    } else {
+                                        sub
+                                    }
+                                }
+                            } else {
+                                val subTitle = entry.subtaskTitle.trim().ifBlank { mdFileStem(entry.fileName) }
+                                task.subtasks + SubTask(
+                                    id = entry.subtaskId,
+                                    title = subTitle,
+                                    takeTimeMinutes = SubTask.DEFAULT_TAKE_TIME_MINUTES,
+                                    done = false,
+                                    createdAtMs = nowMs,
+                                    updatedAtMs = nowMs,
+                                    titleUpdatedAtMs = nowMs,
+                                    takeTimeUpdatedAtMs = nowMs,
+                                    doneUpdatedAtMs = nowMs,
+                                    mdFileName = entry.fileName,
+                                    mdContent = entry.content,
+                                    mdUpdatedAtMs = nowMs
+                                )
+                            }
+                            task.copy(
+                                subtasks = nextSubs,
+                                deletedSubtasks = task.deletedSubtasks.filterNot { it.id == entry.subtaskId },
+                                updatedAtMs = maxOf(task.updatedAtMs, nowMs)
+                            ).enforceTimeConstraints()
+                        }
+                    }
+                    bucket.copy(tasks = nextTasks, updatedAtMs = maxOf(bucket.updatedAtMs, nowMs))
+                }
+            }
+            if (displaced.isNotEmpty()) {
+                nextUnlinked = displaced + nextUnlinked
+            }
+            return@mutate state.copy(
+                buckets = nextBuckets,
+                deletedBuckets = state.deletedBuckets.filterNot { it.id == targetBucket.id },
+                unlinkedMdHistory = nextUnlinked,
+                purgedUnlinkedMd = nextPurged
+            )
+        }
+
+        val fallbackTitle = entry.subtaskTitle.trim().ifBlank {
+            entry.taskTitle.trim().ifBlank { mdFileStem(entry.fileName) }
+        }
+        val restoredTask = TaskNote(
+            id = nextId("task", nowMs),
+            title = fallbackTitle,
+            description = "",
+            takeTimeMinutes = TaskNote.DEFAULT_TAKE_TIME_MINUTES,
+            manualTakeTime = false,
+            deadlineAtMs = nowMs + TaskNote.DEADLINE_HORIZON_MS,
+            createdAtMs = nowMs,
+            updatedAtMs = nowMs,
+            titleUpdatedAtMs = nowMs,
+            descriptionUpdatedAtMs = nowMs,
+            takeTimeUpdatedAtMs = nowMs,
+            deadlineUpdatedAtMs = nowMs,
+            bucketUpdatedAtMs = nowMs,
+            isImportant = false,
+            importantUpdatedAtMs = nowMs,
+            isPinned = false,
+            pinnedUpdatedAtMs = nowMs,
+            isSubNotesVisible = false,
+            subNotesVisibleUpdatedAtMs = nowMs,
+            mdFileName = entry.fileName,
+            mdContent = entry.content,
+            mdUpdatedAtMs = nowMs
+        )
+        val existingBucket = state.bucketById(entry.bucketId)
+        val nextBuckets = if (existingBucket != null) {
+            state.buckets.map { bucket ->
+                if (bucket.id == existingBucket.id) {
+                    bucket.copy(
+                        tasks = bucket.tasks + restoredTask,
+                        updatedAtMs = maxOf(bucket.updatedAtMs, nowMs)
+                    )
+                } else {
+                    bucket
+                }
+            }
+        } else {
+            val hasExplicitOrder = state.buckets.any { it.orderUpdatedAtMs > 0L }
+            val nextSortOrder = if (hasExplicitOrder) {
+                (state.buckets.maxOfOrNull { it.sortOrder } ?: -1) + 1
+            } else {
+                0
+            }
+            state.buckets + TaskBucket(
+                id = entry.bucketId.ifBlank { nextId("bucket", nowMs) },
+                name = entry.bucketName.ifBlank { TaskBucket.DEFAULT_BUCKET_NAME },
+                tasks = listOf(restoredTask),
+                createdAtMs = nowMs,
+                updatedAtMs = nowMs,
+                nameUpdatedAtMs = nowMs,
+                sortOrder = nextSortOrder,
+                orderUpdatedAtMs = if (hasExplicitOrder) nowMs else 0L
+            )
+        }
+        state.copy(
+            buckets = nextBuckets,
+            deletedBuckets = state.deletedBuckets.filterNot { it.id == entry.bucketId },
+            unlinkedMdHistory = nextUnlinked,
+            purgedUnlinkedMd = nextPurged
+        )
     }
 
     fun getMeta(key: String): String? = dbHelper?.getMeta(key) ?: synchronized(fallbackMeta) { fallbackMeta[key] }
@@ -715,47 +974,68 @@ class RamNotesRepository(
         fileName: String,
         content: String,
         bucketId: String? = null
-    ): HotState = mutate(
-        syncMdToDisk = true,
-        fastDbWrite = { db, st -> db.updateTaskMarkdownFast(taskId, st) }
-    ) { state, nowMs ->
-        val resolvedBucketId = bucketId?.takeIf { bid ->
-            state.bucketById(bid)?.tasks?.any { it.id == taskId } == true
-        }
-        val touchedBucketIds = mutableSetOf<String>()
-        val nextBuckets = state.buckets.map { bucket ->
-            if (resolvedBucketId == null || bucket.id == resolvedBucketId) {
-                var matched = false
-                val nextTasks = bucket.tasks.map { task ->
-                    if (task.id == taskId) {
-                        matched = true
-                        task.copy(
-                            mdFileName = fileName,
-                            mdContent = content,
-                            mdUpdatedAtMs = nowMs,
-                            updatedAtMs = maxOf(task.updatedAtMs, nowMs)
-                        )
-                    } else {
-                        task
+    ): HotState {
+        val isUnlink = fileName.isBlank() && content.isBlank()
+        return mutate(
+            syncMdToDisk = true,
+            fastDbWrite = { db, st ->
+                if (isUnlink) false else db.updateTaskMarkdownFast(taskId, st)
+            }
+        ) { state, nowMs ->
+            val resolvedBucketId = bucketId?.takeIf { bid ->
+                state.bucketById(bid)?.tasks?.any { it.id == taskId } == true
+            }
+            val touchedBucketIds = mutableSetOf<String>()
+            val newlyUnlinked = mutableListOf<UnlinkedMdEntry>()
+            val nextBuckets = state.buckets.map { bucket ->
+                if (resolvedBucketId == null || bucket.id == resolvedBucketId) {
+                    var matched = false
+                    val nextTasks = bucket.tasks.map { task ->
+                        if (task.id == taskId) {
+                            matched = true
+                            if (isUnlink && task.hasMarkdown) {
+                                newlyUnlinked.add(
+                                    buildUnlinkedMdEntry(
+                                        fileName = task.mdFileName,
+                                        content = task.mdContent,
+                                        bucketId = bucket.id,
+                                        bucketName = bucket.name,
+                                        taskId = task.id,
+                                        taskTitle = task.title,
+                                        nowMs = nowMs
+                                    )
+                                )
+                            }
+                            task.copy(
+                                mdFileName = fileName,
+                                mdContent = content,
+                                mdUpdatedAtMs = nowMs,
+                                updatedAtMs = maxOf(task.updatedAtMs, nowMs)
+                            )
+                        } else {
+                            task
+                        }
                     }
-                }
-                if (matched) {
-                    touchedBucketIds.add(bucket.id)
-                    bucket.copy(tasks = nextTasks, updatedAtMs = maxOf(bucket.updatedAtMs, nowMs))
+                    if (matched) {
+                        touchedBucketIds.add(bucket.id)
+                        bucket.copy(tasks = nextTasks, updatedAtMs = maxOf(bucket.updatedAtMs, nowMs))
+                    } else {
+                        bucket
+                    }
                 } else {
                     bucket
                 }
-            } else {
-                bucket
             }
-        }
-        if (touchedBucketIds.isEmpty()) {
-            state
-        } else {
-            state.copy(
-                buckets = nextBuckets,
-                deletedBuckets = state.deletedBuckets.filterNot { it.id in touchedBucketIds }
-            )
+            if (touchedBucketIds.isEmpty()) {
+                state
+            } else {
+                val activeUnlinked = state.activeUnlinkedMdHistory(nowMs)
+                state.copy(
+                    buckets = nextBuckets,
+                    deletedBuckets = state.deletedBuckets.filterNot { it.id in touchedBucketIds },
+                    unlinkedMdHistory = if (newlyUnlinked.isEmpty()) activeUnlinked else newlyUnlinked + activeUnlinked
+                )
+            }
         }
     }
 
@@ -765,60 +1045,83 @@ class RamNotesRepository(
         fileName: String,
         content: String,
         bucketId: String? = null
-    ): HotState = mutate(
-        syncMdToDisk = true,
-        fastDbWrite = { db, st -> db.updateSubTaskMarkdownFast(taskId, subTaskId, st) }
-    ) { state, nowMs ->
-        val resolvedBucketId = bucketId?.takeIf { bid ->
-            state.bucketById(bid)?.tasks?.any { it.id == taskId } == true
-        }
-        val touchedBucketIds = mutableSetOf<String>()
-        val nextBuckets = state.buckets.map { bucket ->
-            if (resolvedBucketId == null || bucket.id == resolvedBucketId) {
-                var taskMatched = false
-                val nextTasks = bucket.tasks.map { task ->
-                    if (task.id == taskId) {
-                        var subMatched = false
-                        val nextSubs = task.subtasks.map { sub ->
-                            if (sub.id == subTaskId) {
-                                subMatched = true
-                                sub.copy(
-                                    mdFileName = fileName,
-                                    mdContent = content,
-                                    mdUpdatedAtMs = nowMs,
-                                    updatedAtMs = maxOf(sub.updatedAtMs, nowMs)
-                                )
-                            } else {
-                                sub
+    ): HotState {
+        val isUnlink = fileName.isBlank() && content.isBlank()
+        return mutate(
+            syncMdToDisk = true,
+            fastDbWrite = { db, st ->
+                if (isUnlink) false else db.updateSubTaskMarkdownFast(taskId, subTaskId, st)
+            }
+        ) { state, nowMs ->
+            val resolvedBucketId = bucketId?.takeIf { bid ->
+                state.bucketById(bid)?.tasks?.any { it.id == taskId } == true
+            }
+            val touchedBucketIds = mutableSetOf<String>()
+            val newlyUnlinked = mutableListOf<UnlinkedMdEntry>()
+            val nextBuckets = state.buckets.map { bucket ->
+                if (resolvedBucketId == null || bucket.id == resolvedBucketId) {
+                    var taskMatched = false
+                    val nextTasks = bucket.tasks.map { task ->
+                        if (task.id == taskId) {
+                            var subMatched = false
+                            val nextSubs = task.subtasks.map { sub ->
+                                if (sub.id == subTaskId) {
+                                    subMatched = true
+                                    if (isUnlink && sub.hasMarkdown) {
+                                        newlyUnlinked.add(
+                                            buildUnlinkedMdEntry(
+                                                fileName = sub.mdFileName,
+                                                content = sub.mdContent,
+                                                bucketId = bucket.id,
+                                                bucketName = bucket.name,
+                                                taskId = task.id,
+                                                taskTitle = task.title,
+                                                subtaskId = sub.id,
+                                                subtaskTitle = sub.title,
+                                                nowMs = nowMs
+                                            )
+                                        )
+                                    }
+                                    sub.copy(
+                                        mdFileName = fileName,
+                                        mdContent = content,
+                                        mdUpdatedAtMs = nowMs,
+                                        updatedAtMs = maxOf(sub.updatedAtMs, nowMs)
+                                    )
+                                } else {
+                                    sub
+                                }
                             }
-                        }
-                        if (subMatched) {
-                            taskMatched = true
-                            task.copy(subtasks = nextSubs, updatedAtMs = maxOf(task.updatedAtMs, nowMs))
+                            if (subMatched) {
+                                taskMatched = true
+                                task.copy(subtasks = nextSubs, updatedAtMs = maxOf(task.updatedAtMs, nowMs))
+                            } else {
+                                task
+                            }
                         } else {
                             task
                         }
-                    } else {
-                        task
                     }
-                }
-                if (taskMatched) {
-                    touchedBucketIds.add(bucket.id)
-                    bucket.copy(tasks = nextTasks, updatedAtMs = maxOf(bucket.updatedAtMs, nowMs))
+                    if (taskMatched) {
+                        touchedBucketIds.add(bucket.id)
+                        bucket.copy(tasks = nextTasks, updatedAtMs = maxOf(bucket.updatedAtMs, nowMs))
+                    } else {
+                        bucket
+                    }
                 } else {
                     bucket
                 }
-            } else {
-                bucket
             }
-        }
-        if (touchedBucketIds.isEmpty()) {
-            state
-        } else {
-            state.copy(
-                buckets = nextBuckets,
-                deletedBuckets = state.deletedBuckets.filterNot { it.id in touchedBucketIds }
-            )
+            if (touchedBucketIds.isEmpty()) {
+                state
+            } else {
+                val activeUnlinked = state.activeUnlinkedMdHistory(nowMs)
+                state.copy(
+                    buckets = nextBuckets,
+                    deletedBuckets = state.deletedBuckets.filterNot { it.id in touchedBucketIds },
+                    unlinkedMdHistory = if (newlyUnlinked.isEmpty()) activeUnlinked else newlyUnlinked + activeUnlinked
+                )
+            }
         }
     }
 

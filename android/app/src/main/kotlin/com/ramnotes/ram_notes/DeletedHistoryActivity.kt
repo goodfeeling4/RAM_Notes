@@ -22,6 +22,7 @@ import com.ramnotes.ram_notes.data.HotState
 import com.ramnotes.ram_notes.data.RamNotesRepository
 import com.ramnotes.ram_notes.data.SubTask
 import com.ramnotes.ram_notes.data.TaskNote
+import com.ramnotes.ram_notes.data.UnlinkedMdEntry
 
 /**
  * Displays 30-day deleted task history separated by bucket, reusing the exact
@@ -101,16 +102,10 @@ class DeletedHistoryActivity : Activity() {
 
     private fun renderHistory(state: HotState) {
         val nowMs = System.currentTimeMillis()
+        val unlinkedEntries = state.activeUnlinkedMdHistory(nowMs)
         val groups = state.deletedBucketGroups(nowMs)
 
         bucketsContainer.removeAllViews()
-
-        if (groups.isEmpty()) {
-            emptyView.visibility = View.VISIBLE
-            scrollView.visibility = View.GONE
-            clearAllBtn.visibility = View.GONE
-            return
-        }
 
         emptyView.visibility = View.GONE
         scrollView.visibility = View.VISIBLE
@@ -120,10 +115,220 @@ class DeletedHistoryActivity : Activity() {
         val inflater = LayoutInflater.from(this)
         val dp = resources.displayMetrics.density
 
-        for (group in groups) {
-            val card = buildHistoryBucketCard(inflater, group, nowMs, dp)
-            bucketsContainer.addView(card)
+        // Permanent, non-removable Unlinked .md bucket always on top of other history buckets
+        val unlinkedCard = buildUnlinkedMdBucketCard(inflater, unlinkedEntries, nowMs, dp)
+        bucketsContainer.addView(unlinkedCard)
+
+        if (groups.isEmpty()) {
+            val noTasksView = TextView(this).apply {
+                text = "No deleted tasks in the last 30 days."
+                setTextColor(getColor(R.color.text_dimmed))
+                textSize = 13f
+                gravity = android.view.Gravity.CENTER
+                setPadding((16 * dp).toInt(), (20 * dp).toInt(), (16 * dp).toInt(), (12 * dp).toInt())
+            }
+            bucketsContainer.addView(noTasksView)
+        } else {
+            for (group in groups) {
+                val card = buildHistoryBucketCard(inflater, group, nowMs, dp)
+                bucketsContainer.addView(card)
+            }
         }
+    }
+
+    private fun buildUnlinkedMdBucketCard(
+        inflater: LayoutInflater,
+        entries: List<UnlinkedMdEntry>,
+        nowMs: Long,
+        dp: Float
+    ): View {
+        val card = inflater.inflate(R.layout.item_task_bucket, bucketsContainer, false)
+        card.setBackgroundResource(R.drawable.bg_unlinked_md_bucket)
+
+        card.findViewById<View>(R.id.btn_bucket_pin_widget).visibility = View.GONE
+        card.findViewById<View>(R.id.btn_bucket_drag_handle).visibility = View.GONE
+        card.findViewById<View>(R.id.btn_bucket_delete).visibility = View.GONE
+        card.findViewById<View>(R.id.bucket_title_edit_icon).visibility = View.GONE
+        card.findViewById<View>(R.id.btn_bucket_add_task).visibility = View.GONE
+
+        val titleText = card.findViewById<TextView>(R.id.bucket_title_text)
+        titleText.text = if (entries.isEmpty()) {
+            "Unlinked .md Files"
+        } else {
+            "Unlinked .md Files (${entries.size})"
+        }
+
+        val emptyBucketView = card.findViewById<TextView>(R.id.bucket_empty_view)
+        val tasksContainer = card.findViewById<LinearLayout>(R.id.bucket_tasks_container)
+        tasksContainer.setPadding(0, 0, 0, (4 * dp).toInt())
+        tasksContainer.removeAllViews()
+
+        if (entries.isEmpty()) {
+            emptyBucketView.visibility = View.VISIBLE
+            emptyBucketView.text = "No unlinked .md files."
+            emptyBucketView.setPadding(
+                (12 * dp).toInt(),
+                (16 * dp).toInt(),
+                (12 * dp).toInt(),
+                (16 * dp).toInt()
+            )
+            return card
+        }
+
+        emptyBucketView.visibility = View.GONE
+        val rowSpacingPx = (6 * dp).toInt()
+        for (entry in entries) {
+            val row = buildUnlinkedMdRow(inflater, entry, nowMs, rowSpacingPx)
+            tasksContainer.addView(row)
+        }
+        return card
+    }
+
+    private fun buildUnlinkedMdRow(
+        inflater: LayoutInflater,
+        entry: UnlinkedMdEntry,
+        nowMs: Long,
+        bottomMarginPx: Int
+    ): View {
+        val row = inflater.inflate(R.layout.widget_task_item, bucketsContainer, false)
+        val lp = (row.layoutParams as? LinearLayout.LayoutParams)
+            ?: LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        lp.bottomMargin = bottomMarginPx
+        row.layoutParams = lp
+        row.setBackgroundResource(R.drawable.bg_unlinked_md_item)
+
+        val primaryColor = getColor(R.color.widget_text_primary)
+        val secondaryColor = getColor(R.color.widget_text_secondary)
+        val badgeColor = getColor(R.color.unlinked_badge_fg)
+
+        row.findViewById<View>(R.id.widget_item_important_dot).visibility = View.GONE
+        row.findViewById<View>(R.id.widget_item_toggle_subnotes).visibility = View.GONE
+        row.findViewById<View>(R.id.widget_item_md).visibility = View.GONE
+        row.findViewById<View>(R.id.widget_item_subnotes).visibility = View.GONE
+
+        val textTapArea = row.findViewById<View>(R.id.widget_item_text_tap)
+        val titleView = row.findViewById<TextView>(R.id.widget_item_title)
+        val badgeView = row.findViewById<TextView>(R.id.widget_item_take_time)
+        val metaView = row.findViewById<TextView>(R.id.widget_item_deadline)
+        val pinBtn = row.findViewById<ImageView>(R.id.widget_item_pin)
+        val deleteBtn = row.findViewById<ImageView>(R.id.widget_item_edit)
+        val restoreBtn = row.findViewById<ImageView>(R.id.widget_item_done)
+
+        titleView.text = entry.fileName
+        titleView.setTextColor(primaryColor)
+
+        badgeView.text = ".md"
+        badgeView.setTextColor(badgeColor)
+
+        metaView.text = "· ${entry.formattedUnlinkedMeta(nowMs)} · ${entry.sourceLabel()}"
+        metaView.setTextColor(secondaryColor)
+
+        pinBtn.visibility = View.VISIBLE
+        pinBtn.setImageResource(if (entry.isPinned) R.drawable.ic_pin_on else R.drawable.ic_pin_off)
+        pinBtn.contentDescription = if (entry.isPinned) "Unpin .md file" else "Pin .md file"
+        pinBtn.setOnClickListener {
+            currentState = repo.toggleUnlinkedMdPinned(entry.id)
+            renderHistory(currentState)
+        }
+
+        if (entry.isPinned) {
+            deleteBtn.visibility = View.GONE
+            deleteBtn.setOnClickListener(null)
+        } else {
+            deleteBtn.visibility = View.VISIBLE
+            deleteBtn.setImageResource(R.drawable.ic_delete)
+            deleteBtn.setColorFilter(secondaryColor)
+            deleteBtn.contentDescription = "Delete permanently"
+            deleteBtn.setOnClickListener {
+                confirmPermanentDeleteUnlinkedMd(entry)
+            }
+        }
+
+        restoreBtn.setImageResource(R.drawable.ic_restore)
+        restoreBtn.setColorFilter(primaryColor)
+        restoreBtn.contentDescription = "Restore .md file"
+        restoreBtn.setOnClickListener {
+            restoreUnlinkedMd(entry)
+        }
+
+        textTapArea.setOnClickListener {
+            showUnlinkedMdDialog(entry, nowMs)
+        }
+
+        return row
+    }
+
+    private fun restoreUnlinkedMd(entry: UnlinkedMdEntry) {
+        currentState = repo.restoreUnlinkedMd(entry.id)
+        renderHistory(currentState)
+        Toast.makeText(
+            this,
+            "Restored \"${entry.fileName}\"",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun confirmPermanentDeleteUnlinkedMd(entry: UnlinkedMdEntry) {
+        if (entry.isPinned) return
+        AlertDialog.Builder(this)
+            .setTitle("Delete permanently?")
+            .setMessage("Remove \"${entry.fileName}\" forever? It will not be recoverable.")
+            .setPositiveButton("Delete Forever") { _, _ ->
+                currentState = repo.permanentlyDeleteUnlinkedMd(entry.id)
+                renderHistory(currentState)
+            }
+            .setNegativeButton("Cancel", null)
+            .create().also { d ->
+                d.setOnShowListener {
+                    d.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(getColor(R.color.danger))
+                    d.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(getColor(R.color.text_secondary))
+                }
+                d.show()
+            }
+    }
+
+    private fun showUnlinkedMdDialog(entry: UnlinkedMdEntry, nowMs: Long) {
+        val snippet = entry.content.trim().let { raw ->
+            if (raw.isEmpty()) "(Empty .md document)"
+            else if (raw.length > 400) raw.take(400) + "…"
+            else raw
+        }
+        val details = buildString {
+            append("Bucket: ${entry.bucketName}\n")
+            append("Source: ${entry.sourceLabel()}\n")
+            append("${entry.formattedUnlinkedMeta(nowMs)}\n\n")
+            append(snippet)
+        }
+        val builder = AlertDialog.Builder(this)
+            .setTitle(entry.fileName)
+            .setMessage(details)
+            .setPositiveButton("Restore") { _, _ ->
+                restoreUnlinkedMd(entry)
+            }
+            .setNegativeButton("Cancel", null)
+        if (entry.isPinned) {
+            builder.setNeutralButton("Unpin") { _, _ ->
+                currentState = repo.toggleUnlinkedMdPinned(entry.id)
+                renderHistory(currentState)
+            }
+        } else {
+            builder.setNeutralButton("Delete Forever") { _, _ ->
+                currentState = repo.permanentlyDeleteUnlinkedMd(entry.id)
+                renderHistory(currentState)
+            }
+        }
+        val dlg = builder.create()
+        dlg.setOnShowListener {
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(getColor(R.color.accent))
+            dlg.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(getColor(R.color.text_secondary))
+            dlg.getButton(AlertDialog.BUTTON_NEUTRAL)?.setTextColor(
+                getColor(if (entry.isPinned) R.color.accent else R.color.danger)
+            )
+        }
+        dlg.show()
     }
 
     private fun buildHistoryBucketCard(

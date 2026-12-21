@@ -1197,4 +1197,97 @@ class RamNotesRepositoryTest {
         assertFalse(mergedTask.isSubNotesVisible)
         assertEquals(nowMs + 12_000L, mergedTask.subNotesVisibleUpdatedAtMs)
     }
+
+    @Test
+    fun unlinkedMdBucket_archivePinDeleteRestoreAnd30DayRetention() {
+        val deadline = nowMs + 86_400_000L
+        val defaultId = repo.loadState().buckets.first().id
+        val added = repo.addTask(
+            title = "Architecture",
+            takeTimeMinutes = 25,
+            deadlineAtMs = deadline,
+            subtasks = listOf(SubTask(id = "sub_md_1", title = "API Notes", takeTimeMinutes = 10)),
+            bucketId = defaultId
+        )
+        val taskId = added.buckets.first().tasks.first().id
+
+        // Unlinking when no markdown is attached does not create an entry
+        val afterEmptyUnlink = repo.updateTaskMarkdown(taskId, "", "", bucketId = defaultId)
+        assertTrue(afterEmptyUnlink.unlinkedMdHistory.isEmpty())
+
+        // Attach markdown to task & subtask, then unlink both
+        repo.updateTaskMarkdown(taskId, "arch.md", "# System Architecture", bucketId = defaultId)
+        repo.updateSubTaskMarkdown(taskId, "sub_md_1", "api.md", "## Endpoints", bucketId = defaultId)
+
+        nowMs += 1_000L
+        repo.updateTaskMarkdown(taskId, "", "", bucketId = defaultId)
+        nowMs += 1_000L
+        val afterUnlinks = repo.updateSubTaskMarkdown(taskId, "sub_md_1", "", "", bucketId = defaultId)
+
+        val active = afterUnlinks.activeUnlinkedMdHistory(nowMs)
+        assertEquals(2, active.size)
+        assertEquals("api.md", active[0].fileName)
+        assertEquals("arch.md", active[1].fileName)
+
+        val subEntryId = active[0].id
+        val taskEntryId = active[1].id
+
+        // Pinning prevents permanent deletion and prevents 30-day expiry
+        val afterPin = repo.toggleUnlinkedMdPinned(taskEntryId)
+        assertTrue(afterPin.unlinkedMdHistory.first { it.id == taskEntryId }.isPinned)
+        val afterBlockedDelete = repo.permanentlyDeleteUnlinkedMd(taskEntryId)
+        assertEquals(2, afterBlockedDelete.unlinkedMdHistory.size)
+
+        // Advance past 30 days -> unpinned api.md expires, pinned arch.md remains
+        nowMs += DeletedTaskEntry.RETENTION_MS + 1_000L
+        val afterPrune = repo.pruneExpiredDeletedHistory()
+        assertEquals(1, afterPrune.unlinkedMdHistory.size)
+        assertEquals(taskEntryId, afterPrune.unlinkedMdHistory.first().id)
+
+        // Restore pinned arch.md back to original task
+        val afterRestore = repo.restoreUnlinkedMd(taskEntryId)
+        assertTrue(afterRestore.unlinkedMdHistory.isEmpty())
+        val restoredTask = afterRestore.bucketById(defaultId)!!.tasks.first { it.id == taskId }
+        assertEquals("arch.md", restoredTask.mdFileName)
+        assertEquals("# System Architecture", restoredTask.mdContent)
+
+        // Unlink again, unpin/delete permanently -> creates purge tombstone
+        nowMs += 1_000L
+        val reUnlinked = repo.updateTaskMarkdown(taskId, "", "", bucketId = defaultId)
+        val reId = reUnlinked.unlinkedMdHistory.first().id
+        val afterDelete = repo.permanentlyDeleteUnlinkedMd(reId)
+        assertTrue(afterDelete.unlinkedMdHistory.isEmpty())
+        assertTrue(afterDelete.purgedUnlinkedMd.any { it.id == reId })
+
+        // Verify subtask entry ID was distinct and non-empty
+        assertTrue(subEntryId.isNotBlank())
+    }
+
+    @Test
+    fun unlinkedMd_jsonRoundTripAndSyncMerge() {
+        val deadline = nowMs + 86_400_000L
+        val defaultId = repo.loadState().buckets.first().id
+        val taskId = repo.addTask("Sync Doc", takeTimeMinutes = 25, deadlineAtMs = deadline, bucketId = defaultId)
+            .buckets.first().tasks.first().id
+        repo.updateTaskMarkdown(taskId, "sync.md", "# Sync Content", bucketId = defaultId)
+        nowMs += 500L
+        val devA = repo.updateTaskMarkdown(taskId, "", "", bucketId = defaultId)
+        val entryId = devA.unlinkedMdHistory.first().id
+
+        // JSON round-trip preserves unlinkedMdHistory
+        val roundTrip = HotState.fromJson(devA.toJson())
+        assertEquals(devA.unlinkedMdHistory, roundTrip.unlinkedMdHistory)
+
+        // Sync to peer B, pin on A, verify symmetric merge
+        val devB = roundTrip
+        val pinnedA = devA.copy(
+            unlinkedMdHistory = devA.unlinkedMdHistory.map {
+                it.copy(isPinned = true, pinnedUpdatedAtMs = nowMs + 1_000L)
+            }
+        )
+        val mergedAb = pinnedA.mergeWith(devB, nowMs + 2_000L)
+        val mergedBa = devB.mergeWith(pinnedA, nowMs + 2_000L)
+        assertEquals(mergedAb, mergedBa)
+        assertTrue(mergedAb.unlinkedMdHistory.first { it.id == entryId }.isPinned)
+    }
 }

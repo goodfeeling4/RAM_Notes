@@ -46,6 +46,84 @@ pub fn format_timestamp_local(ms: i64) -> String {
     }
 }
 
+pub fn retention_days_remaining(created_ms: i64, current_ms: i64) -> i64 {
+    let elapsed = (current_ms - created_ms).max(0);
+    let remaining_ms = (HISTORY_RETENTION_MS - elapsed).max(0);
+    (remaining_ms + 86_399_999) / 86_400_000
+}
+
+pub fn format_retention_meta(prefix: &str, timestamp_ms: i64, is_pinned: bool, current_ms: i64) -> String {
+    let dt_str = format_timestamp_local(timestamp_ms);
+    if is_pinned {
+        format!("{prefix} {dt_str} · Pinned")
+    } else {
+        let days = retention_days_remaining(timestamp_ms, current_ms);
+        format!("{prefix} {dt_str} · {days}d left")
+    }
+}
+
+pub fn default_md_filename(title: &str) -> String {
+    let mut slug: String = title
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else if c.is_whitespace() {
+                '-'
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    while slug.contains("--") {
+        slug = slug.replace("--", "-");
+    }
+    let slug = slug.trim_matches(|c| c == '-' || c == '_');
+    if slug.is_empty() {
+        "note.md".to_string()
+    } else if slug.to_ascii_lowercase().ends_with(".md") {
+        slug.to_string()
+    } else {
+        format!("{slug}.md")
+    }
+}
+
+pub fn sanitize_md_filename(raw: &str, fallback_title: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .replace(['/', '\\', '\0'], "_")
+        .trim_start_matches('.')
+        .to_string();
+    if cleaned.is_empty() {
+        return default_md_filename(fallback_title);
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    if lower.ends_with(".md") || lower.ends_with(".markdown") {
+        cleaned
+    } else {
+        format!("{cleaned}.md")
+    }
+}
+
+fn md_filename_stem(file_name: &str) -> String {
+    let trimmed = file_name.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let stem = if lower.ends_with(".markdown") {
+        &trimmed[..trimmed.len() - ".markdown".len()]
+    } else if lower.ends_with(".md") {
+        &trimmed[..trimmed.len() - ".md".len()]
+    } else {
+        trimmed
+    };
+    let clean = stem.trim();
+    if clean.is_empty() {
+        "Restored Note".to_string()
+    } else {
+        clean.to_string()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum ThemePreference {
@@ -1088,19 +1166,77 @@ impl DeletedTaskEntry {
     }
 
     pub fn days_remaining(&self, current_ms: i64) -> i64 {
-        let elapsed = (current_ms - self.deleted_at_ms).max(0);
-        let remaining_ms = (HISTORY_RETENTION_MS - elapsed).max(0);
-        (remaining_ms + 86_399_999) / 86_400_000
+        retention_days_remaining(self.deleted_at_ms, current_ms)
     }
 
     pub fn formatted_deleted_meta(&self, current_ms: i64) -> String {
-        let dt_str = format_timestamp_local(self.deleted_at_ms);
-        if self.task.is_pinned {
-            return format!("Deleted {dt_str} · Pinned");
-        }
-        let days = self.days_remaining(current_ms);
-        format!("Deleted {dt_str} · {days}d left")
+        format_retention_meta("Deleted", self.deleted_at_ms, self.task.is_pinned, current_ms)
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UnlinkedMdEntry {
+    pub id: String,
+    pub file_name: String,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default = "default_bucket_id")]
+    pub bucket_id: String,
+    #[serde(default = "default_bucket_name")]
+    pub bucket_name: String,
+    #[serde(default)]
+    pub task_id: String,
+    #[serde(default)]
+    pub task_title: String,
+    #[serde(default)]
+    pub subtask_id: String,
+    #[serde(default)]
+    pub subtask_title: String,
+    #[serde(default)]
+    pub is_pinned: bool,
+    #[serde(default)]
+    pub pinned_updated_at_ms: i64,
+    pub unlinked_at_ms: i64,
+}
+
+impl UnlinkedMdEntry {
+    pub fn is_expired(&self, current_ms: i64) -> bool {
+        !self.is_pinned && current_ms - self.unlinked_at_ms >= HISTORY_RETENTION_MS
+    }
+
+    pub fn days_remaining(&self, current_ms: i64) -> i64 {
+        retention_days_remaining(self.unlinked_at_ms, current_ms)
+    }
+
+    pub fn formatted_unlinked_meta(&self, current_ms: i64) -> String {
+        format_retention_meta("Unlinked", self.unlinked_at_ms, self.is_pinned, current_ms)
+    }
+
+    pub fn effective_updated_at_ms(&self) -> i64 {
+        self.unlinked_at_ms.max(self.pinned_updated_at_ms)
+    }
+
+    pub fn source_label(&self) -> String {
+        if !self.subtask_title.trim().is_empty() {
+            if self.task_title.trim().is_empty() {
+                format!("Subtask: {}", self.subtask_title)
+            } else {
+                format!("{} › {}", self.task_title, self.subtask_title)
+            }
+        } else if !self.task_title.trim().is_empty() {
+            format!("Task: {}", self.task_title)
+        } else {
+            self.bucket_name.clone()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PurgedUnlinkedMdTombstone {
+    pub id: String,
+    pub purged_at_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1136,6 +1272,10 @@ pub struct HotState {
     pub deleted_buckets: Vec<DeletedBucketTombstone>,
     #[serde(default)]
     pub purged_tasks: Vec<PurgedTaskTombstone>,
+    #[serde(default)]
+    pub unlinked_md_history: Vec<UnlinkedMdEntry>,
+    #[serde(default)]
+    pub purged_unlinked_md: Vec<PurgedUnlinkedMdTombstone>,
 }
 
 fn default_version() -> u32 {
@@ -1157,6 +1297,8 @@ impl Default for HotState {
             deleted_history: Vec::new(),
             deleted_buckets: Vec::new(),
             purged_tasks: Vec::new(),
+            unlinked_md_history: Vec::new(),
+            purged_unlinked_md: Vec::new(),
         }
     }
 }
@@ -1169,11 +1311,18 @@ impl HotState {
     }
 
     pub fn purge_expired_history(&mut self, current_ms: i64) -> bool {
-        let before = self.deleted_history.len() + self.deleted_buckets.len() + self.purged_tasks.len();
+        let before = self.deleted_history.len()
+            + self.deleted_buckets.len()
+            + self.purged_tasks.len()
+            + self.unlinked_md_history.len()
+            + self.purged_unlinked_md.len();
         self.deleted_history.retain(|e| !e.is_expired(current_ms));
         self.deleted_buckets
             .retain(|b| current_ms - b.deleted_at_ms < HISTORY_RETENTION_MS);
         self.purged_tasks
+            .retain(|p| current_ms - p.purged_at_ms < HISTORY_RETENTION_MS);
+        self.unlinked_md_history.retain(|e| !e.is_expired(current_ms));
+        self.purged_unlinked_md
             .retain(|p| current_ms - p.purged_at_ms < HISTORY_RETENTION_MS);
         let mut sub_pruned = false;
         for b in &mut self.buckets {
@@ -1186,7 +1335,11 @@ impl HotState {
                 }
             }
         }
-        let after = self.deleted_history.len() + self.deleted_buckets.len() + self.purged_tasks.len();
+        let after = self.deleted_history.len()
+            + self.deleted_buckets.len()
+            + self.purged_tasks.len()
+            + self.unlinked_md_history.len()
+            + self.purged_unlinked_md.len();
         before != after || sub_pruned
     }
 
@@ -1281,6 +1434,46 @@ impl HotState {
         true
     }
 
+    fn ensure_or_recreate_bucket(
+        &mut self,
+        bucket_id: &str,
+        bucket_name: &str,
+        current_ms: i64,
+    ) -> usize {
+        self.deleted_buckets.retain(|b| b.id != bucket_id);
+        if let Some(idx) = self.buckets.iter().position(|b| b.id == bucket_id) {
+            self.buckets[idx].updated_at_ms = self.buckets[idx].updated_at_ms.max(current_ms);
+            return idx;
+        }
+        let has_explicit_order = self.buckets.iter().any(|b| b.order_updated_at_ms > 0);
+        let next_sort_order = if has_explicit_order {
+            self.buckets.iter().map(|b| b.sort_order).max().unwrap_or(-1) + 1
+        } else {
+            0
+        };
+        let resolved_id = if bucket_id.trim().is_empty() {
+            new_id("bucket")
+        } else {
+            bucket_id.to_string()
+        };
+        let resolved_name = if bucket_name.trim().is_empty() {
+            TaskBucket::DEFAULT_NAME.to_string()
+        } else {
+            bucket_name.trim().to_string()
+        };
+        self.buckets.push(TaskBucket {
+            id: resolved_id,
+            name: resolved_name,
+            tasks: Vec::new(),
+            created_at_ms: current_ms,
+            updated_at_ms: current_ms,
+            name_updated_at_ms: current_ms,
+            sort_order: next_sort_order,
+            order_updated_at_ms: if has_explicit_order { current_ms } else { 0 },
+        });
+        self.buckets.len() - 1
+    }
+
     pub fn restore_deleted_task(&mut self, task_id: &str, deleted_at_ms: i64, current_ms: i64) -> bool {
         let Some(pos) = self
             .deleted_history
@@ -1294,28 +1487,8 @@ impl HotState {
         task.updated_at_ms = task.updated_at_ms.max(current_ms);
         task.bucket_updated_at_ms = task.bucket_updated_at_ms.max(current_ms);
 
-        self.deleted_buckets.retain(|b| b.id != entry.bucket_id);
-        if let Some(bucket) = self.buckets.iter_mut().find(|b| b.id == entry.bucket_id) {
-            bucket.updated_at_ms = bucket.updated_at_ms.max(current_ms);
-            bucket.tasks.push(task);
-        } else {
-            let has_explicit_order = self.buckets.iter().any(|b| b.order_updated_at_ms > 0);
-            let next_sort_order = if has_explicit_order {
-                self.buckets.iter().map(|b| b.sort_order).max().unwrap_or(-1) + 1
-            } else {
-                0
-            };
-            self.buckets.push(TaskBucket {
-                id: entry.bucket_id,
-                name: entry.bucket_name,
-                tasks: vec![task],
-                created_at_ms: current_ms,
-                updated_at_ms: current_ms,
-                name_updated_at_ms: current_ms,
-                sort_order: next_sort_order,
-                order_updated_at_ms: if has_explicit_order { current_ms } else { 0 },
-            });
-        }
+        let b_idx = self.ensure_or_recreate_bucket(&entry.bucket_id, &entry.bucket_name, current_ms);
+        self.buckets[b_idx].tasks.push(task);
         true
     }
 
@@ -1370,6 +1543,44 @@ impl HotState {
         true
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn archive_unlinked_md(
+        &mut self,
+        file_name: &str,
+        content: String,
+        bucket_id: String,
+        bucket_name: String,
+        task_id: String,
+        task_title: String,
+        subtask_id: String,
+        subtask_title: String,
+        current_ms: i64,
+    ) {
+        let fallback_title = if subtask_title.trim().is_empty() {
+            &task_title
+        } else {
+            &subtask_title
+        };
+        let resolved_name = sanitize_md_filename(file_name, fallback_title);
+        self.unlinked_md_history.insert(
+            0,
+            UnlinkedMdEntry {
+                id: new_id("umd"),
+                file_name: resolved_name,
+                content,
+                bucket_id,
+                bucket_name,
+                task_id,
+                task_title,
+                subtask_id,
+                subtask_title,
+                is_pinned: false,
+                pinned_updated_at_ms: 0,
+                unlinked_at_ms: current_ms,
+            },
+        );
+    }
+
     pub fn update_task_markdown(
         &mut self,
         bucket_id: &str,
@@ -1378,17 +1589,46 @@ impl HotState {
         content: String,
         current_ms: i64,
     ) -> bool {
-        let Some(bucket) = self.buckets.iter_mut().find(|b| b.id == bucket_id) else {
-            return false;
+        let is_unlink = file_name.trim().is_empty() && content.trim().is_empty();
+        let archived: Option<(String, String, String, String, String)> = {
+            let Some(bucket) = self.buckets.iter_mut().find(|b| b.id == bucket_id) else {
+                return false;
+            };
+            let b_name = bucket.name.clone();
+            let Some(task) = bucket.tasks.iter_mut().find(|t| t.id == task_id) else {
+                return false;
+            };
+            let prev = if is_unlink && task.has_markdown() {
+                Some((
+                    task.md_file_name.clone(),
+                    task.md_content.clone(),
+                    b_name,
+                    task.id.clone(),
+                    task.title.clone(),
+                ))
+            } else {
+                None
+            };
+            task.md_file_name = file_name;
+            task.md_content = content;
+            task.md_updated_at_ms = current_ms;
+            task.updated_at_ms = task.updated_at_ms.max(current_ms);
+            bucket.updated_at_ms = bucket.updated_at_ms.max(current_ms);
+            prev
         };
-        let Some(task) = bucket.tasks.iter_mut().find(|t| t.id == task_id) else {
-            return false;
-        };
-        task.md_file_name = file_name;
-        task.md_content = content;
-        task.md_updated_at_ms = current_ms;
-        task.updated_at_ms = task.updated_at_ms.max(current_ms);
-        bucket.updated_at_ms = bucket.updated_at_ms.max(current_ms);
+        if let Some((old_name, old_content, b_name, t_id, t_title)) = archived {
+            self.archive_unlinked_md(
+                &old_name,
+                old_content,
+                bucket_id.to_string(),
+                b_name,
+                t_id,
+                t_title,
+                String::new(),
+                String::new(),
+                current_ms,
+            );
+        }
         self.deleted_buckets.retain(|db| db.id != bucket_id);
         true
     }
@@ -1402,23 +1642,242 @@ impl HotState {
         content: String,
         current_ms: i64,
     ) -> bool {
-        let Some(bucket) = self.buckets.iter_mut().find(|b| b.id == bucket_id) else {
-            return false;
+        let is_unlink = file_name.trim().is_empty() && content.trim().is_empty();
+        let archived: Option<(String, String, String, String, String, String)> = {
+            let Some(bucket) = self.buckets.iter_mut().find(|b| b.id == bucket_id) else {
+                return false;
+            };
+            let b_name = bucket.name.clone();
+            let Some(task) = bucket.tasks.iter_mut().find(|t| t.id == task_id) else {
+                return false;
+            };
+            let t_title = task.title.clone();
+            let Some(sub) = task.subtasks.iter_mut().find(|s| s.id == subtask_id) else {
+                return false;
+            };
+            let prev = if is_unlink && sub.has_markdown() {
+                Some((
+                    sub.md_file_name.clone(),
+                    sub.md_content.clone(),
+                    b_name,
+                    t_title,
+                    sub.id.clone(),
+                    sub.title.clone(),
+                ))
+            } else {
+                None
+            };
+            sub.md_file_name = file_name;
+            sub.md_content = content;
+            sub.md_updated_at_ms = current_ms;
+            sub.updated_at_ms = sub.updated_at_ms.max(current_ms);
+            task.updated_at_ms = task.updated_at_ms.max(current_ms);
+            bucket.updated_at_ms = bucket.updated_at_ms.max(current_ms);
+            prev
         };
-        let Some(task) = bucket.tasks.iter_mut().find(|t| t.id == task_id) else {
-            return false;
-        };
-        let Some(sub) = task.subtasks.iter_mut().find(|s| s.id == subtask_id) else {
-            return false;
-        };
-        sub.md_file_name = file_name;
-        sub.md_content = content;
-        sub.md_updated_at_ms = current_ms;
-        sub.updated_at_ms = sub.updated_at_ms.max(current_ms);
-        task.updated_at_ms = task.updated_at_ms.max(current_ms);
-        bucket.updated_at_ms = bucket.updated_at_ms.max(current_ms);
+        if let Some((old_name, old_content, b_name, t_title, s_id, s_title)) = archived {
+            self.archive_unlinked_md(
+                &old_name,
+                old_content,
+                bucket_id.to_string(),
+                b_name,
+                task_id.to_string(),
+                t_title,
+                s_id,
+                s_title,
+                current_ms,
+            );
+        }
         self.deleted_buckets.retain(|db| db.id != bucket_id);
         true
+    }
+
+    pub fn toggle_unlinked_md_pinned(&mut self, id: &str, current_ms: i64) -> bool {
+        let Some(entry) = self.unlinked_md_history.iter_mut().find(|e| e.id == id) else {
+            return false;
+        };
+        entry.is_pinned = !entry.is_pinned;
+        entry.pinned_updated_at_ms = current_ms;
+        true
+    }
+
+    pub fn permanently_delete_unlinked_md(&mut self, id: &str, current_ms: i64) -> bool {
+        let before = self.unlinked_md_history.len();
+        self.unlinked_md_history
+            .retain(|e| !(e.id == id && !e.is_pinned));
+        if self.unlinked_md_history.len() != before {
+            self.purged_unlinked_md.retain(|p| p.id != id);
+            self.purged_unlinked_md.push(PurgedUnlinkedMdTombstone {
+                id: id.to_string(),
+                purged_at_ms: current_ms,
+            });
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn restore_unlinked_md(&mut self, id: &str, current_ms: i64) -> bool {
+        let Some(pos) = self.unlinked_md_history.iter().position(|e| e.id == id) else {
+            return false;
+        };
+        let entry = self.unlinked_md_history.remove(pos);
+        self.purged_unlinked_md.retain(|p| p.id != entry.id);
+        self.purged_unlinked_md.push(PurgedUnlinkedMdTombstone {
+            id: entry.id.clone(),
+            purged_at_ms: current_ms,
+        });
+
+        let target_pos = self
+            .buckets
+            .iter()
+            .position(|b| b.id == entry.bucket_id && b.tasks.iter().any(|t| t.id == entry.task_id))
+            .and_then(|bi| {
+                self.buckets[bi]
+                    .tasks
+                    .iter()
+                    .position(|t| t.id == entry.task_id)
+                    .map(|ti| (bi, ti))
+            })
+            .or_else(|| {
+                self.buckets.iter().enumerate().find_map(|(bi, b)| {
+                    b.tasks
+                        .iter()
+                        .position(|t| t.id == entry.task_id)
+                        .map(|ti| (bi, ti))
+                })
+            });
+
+        if let Some((bi, ti)) = target_pos {
+            let b_id = self.buckets[bi].id.clone();
+            let b_name = self.buckets[bi].name.clone();
+            let mut displaced: Option<(String, String, String, String, String, String)> = None;
+            {
+                let bucket = &mut self.buckets[bi];
+                bucket.updated_at_ms = bucket.updated_at_ms.max(current_ms);
+                let task = &mut bucket.tasks[ti];
+                task.updated_at_ms = task.updated_at_ms.max(current_ms);
+                if entry.subtask_id.is_empty() {
+                    if task.has_markdown() {
+                        displaced = Some((
+                            task.md_file_name.clone(),
+                            task.md_content.clone(),
+                            task.id.clone(),
+                            task.title.clone(),
+                            String::new(),
+                            String::new(),
+                        ));
+                    }
+                    task.md_file_name = entry.file_name;
+                    task.md_content = entry.content;
+                    task.md_updated_at_ms = current_ms;
+                } else if let Some(sub) = task.subtasks.iter_mut().find(|s| s.id == entry.subtask_id)
+                {
+                    if sub.has_markdown() {
+                        displaced = Some((
+                            sub.md_file_name.clone(),
+                            sub.md_content.clone(),
+                            task.id.clone(),
+                            task.title.clone(),
+                            sub.id.clone(),
+                            sub.title.clone(),
+                        ));
+                    }
+                    sub.md_file_name = entry.file_name;
+                    sub.md_content = entry.content;
+                    sub.md_updated_at_ms = current_ms;
+                    sub.updated_at_ms = sub.updated_at_ms.max(current_ms);
+                } else {
+                    let sub_title = if entry.subtask_title.trim().is_empty() {
+                        md_filename_stem(&entry.file_name)
+                    } else {
+                        entry.subtask_title.trim().to_string()
+                    };
+                    task.deleted_subtasks.retain(|ds| ds.id != entry.subtask_id);
+                    task.subtasks.push(SubTask {
+                        id: entry.subtask_id,
+                        title: sub_title,
+                        take_time_minutes: DEFAULT_SUBTASK_MINUTES,
+                        done: false,
+                        created_at_ms: current_ms,
+                        updated_at_ms: current_ms,
+                        title_updated_at_ms: current_ms,
+                        take_time_updated_at_ms: current_ms,
+                        done_updated_at_ms: current_ms,
+                        md_file_name: entry.file_name,
+                        md_content: entry.content,
+                        md_updated_at_ms: current_ms,
+                    });
+                    sort_subtasks_in_place(&mut task.subtasks);
+                    task.enforce_time_constraints();
+                }
+            }
+            self.deleted_buckets.retain(|db| db.id != b_id);
+            if let Some((old_name, old_content, t_id, t_title, s_id, s_title)) = displaced {
+                self.archive_unlinked_md(
+                    &old_name,
+                    old_content,
+                    b_id,
+                    b_name,
+                    t_id,
+                    t_title,
+                    s_id,
+                    s_title,
+                    current_ms,
+                );
+            }
+            return true;
+        }
+
+        let b_idx = self.ensure_or_recreate_bucket(&entry.bucket_id, &entry.bucket_name, current_ms);
+        let fallback_title = if !entry.subtask_title.trim().is_empty() {
+            entry.subtask_title.trim().to_string()
+        } else if !entry.task_title.trim().is_empty() {
+            entry.task_title.trim().to_string()
+        } else {
+            md_filename_stem(&entry.file_name)
+        };
+        self.buckets[b_idx].tasks.push(TaskNote {
+            id: new_id("task"),
+            title: fallback_title,
+            description: String::new(),
+            take_time_minutes: DEFAULT_TASK_MINUTES,
+            manual_take_time: false,
+            deadline_at_ms: current_ms + DEADLINE_HORIZON_MS,
+            created_at_ms: current_ms,
+            updated_at_ms: current_ms,
+            title_updated_at_ms: current_ms,
+            description_updated_at_ms: current_ms,
+            take_time_updated_at_ms: current_ms,
+            deadline_updated_at_ms: current_ms,
+            bucket_updated_at_ms: current_ms,
+            is_important: false,
+            important_updated_at_ms: current_ms,
+            is_pinned: false,
+            pinned_updated_at_ms: current_ms,
+            is_sub_notes_visible: false,
+            sub_notes_visible_updated_at_ms: current_ms,
+            md_file_name: entry.file_name,
+            md_content: entry.content,
+            md_updated_at_ms: current_ms,
+            subtasks: Vec::new(),
+            deleted_subtasks: Vec::new(),
+        });
+        true
+    }
+
+    pub fn active_unlinked_md_history(&self, current_ms: i64) -> Vec<&UnlinkedMdEntry> {
+        let mut active: Vec<&UnlinkedMdEntry> = self
+            .unlinked_md_history
+            .iter()
+            .filter(|e| !e.is_expired(current_ms))
+            .collect();
+        active.sort_by(|a, b| {
+            b.unlinked_at_ms
+                .cmp(&a.unlinked_at_ms)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        active
     }
 
     pub fn same_sync_content(&self, other: &HotState) -> bool {
@@ -1428,6 +1887,8 @@ impl HotState {
             && self.deleted_history == other.deleted_history
             && self.deleted_buckets == other.deleted_buckets
             && self.purged_tasks == other.purged_tasks
+            && self.unlinked_md_history == other.unlinked_md_history
+            && self.purged_unlinked_md == other.purged_unlinked_md
     }
 
     /// Fine-grained CRDT / per-field LWW merge for direct LAN / hotspot sync between Android and Linux.
@@ -1763,6 +2224,73 @@ impl HotState {
             .collect();
         merged_purged.sort_by(|a, b| a.task_id.cmp(&b.task_id));
 
+        let mut purged_unlinked_map: HashMap<String, i64> = HashMap::new();
+        for src in [self, remote] {
+            for pu in &src.purged_unlinked_md {
+                if current_ms - pu.purged_at_ms >= HISTORY_RETENTION_MS {
+                    continue;
+                }
+                purged_unlinked_map
+                    .entry(pu.id.clone())
+                    .and_modify(|prev| *prev = (*prev).max(pu.purged_at_ms))
+                    .or_insert(pu.purged_at_ms);
+            }
+        }
+
+        let mut unlinked_candidates: HashMap<String, UnlinkedMdEntry> = HashMap::new();
+        for src in [self, remote] {
+            for u in &src.unlinked_md_history {
+                if u.is_expired(current_ms) {
+                    continue;
+                }
+                match unlinked_candidates.get_mut(&u.id) {
+                    None => {
+                        unlinked_candidates.insert(u.id.clone(), u.clone());
+                    }
+                    Some(existing) => {
+                        let a_pin_ts = existing.pinned_updated_at_ms;
+                        let b_pin_ts = u.pinned_updated_at_ms;
+                        let (merged_pinned, merged_pin_ts) = if b_pin_ts > a_pin_ts
+                            || (b_pin_ts == a_pin_ts && (u.is_pinned && !existing.is_pinned))
+                        {
+                            (u.is_pinned, b_pin_ts)
+                        } else {
+                            (existing.is_pinned, a_pin_ts)
+                        };
+                        let pick_new = u.unlinked_at_ms > existing.unlinked_at_ms
+                            || (u.unlinked_at_ms == existing.unlinked_at_ms
+                                && (&u.content, &u.file_name)
+                                    >= (&existing.content, &existing.file_name));
+                        if pick_new {
+                            *existing = u.clone();
+                        }
+                        existing.is_pinned = merged_pinned;
+                        existing.pinned_updated_at_ms = merged_pin_ts;
+                    }
+                }
+            }
+        }
+
+        let mut merged_unlinked_md: Vec<UnlinkedMdEntry> = unlinked_candidates
+            .into_values()
+            .filter(|u| {
+                purged_unlinked_map
+                    .get(&u.id)
+                    .map_or(true, |&p_ts| p_ts < u.effective_updated_at_ms())
+            })
+            .collect();
+        merged_unlinked_md.sort_by(|a, b| {
+            b.unlinked_at_ms
+                .cmp(&a.unlinked_at_ms)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        let mut merged_purged_unlinked: Vec<PurgedUnlinkedMdTombstone> = purged_unlinked_map
+            .into_iter()
+            .map(|(id, purged_at_ms)| PurgedUnlinkedMdTombstone { id, purged_at_ms })
+            .collect();
+        merged_purged_unlinked.sort_by(|a, b| a.id.cmp(&b.id));
+
         let mut bindings = remote.widget_bindings.clone();
         for (k, v) in &self.widget_bindings {
             bindings.insert(k.clone(), v.clone());
@@ -1779,6 +2307,8 @@ impl HotState {
             deleted_history: merged_history,
             deleted_buckets: merged_del_buckets,
             purged_tasks: merged_purged,
+            unlinked_md_history: merged_unlinked_md,
+            purged_unlinked_md: merged_purged_unlinked,
         };
         out.ensure_default_bucket();
         out
@@ -2552,5 +3082,149 @@ mod tests {
         assert_eq!(ids2, vec!["b2", "b3", "b1"]);
         assert!(!ab2.buckets[2].tasks[0].is_sub_notes_visible);
         assert_eq!(ab2.buckets[2].tasks[0].sub_notes_visible_updated_at_ms, 30_000);
+    }
+
+    #[test]
+    fn unlinked_md_bucket_archive_pin_delete_restore_and_30_day_retention() {
+        let now = 1_764_579_600_000i64;
+        let mut st = HotState::default();
+        let mut t1 = sample_task("t1", "Design Spec", 25, now + 86_400_000);
+        t1.subtasks.push(sample_sub("s1", "Sub Design", 10, false, now));
+        st.buckets[0].tasks.push(t1);
+
+        // Unlinking when no markdown exists does not create history entry
+        assert!(st.update_task_markdown(
+            TaskBucket::DEFAULT_ID,
+            "t1",
+            String::new(),
+            String::new(),
+            now + 100
+        ));
+        assert!(st.unlinked_md_history.is_empty());
+
+        // Link task & subtask markdown, then unlink both
+        assert!(st.update_task_markdown(
+            TaskBucket::DEFAULT_ID,
+            "t1",
+            "spec.md".into(),
+            "# Main Spec".into(),
+            now + 200
+        ));
+        assert!(st.update_subtask_markdown(
+            TaskBucket::DEFAULT_ID,
+            "t1",
+            "s1",
+            "sub-notes.md".into(),
+            "## Sub Notes".into(),
+            now + 300
+        ));
+
+        assert!(st.update_task_markdown(
+            TaskBucket::DEFAULT_ID,
+            "t1",
+            String::new(),
+            String::new(),
+            now + 1000
+        ));
+        assert!(st.update_subtask_markdown(
+            TaskBucket::DEFAULT_ID,
+            "t1",
+            "s1",
+            String::new(),
+            String::new(),
+            now + 2000
+        ));
+
+        assert_eq!(st.unlinked_md_history.len(), 2);
+        let active = st.active_unlinked_md_history(now + 2000);
+        assert_eq!(active[0].file_name, "sub-notes.md");
+        assert_eq!(active[1].file_name, "spec.md");
+
+        let sub_entry_id = active[0].id.clone();
+        let task_entry_id = active[1].id.clone();
+
+        // Pinning prevents permanent delete and prevents 30-day expiry
+        assert!(st.toggle_unlinked_md_pinned(&task_entry_id, now + 3000));
+        assert!(!st.permanently_delete_unlinked_md(&task_entry_id, now + 4000));
+        assert_eq!(st.unlinked_md_history.len(), 2);
+
+        // After 30 days, unpinned sub_entry expires while pinned task_entry survives
+        assert!(st.purge_expired_history(now + 2000 + HISTORY_RETENTION_MS + 1));
+        assert_eq!(st.unlinked_md_history.len(), 1);
+        assert_eq!(st.unlinked_md_history[0].id, task_entry_id);
+
+        // Unpinning allows permanent delete and records tombstone
+        assert!(st.toggle_unlinked_md_pinned(&task_entry_id, now + 5000));
+        assert!(st.permanently_delete_unlinked_md(&task_entry_id, now + 6000));
+        assert!(st.unlinked_md_history.is_empty());
+        assert_eq!(st.purged_unlinked_md.len(), 1);
+
+        // Re-link, unlink, then delete the original task and verify restore recreates a task with the .md
+        assert!(st.update_task_markdown(
+            TaskBucket::DEFAULT_ID,
+            "t1",
+            "orphan.md".into(),
+            "# Orphaned Content".into(),
+            now + 7000
+        ));
+        assert!(st.update_task_markdown(
+            TaskBucket::DEFAULT_ID,
+            "t1",
+            String::new(),
+            String::new(),
+            now + 8000
+        ));
+        let orphan_id = st.unlinked_md_history[0].id.clone();
+        assert!(st.delete_task(TaskBucket::DEFAULT_ID, "t1", now + 9000));
+        assert!(st.buckets[0].tasks.is_empty());
+
+        assert!(st.restore_unlinked_md(&orphan_id, now + 10_000));
+        assert!(st.unlinked_md_history.is_empty());
+        assert_eq!(st.buckets[0].tasks.len(), 1);
+        assert_eq!(st.buckets[0].tasks[0].md_file_name, "orphan.md");
+        assert_eq!(st.buckets[0].tasks[0].md_content, "# Orphaned Content");
+
+        // Unused sub_entry_id check
+        assert!(!sub_entry_id.is_empty());
+    }
+
+    #[test]
+    fn unlinked_md_sync_merge_pin_and_purge_tombstones() {
+        let now = 1_764_579_600_000i64;
+        let mut dev_a = HotState::default();
+        dev_a.buckets[0].tasks.push(sample_task("t1", "Task", 25, now + 86_400_000));
+        dev_a.update_task_markdown(
+            TaskBucket::DEFAULT_ID,
+            "t1",
+            "notes.md".into(),
+            "# Shared".into(),
+            now + 100,
+        );
+        dev_a.update_task_markdown(
+            TaskBucket::DEFAULT_ID,
+            "t1",
+            String::new(),
+            String::new(),
+            now + 200,
+        );
+        let entry_id = dev_a.unlinked_md_history[0].id.clone();
+
+        // Sync to device B
+        let mut dev_b = dev_a.merge_with(&HotState::default(), now + 300);
+        assert_eq!(dev_b.unlinked_md_history.len(), 1);
+
+        // Device A pins, Device B does not -> pin wins
+        assert!(dev_a.toggle_unlinked_md_pinned(&entry_id, now + 400));
+        let merged_pin = dev_a.merge_with(&dev_b, now + 500);
+        assert_eq!(merged_pin, dev_b.merge_with(&dev_a, now + 500));
+        assert!(merged_pin.unlinked_md_history[0].is_pinned);
+
+        // Sync pinned state to dev_b, then dev_b unpins and permanently deletes -> purge tombstone wins
+        dev_b = merged_pin.clone();
+        assert!(dev_b.toggle_unlinked_md_pinned(&entry_id, now + 600));
+        assert!(dev_b.permanently_delete_unlinked_md(&entry_id, now + 700));
+        let merged_purged = dev_a.merge_with(&dev_b, now + 800);
+        assert_eq!(merged_purged, dev_b.merge_with(&dev_a, now + 800));
+        assert!(merged_purged.unlinked_md_history.is_empty());
     }
 }
