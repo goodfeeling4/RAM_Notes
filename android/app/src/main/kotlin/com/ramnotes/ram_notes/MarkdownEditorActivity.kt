@@ -189,7 +189,10 @@ class MarkdownEditorActivity : Activity() {
             val remoteFile = (if (subTaskId != null) remoteSub?.mdFileName else targetTask?.mdFileName)
                 .orEmpty().ifBlank { MarkdownFileStore.defaultFileName(ownerTitle) }
             val remoteBody = if (subTaskId != null) remoteSub?.mdContent.orEmpty() else targetTask?.mdContent.orEmpty()
-            if (remoteUpdatedAt > loadedMdUpdatedAtMs && (remoteFile != lastSavedFileName || remoteBody != lastSavedContent)) {
+            val hasRemoteUpdate = (remoteUpdatedAt > loadedMdUpdatedAtMs &&
+                (remoteFile != lastSavedFileName || remoteBody != lastSavedContent)) ||
+                (remoteUpdatedAt == 0L && loadedMdUpdatedAtMs == 0L && remoteBody.isNotEmpty() && lastSavedContent.isEmpty())
+            if (hasRemoteUpdate) {
                 mainHandler.post {
                     if (isDestroyed) return@post
                     if (!isDirty) {

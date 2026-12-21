@@ -3,8 +3,8 @@ use crate::icons::{icon_only_button, icon_text_button, register_icons, update_ic
 use crate::markdown_editor::{open_markdown_editor, MarkdownTarget};
 use crate::models::{new_id, now_ms, sort_subtasks_in_place, HotState, TaskBucket, ThemePreference};
 use crate::storage::{
-    clear_trusted_peers, default_data_dir, get_meta, list_trusted_peers, load_state, open_db,
-    query_data_version, revoke_trusted_peer, save_state, set_meta,
+    clear_trusted_peers, default_data_dir, disk_md_fingerprint, get_meta, list_trusted_peers,
+    load_state, open_db, query_data_version, revoke_trusted_peer, save_state, set_meta,
 };
 use crate::style::build_css;
 use crate::timer_window::{create_timer_window, TimerWindowHandle};
@@ -202,7 +202,7 @@ pub fn run(start_timer_only: bool) {
             });
         }
 
-        // Watch ram_notes.db via PRAGMA data_version for external daemon sync merges
+        // Watch ram_notes.db via PRAGMA data_version and local md_notes files for external edits/syncs
         {
             let ctx = ctx.clone();
             let win_weak = main_window.downgrade();
@@ -210,21 +210,30 @@ pub fn run(start_timer_only: bool) {
             let last_ver = Rc::new(RefCell::new(
                 watch_conn.as_ref().map(query_data_version).unwrap_or(0),
             ));
+            let last_disk_fp = Rc::new(RefCell::new(disk_md_fingerprint(&ctx.data_dir)));
             gtk4::glib::timeout_add_local(std::time::Duration::from_millis(400), move || {
                 if win_weak.upgrade().is_none() {
                     return gtk4::glib::ControlFlow::Break;
                 }
+                let cur_disk_fp = disk_md_fingerprint(&ctx.data_dir);
+                let disk_changed = cur_disk_fp != *last_disk_fp.borrow();
                 if let Some(conn) = &watch_conn {
                     let ver = query_data_version(conn);
                     let mut prev = last_ver.borrow_mut();
-                    if ver != *prev {
-                        *prev = ver;
+                    if ver != *prev || disk_changed {
                         let reloaded = load_state(&ctx.data_dir);
+                        *prev = query_data_version(conn);
+                        *last_disk_fp.borrow_mut() = disk_md_fingerprint(&ctx.data_dir);
                         crate::tbar::sync_tbar_process(&ctx.data_dir, &reloaded.timer);
                         *ctx.state.borrow_mut() = reloaded;
                         ctx.timer_handle.refresh();
                         render(&ctx);
                     }
+                } else if disk_changed {
+                    let reloaded = load_state(&ctx.data_dir);
+                    *last_disk_fp.borrow_mut() = disk_md_fingerprint(&ctx.data_dir);
+                    *ctx.state.borrow_mut() = reloaded;
+                    render(&ctx);
                 }
                 gtk4::glib::ControlFlow::Continue
             });
@@ -600,18 +609,27 @@ fn build_task_card(
         let ctx_c = ctx.clone();
         md_btn.connect_clicked(move |_| {
             let parent_win: Window = ctx_c.main_window.clone().upcast();
-            let theme = ctx_c.state.borrow().theme;
             let data_dir = ctx_c.data_dir.clone();
+            let fresh_state = load_state(&data_dir);
+            let theme = fresh_state.theme;
+            let fresh_task = fresh_state
+                .buckets
+                .iter()
+                .flat_map(|b| b.tasks.iter())
+                .find(|t| t.id == t_clone.id)
+                .cloned()
+                .unwrap_or_else(|| t_clone.clone());
+            *ctx_c.state.borrow_mut() = fresh_state;
             let ctx_save = ctx_c.clone();
             let b_id_save = b_id.clone();
-            let t_id_save = t_clone.id.clone();
+            let t_id_save = fresh_task.id.clone();
             let target = MarkdownTarget {
-                owner_id: t_clone.id.clone(),
-                owner_title: t_clone.title.clone(),
+                owner_id: fresh_task.id.clone(),
+                owner_title: fresh_task.title.clone(),
                 is_subtask: false,
                 parent_task_title: None,
-                file_name: t_clone.md_file_name.clone(),
-                content: t_clone.md_content.clone(),
+                file_name: fresh_task.md_file_name.clone(),
+                content: fresh_task.md_content.clone(),
             };
             open_markdown_editor(
                 &parent_win,
@@ -805,19 +823,29 @@ fn build_task_card(
                 let ctx_c = ctx.clone();
                 md_sub_btn.connect_clicked(move |_| {
                     let parent_win: Window = ctx_c.main_window.clone().upcast();
-                    let theme = ctx_c.state.borrow().theme;
                     let data_dir = ctx_c.data_dir.clone();
+                    let fresh_state = load_state(&data_dir);
+                    let theme = fresh_state.theme;
+                    let fresh_sub = fresh_state
+                        .buckets
+                        .iter()
+                        .flat_map(|b| b.tasks.iter())
+                        .find(|t| t.id == t_id)
+                        .and_then(|t| t.subtasks.iter().find(|s| s.id == sub_clone.id))
+                        .cloned()
+                        .unwrap_or_else(|| sub_clone.clone());
+                    *ctx_c.state.borrow_mut() = fresh_state;
                     let ctx_save = ctx_c.clone();
                     let b_id_save = b_id.clone();
                     let t_id_save = t_id.clone();
-                    let s_id_save = sub_clone.id.clone();
+                    let s_id_save = fresh_sub.id.clone();
                     let target = MarkdownTarget {
-                        owner_id: sub_clone.id.clone(),
-                        owner_title: sub_clone.title.clone(),
+                        owner_id: fresh_sub.id.clone(),
+                        owner_title: fresh_sub.title.clone(),
                         is_subtask: true,
                         parent_task_title: Some(t_title.clone()),
-                        file_name: sub_clone.md_file_name.clone(),
-                        content: sub_clone.md_content.clone(),
+                        file_name: fresh_sub.md_file_name.clone(),
+                        content: fresh_sub.md_content.clone(),
                     };
                     open_markdown_editor(
                         &parent_win,
@@ -1239,7 +1267,6 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
                 status_lbl.set_text("Enter phone IP:port first.");
                 return;
             }
-            let local_snapshot = ctx_c.state.borrow().clone();
             btn.set_sensitive(false);
             status_lbl.set_text(&format!("Syncing with {addr}..."));
 
@@ -1247,6 +1274,7 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
             let dir_sync = ctx_c.data_dir.clone();
             let (tx, rx) = std::sync::mpsc::channel::<Result<HotState, String>>();
             std::thread::spawn(move || {
+                let local_snapshot = load_state(&dir_sync);
                 let res = crate::sync::sync_with_peer(&dir_sync, &addr, &local_snapshot);
                 let _ = tx.send(res);
             });

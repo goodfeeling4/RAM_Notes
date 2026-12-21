@@ -4,9 +4,9 @@ use crate::crypto::{
 };
 use crate::models::{now_ms, HotState};
 use crate::storage::{
-    check_and_record_nonce_db, delete_meta, get_meta, get_trusted_peer_keys, list_trusted_peers,
-    load_state, open_db, query_data_version, save_state, set_meta, upsert_trusted_peer,
-    TrustedPeer,
+    check_and_record_nonce_db, delete_meta, disk_md_fingerprint, get_meta, get_trusted_peer_keys,
+    list_trusted_peers, load_state, open_db, query_data_version, save_state, set_meta,
+    upsert_trusted_peer, TrustedPeer,
 };
 use crate::wallpaper::WallpaperController;
 use base64::engine::general_purpose::STANDARD as B64_STD;
@@ -815,12 +815,18 @@ pub fn run_daemon(data_dir: &Path) {
             return;
         };
         let mut last_ver = query_data_version(&conn);
+        let mut last_disk_fp = disk_md_fingerprint(&watch_dir);
         let mut seen_remote_seq = seq_watch.load(Ordering::Acquire);
         let mut pending_push = false;
         let mut next_retry = Instant::now();
         let mut fail_streak = 0u32;
         loop {
             std::thread::sleep(Duration::from_millis(500));
+            let cur_disk_fp = disk_md_fingerprint(&watch_dir);
+            if cur_disk_fp != last_disk_fp {
+                let _ = load_state(&watch_dir);
+                last_disk_fp = disk_md_fingerprint(&watch_dir);
+            }
             let ver = query_data_version(&conn);
             let cur_remote_seq = seq_watch.load(Ordering::Acquire);
             if ver != last_ver {
@@ -846,6 +852,7 @@ pub fn run_daemon(data_dir: &Path) {
                                 let new_seq = seq_watch.fetch_add(1, Ordering::AcqRel) + 1;
                                 seen_remote_seq = new_seq;
                                 let _ = save_state(&watch_dir, &merged);
+                                last_disk_fp = disk_md_fingerprint(&watch_dir);
                                 wp_watch.request_refresh(true);
                             }
                         }
@@ -1096,6 +1103,73 @@ mod tests {
         assert!(!resp2.contains(&id_srv.device_id));
 
         handle.stop();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn disk_md_edit_on_linux_syncs_to_peer_over_tcp() {
+        let base = std::env::temp_dir().join(format!("ram_notes_sync_md_{}", now_ms()));
+        let dir_a = base.join("a");
+        let dir_b = base.join("b");
+        let _ = std::fs::remove_dir_all(&base);
+
+        let id_a = DeviceIdentity::load_or_create(&dir_a).unwrap();
+        let id_b = DeviceIdentity::load_or_create(&dir_b).unwrap();
+        let shared = B64_STD.encode([9u8; 32]);
+        let ts = now_ms() - 30_000;
+
+        upsert_trusted_peer(
+            &dir_a,
+            &TrustedPeer {
+                device_id: id_b.device_id.clone(),
+                label: "B".into(),
+                public_key_b64: id_b.public_key_b64(),
+                shared_key_b64: shared.clone(),
+                paired_at_ms: ts,
+            },
+        );
+        upsert_trusted_peer(
+            &dir_b,
+            &TrustedPeer {
+                device_id: id_a.device_id.clone(),
+                label: "A".into(),
+                public_key_b64: id_a.public_key_b64(),
+                shared_key_b64: shared,
+                paired_at_ms: ts,
+            },
+        );
+
+        let mut initial = HotState::default();
+        initial.buckets[0].tasks.push(make_task("t_md", "Markdown Task", ts));
+        save_state(&dir_a, &initial).unwrap();
+        save_state(&dir_b, &initial).unwrap();
+
+        // Simulate user creating/editing a .md file directly on Linux disk on Device A
+        let md_dir = crate::storage::md_notes_dir(&dir_a).join("t_md");
+        std::fs::create_dir_all(&md_dir).unwrap();
+        std::fs::write(md_dir.join("linux-notes.md"), "# Edited on Linux Disk\n\nSync me!").unwrap();
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let handle = start_sync_server(port, dir_b.clone(), Arc::new(|| {})).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+
+        let local_a = load_state(&dir_a);
+        let merged_a = sync_with_peer(&dir_a, &format!("127.0.0.1:{port}"), &local_a).unwrap();
+        save_state(&dir_a, &merged_a).unwrap();
+        handle.stop();
+
+        let final_b = load_state(&dir_b);
+        let task_b = &final_b.buckets[0].tasks[0];
+        assert_eq!(task_b.md_file_name, "linux-notes.md");
+        assert_eq!(task_b.md_content, "# Edited on Linux Disk\n\nSync me!");
+        let disk_b = crate::storage::md_doc_disk_path(&dir_b, "t_md", "linux-notes.md", "Markdown Task");
+        assert_eq!(
+            std::fs::read_to_string(&disk_b).unwrap(),
+            "# Edited on Linux Disk\n\nSync me!"
+        );
+
         let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -147,52 +147,77 @@ class RamNotesDbHelper(context: Context) :
         )
     }
 
+    override fun onOpen(db: SQLiteDatabase) {
+        super.onOpen(db)
+        if (!db.isReadOnly) {
+            ensureSchemaColumns(db)
+        }
+    }
+
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         onCreate(db)
-        val alters = listOf(
-            "ALTER TABLE buckets ADD COLUMN updated_at_ms INTEGER NOT NULL DEFAULT 0",
-            "ALTER TABLE buckets ADD COLUMN name_updated_at_ms INTEGER NOT NULL DEFAULT 0",
-            "ALTER TABLE buckets ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0",
-            "ALTER TABLE buckets ADD COLUMN order_updated_at_ms INTEGER NOT NULL DEFAULT 0",
-            "ALTER TABLE tasks ADD COLUMN title_updated_at_ms INTEGER NOT NULL DEFAULT 0",
-            "ALTER TABLE tasks ADD COLUMN description_updated_at_ms INTEGER NOT NULL DEFAULT 0",
-            "ALTER TABLE tasks ADD COLUMN take_time_updated_at_ms INTEGER NOT NULL DEFAULT 0",
-            "ALTER TABLE tasks ADD COLUMN deadline_updated_at_ms INTEGER NOT NULL DEFAULT 0",
-            "ALTER TABLE tasks ADD COLUMN bucket_updated_at_ms INTEGER NOT NULL DEFAULT 0",
-            "ALTER TABLE tasks ADD COLUMN is_important INTEGER NOT NULL DEFAULT 0",
-            "ALTER TABLE tasks ADD COLUMN important_updated_at_ms INTEGER NOT NULL DEFAULT 0",
-            "ALTER TABLE tasks ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0",
-            "ALTER TABLE tasks ADD COLUMN pinned_updated_at_ms INTEGER NOT NULL DEFAULT 0",
-            "ALTER TABLE tasks ADD COLUMN md_file_name TEXT NOT NULL DEFAULT ''",
-            "ALTER TABLE tasks ADD COLUMN md_content TEXT NOT NULL DEFAULT ''",
-            "ALTER TABLE tasks ADD COLUMN md_updated_at_ms INTEGER NOT NULL DEFAULT 0",
-            "ALTER TABLE subtasks ADD COLUMN updated_at_ms INTEGER NOT NULL DEFAULT 0",
-            "ALTER TABLE subtasks ADD COLUMN title_updated_at_ms INTEGER NOT NULL DEFAULT 0",
-            "ALTER TABLE subtasks ADD COLUMN take_time_updated_at_ms INTEGER NOT NULL DEFAULT 0",
-            "ALTER TABLE subtasks ADD COLUMN done_updated_at_ms INTEGER NOT NULL DEFAULT 0",
-            "ALTER TABLE subtasks ADD COLUMN md_file_name TEXT NOT NULL DEFAULT ''",
-            "ALTER TABLE subtasks ADD COLUMN md_content TEXT NOT NULL DEFAULT ''",
-            "ALTER TABLE subtasks ADD COLUMN md_updated_at_ms INTEGER NOT NULL DEFAULT 0",
-            "ALTER TABLE trusted_peers ADD COLUMN shared_key_b64 TEXT NOT NULL DEFAULT ''"
-        )
-        for (sql in alters) {
-            try {
-                db.execSQL(sql)
-            } catch (_: Exception) {
-            }
-        }
+        ensureSchemaColumns(db)
     }
 
     override fun onDowngrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         onUpgrade(db, oldVersion, newVersion)
     }
 
-    private fun unwrapIfNeeded(raw: String): String {
-        if (!raw.startsWith("ks1:")) return raw
-        return try {
-            SyncCipher.unwrapKeyFromStorage(raw)
-        } catch (_: Exception) {
-            ""
+    private fun existingColumns(db: SQLiteDatabase, table: String): Set<String> {
+        val cols = mutableSetOf<String>()
+        db.rawQuery("PRAGMA table_info($table)", null).use { c ->
+            val nameIdx = c.getColumnIndex("name")
+            if (nameIdx >= 0) {
+                while (c.moveToNext()) {
+                    cols.add(c.getString(nameIdx))
+                }
+            }
+        }
+        return cols
+    }
+
+    private fun ensureSchemaColumns(db: SQLiteDatabase) {
+        val requiredByTable = mapOf(
+            "buckets" to listOf(
+                "updated_at_ms" to "INTEGER NOT NULL DEFAULT 0",
+                "name_updated_at_ms" to "INTEGER NOT NULL DEFAULT 0",
+                "sort_order" to "INTEGER NOT NULL DEFAULT 0",
+                "order_updated_at_ms" to "INTEGER NOT NULL DEFAULT 0"
+            ),
+            "tasks" to listOf(
+                "title_updated_at_ms" to "INTEGER NOT NULL DEFAULT 0",
+                "description_updated_at_ms" to "INTEGER NOT NULL DEFAULT 0",
+                "take_time_updated_at_ms" to "INTEGER NOT NULL DEFAULT 0",
+                "deadline_updated_at_ms" to "INTEGER NOT NULL DEFAULT 0",
+                "bucket_updated_at_ms" to "INTEGER NOT NULL DEFAULT 0",
+                "is_important" to "INTEGER NOT NULL DEFAULT 0",
+                "important_updated_at_ms" to "INTEGER NOT NULL DEFAULT 0",
+                "is_pinned" to "INTEGER NOT NULL DEFAULT 0",
+                "pinned_updated_at_ms" to "INTEGER NOT NULL DEFAULT 0",
+                "md_file_name" to "TEXT NOT NULL DEFAULT ''",
+                "md_content" to "TEXT NOT NULL DEFAULT ''",
+                "md_updated_at_ms" to "INTEGER NOT NULL DEFAULT 0"
+            ),
+            "subtasks" to listOf(
+                "updated_at_ms" to "INTEGER NOT NULL DEFAULT 0",
+                "title_updated_at_ms" to "INTEGER NOT NULL DEFAULT 0",
+                "take_time_updated_at_ms" to "INTEGER NOT NULL DEFAULT 0",
+                "done_updated_at_ms" to "INTEGER NOT NULL DEFAULT 0",
+                "md_file_name" to "TEXT NOT NULL DEFAULT ''",
+                "md_content" to "TEXT NOT NULL DEFAULT ''",
+                "md_updated_at_ms" to "INTEGER NOT NULL DEFAULT 0"
+            ),
+            "trusted_peers" to listOf(
+                "shared_key_b64" to "TEXT NOT NULL DEFAULT ''"
+            )
+        )
+        for ((table, cols) in requiredByTable) {
+            val present = existingColumns(db, table)
+            for ((col, def) in cols) {
+                if (col !in present) {
+                    db.execSQL("ALTER TABLE $table ADD COLUMN $col $def")
+                }
+            }
         }
     }
 
@@ -346,7 +371,7 @@ class RamNotesDbHelper(context: Context) :
                 val taskId = c.getString(1)
                 val sub = SubTask(
                     id = c.getString(0),
-                    title = unwrapIfNeeded(c.getString(2)),
+                    title = c.getString(2),
                     takeTimeMinutes = c.getInt(3).coerceAtLeast(1),
                     done = c.getInt(4) != 0,
                     createdAtMs = c.getLong(5),
@@ -354,8 +379,8 @@ class RamNotesDbHelper(context: Context) :
                     titleUpdatedAtMs = c.getLong(7),
                     takeTimeUpdatedAtMs = c.getLong(8),
                     doneUpdatedAtMs = c.getLong(9),
-                    mdFileName = unwrapIfNeeded(c.getString(10)),
-                    mdContent = unwrapIfNeeded(c.getString(11)),
+                    mdFileName = c.getString(10),
+                    mdContent = c.getString(11),
                     mdUpdatedAtMs = c.getLong(12)
                 )
                 subtasksByTask.getOrPut(taskId) { mutableListOf() }.add(sub)
@@ -390,8 +415,8 @@ class RamNotesDbHelper(context: Context) :
                 val bucketId = c.getString(1)
                 val task = TaskNote(
                     id = id,
-                    title = unwrapIfNeeded(c.getString(2)),
-                    description = unwrapIfNeeded(c.getString(3)),
+                    title = c.getString(2),
+                    description = c.getString(3),
                     takeTimeMinutes = c.getInt(4).coerceAtLeast(1),
                     manualTakeTime = c.getInt(5) != 0,
                     deadlineAtMs = c.getLong(6),
@@ -407,8 +432,8 @@ class RamNotesDbHelper(context: Context) :
                     importantUpdatedAtMs = c.getLong(16),
                     isPinned = c.getInt(17) != 0,
                     pinnedUpdatedAtMs = c.getLong(18),
-                    mdFileName = unwrapIfNeeded(c.getString(19)),
-                    mdContent = unwrapIfNeeded(c.getString(20)),
+                    mdFileName = c.getString(19),
+                    mdContent = c.getString(20),
                     mdUpdatedAtMs = c.getLong(21),
                     subtasks = subtasksByTask.remove(id).orEmpty(),
                     deletedSubtasks = delSubsByTask.remove(id).orEmpty()
@@ -427,7 +452,7 @@ class RamNotesDbHelper(context: Context) :
                 buckets.add(
                     TaskBucket(
                         id = id,
-                        name = unwrapIfNeeded(c.getString(1)),
+                        name = c.getString(1),
                         tasks = tasksByBucket.remove(id).orEmpty(),
                         createdAtMs = c.getLong(2),
                         updatedAtMs = c.getLong(3),
@@ -449,7 +474,7 @@ class RamNotesDbHelper(context: Context) :
         ).use { c ->
             while (c.moveToNext()) {
                 val task = try {
-                    TaskNote.fromJson(JSONObject(unwrapIfNeeded(c.getString(2))))
+                    TaskNote.fromJson(JSONObject(c.getString(2)))
                 } catch (_: Exception) {
                     null
                 } ?: continue
@@ -457,7 +482,7 @@ class RamNotesDbHelper(context: Context) :
                     DeletedTaskEntry(
                         task = task,
                         bucketId = c.getString(0),
-                        bucketName = unwrapIfNeeded(c.getString(1)),
+                        bucketName = c.getString(1),
                         deletedAtMs = c.getLong(3)
                     )
                 )
@@ -511,7 +536,7 @@ class RamNotesDbHelper(context: Context) :
                     put("sort_order", b.sortOrder)
                     put("order_updated_at_ms", b.orderUpdatedAtMs)
                 }
-                db.insert("buckets", null, bCv)
+                db.insertOrThrow("buckets", null, bCv)
 
                 for (t in b.tasks) {
                     val manual = if (t.manualTakeTime) {
@@ -545,7 +570,7 @@ class RamNotesDbHelper(context: Context) :
                         put("md_content", t.mdContent)
                         put("md_updated_at_ms", t.mdUpdatedAtMs)
                     }
-                    db.insert("tasks", null, tCv)
+                    db.insertWithOnConflict("tasks", null, tCv, SQLiteDatabase.CONFLICT_REPLACE)
 
                     for (s in t.subtasks) {
                         val sCv = ContentValues().apply {
@@ -563,7 +588,7 @@ class RamNotesDbHelper(context: Context) :
                             put("md_content", s.mdContent)
                             put("md_updated_at_ms", s.mdUpdatedAtMs)
                         }
-                        db.insert("subtasks", null, sCv)
+                        db.insertWithOnConflict("subtasks", null, sCv, SQLiteDatabase.CONFLICT_REPLACE)
                     }
 
                     for (ds in t.deletedSubtasks) {

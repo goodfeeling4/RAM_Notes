@@ -1009,4 +1009,118 @@ class RamNotesRepositoryTest {
         assertTrue(expected.exists())
         assertEquals("# Safe", expected.readText())
     }
+
+    @Test
+    fun linuxHotStateJson_withTaskAndSubtaskMarkdown_parsesMergesAndPersists() {
+        val linuxPayload = JSONObject()
+            .put("version", 4)
+            .put("theme", "ink")
+            .put(
+                "buckets",
+                JSONArray().put(
+                    JSONObject()
+                        .put("id", TaskBucket.DEFAULT_BUCKET_ID)
+                        .put("name", TaskBucket.DEFAULT_BUCKET_NAME)
+                        .put("createdAtMs", 0L)
+                        .put("updatedAtMs", nowMs + 10_000L)
+                        .put("nameUpdatedAtMs", 0L)
+                        .put(
+                            "tasks",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("id", "task_linux_md")
+                                    .put("title", "Linux Spec")
+                                    .put("description", "")
+                                    .put("takeTimeMinutes", 25)
+                                    .put("manualTakeTime", false)
+                                    .put("deadlineAtMs", nowMs + 86_400_000L)
+                                    .put("createdAtMs", nowMs)
+                                    .put("updatedAtMs", nowMs + 10_000L)
+                                    .put("titleUpdatedAtMs", nowMs)
+                                    .put("descriptionUpdatedAtMs", nowMs)
+                                    .put("takeTimeUpdatedAtMs", nowMs)
+                                    .put("deadlineUpdatedAtMs", nowMs)
+                                    .put("bucketUpdatedAtMs", nowMs)
+                                    .put("isImportant", false)
+                                    .put("importantUpdatedAtMs", nowMs)
+                                    .put("isPinned", false)
+                                    .put("pinnedUpdatedAtMs", nowMs)
+                                    .put("isSubNotesVisible", false)
+                                    .put("mdFileName", "linux-spec.md")
+                                    .put("mdContent", "# From Linux\n\nks1:not-a-key-literal")
+                                    .put("mdUpdatedAtMs", nowMs + 10_000L)
+                                    .put(
+                                        "subtasks",
+                                        JSONArray().put(
+                                            JSONObject()
+                                                .put("id", "sub_linux_md")
+                                                .put("title", "Sub Spec")
+                                                .put("takeTimeMinutes", 10)
+                                                .put("done", false)
+                                                .put("createdAtMs", nowMs)
+                                                .put("updatedAtMs", nowMs + 12_000L)
+                                                .put("titleUpdatedAtMs", nowMs)
+                                                .put("takeTimeUpdatedAtMs", nowMs)
+                                                .put("doneUpdatedAtMs", nowMs)
+                                                .put("mdFileName", "sub-linux.md")
+                                                .put("mdContent", "## Sub From Linux")
+                                                .put("mdUpdatedAtMs", nowMs + 12_000L)
+                                        )
+                                    )
+                                    .put("deletedSubtasks", JSONArray())
+                            )
+                        )
+                )
+            )
+            .put("widgetBindings", JSONObject())
+            .put("timer", RunwayTimerState.initial(25).toJson())
+            .put("deletedHistory", JSONArray())
+            .put("deletedBuckets", JSONArray())
+            .put("purgedTasks", JSONArray())
+
+        val remote = HotState.fromJson(linuxPayload)
+        val merged = repo.mergeRemoteState(remote)
+        val task = merged.orderedTasks.first { it.id == "task_linux_md" }
+        assertEquals("linux-spec.md", task.mdFileName)
+        assertEquals("# From Linux\n\nks1:not-a-key-literal", task.mdContent)
+        assertEquals("sub-linux.md", task.subtasks.first().mdFileName)
+        assertEquals("## Sub From Linux", task.subtasks.first().mdContent)
+
+        val reloaded = HotStateStore(tempDir) { nowMs }.read()
+        val reloadedTask = reloaded.orderedTasks.first { it.id == "task_linux_md" }
+        assertEquals("# From Linux\n\nks1:not-a-key-literal", reloadedTask.mdContent)
+        assertEquals("## Sub From Linux", reloadedTask.subtasks.first().mdContent)
+
+        val taskDisk = MarkdownFileStore.docDiskFile(tempDir, "task_linux_md", "linux-spec.md", "Linux Spec")
+        assertTrue(taskDisk.exists())
+        assertEquals("# From Linux\n\nks1:not-a-key-literal", taskDisk.readText())
+    }
+
+    @Test
+    fun updateTaskMarkdown_succeedsWhenBucketIdIsStale() {
+        val deadline = nowMs + 86_400_000L
+        val defaultId = repo.loadState().buckets.first().id
+        val (_, workBucket) = repo.createBucket("Work")
+        val added = repo.addTask("Moved Task", takeTimeMinutes = 25, deadlineAtMs = deadline, bucketId = defaultId)
+        val task = added.bucketById(defaultId)!!.tasks.first()
+
+        repo.updateTask(
+            taskId = task.id,
+            title = task.title,
+            description = task.description,
+            takeTimeMinutes = task.takeTimeMinutes,
+            deadlineAtMs = task.deadlineAtMs,
+            targetBucketId = workBucket.id
+        )
+
+        val afterMd = repo.updateTaskMarkdown(
+            taskId = task.id,
+            fileName = "moved.md",
+            content = "# Still saves",
+            bucketId = defaultId
+        )
+        val updatedTask = afterMd.bucketById(workBucket.id)!!.tasks.first { it.id == task.id }
+        assertEquals("moved.md", updatedTask.mdFileName)
+        assertEquals("# Still saves", updatedTask.mdContent)
+    }
 }

@@ -1,13 +1,16 @@
+use crate::crypto::sha256_hex;
 use crate::models::{
     now_ms, DeletedBucketTombstone, DeletedSubTaskTombstone, DeletedTaskEntry, HotState,
     PurgedTaskTombstone, RunwayTimerState, SubTask, TaskBucket, TaskNote, ThemePreference,
     TIMER_PRESETS_MINUTES,
 };
 use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use std::time::UNIX_EPOCH;
 
 pub const DB_FILE: &str = "ram_notes.db";
 pub const LEGACY_JSON_FILE: &str = "hot_state.json";
@@ -405,8 +408,13 @@ pub fn load_state(dir: &Path) -> HotState {
 
     let mut state = read_state_conn(&conn).unwrap_or_default();
     state.ensure_default_bucket();
-    if state.purge_expired_history(now_ms()) {
+    let expired = state.purge_expired_history(now_ms());
+    let disk_ingested = ingest_disk_md_changes(dir, &mut conn, &mut state);
+    if expired && !disk_ingested {
         let _ = write_state_conn(&mut conn, &state);
+    }
+    if disk_ingested {
+        sync_md_files_to_disk_conn(dir, Some(&conn), &state);
     }
     state
 }
@@ -416,7 +424,7 @@ pub fn save_state(dir: &Path, state: &HotState) -> std::io::Result<()> {
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
     write_state_conn(&mut conn, state)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
-    sync_md_files_to_disk(dir, state);
+    sync_md_files_to_disk_conn(dir, Some(&conn), state);
     Ok(())
 }
 
@@ -780,6 +788,183 @@ fn write_state_conn(conn: &mut Connection, state: &HotState) -> rusqlite::Result
 }
 
 const META_LOCAL_MD_LINKS_JSON: &str = "local_md_links_json";
+const META_MD_DISK_SYNC_JSON: &str = "md_disk_sync_meta_json";
+const MAX_DISK_MD_BYTES: u64 = 4 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct MdDiskRecord {
+    file_name: String,
+    content_sha256: String,
+    mtime_ms: i64,
+}
+
+fn get_meta_conn(conn: &Connection, key: &str) -> Option<String> {
+    conn.query_row(
+        "SELECT value FROM app_meta WHERE key = ?1",
+        params![key],
+        |row| row.get::<_, String>(0),
+    )
+    .ok()
+}
+
+fn set_meta_conn(conn: &Connection, key: &str, value: &str) {
+    let _ = conn.execute(
+        "INSERT INTO app_meta(key, value) VALUES(?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    );
+}
+
+fn read_external_links_conn(conn: &Connection) -> BTreeMap<String, String> {
+    get_meta_conn(conn, META_LOCAL_MD_LINKS_JSON)
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn read_md_disk_records(conn: &Connection) -> BTreeMap<String, MdDiskRecord> {
+    get_meta_conn(conn, META_MD_DISK_SYNC_JSON)
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn write_md_disk_records(conn: &Connection, records: &BTreeMap<String, MdDiskRecord>) {
+    if let Ok(json) = serde_json::to_string(records) {
+        set_meta_conn(conn, META_MD_DISK_SYNC_JSON, &json);
+    }
+}
+
+fn file_mtime_ms(path: &Path) -> i64 {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn is_md_filename(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"))
+        .unwrap_or(false)
+}
+
+fn find_newest_md_in_dir(dir: &Path, root_canon: &Path) -> Option<(String, PathBuf, i64)> {
+    let dir_canon = fs::canonicalize(dir).ok()?;
+    if !dir_canon.starts_with(root_canon) {
+        return None;
+    }
+    let entries = fs::read_dir(&dir_canon).ok()?;
+    let mut best: Option<(i64, String, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !is_md_filename(&p) {
+            continue;
+        }
+        let Ok(p_canon) = fs::canonicalize(&p) else {
+            continue;
+        };
+        if !p_canon.starts_with(&dir_canon) {
+            continue;
+        }
+        let Ok(meta) = fs::metadata(&p_canon) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() > MAX_DISK_MD_BYTES {
+            continue;
+        }
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let name = entry.file_name().to_string_lossy().to_string();
+        let replace = match &best {
+            None => true,
+            Some((best_mtime, best_name, _)) => mtime > *best_mtime || (mtime == *best_mtime && name > *best_name),
+        };
+        if replace {
+            best = Some((mtime, name, p_canon));
+        }
+    }
+    best.map(|(mtime, name, path)| (name, path, mtime))
+}
+
+/// Lightweight metadata-only fingerprint of `<data_dir>/md_notes` and linked external `.md` files.
+pub fn disk_md_fingerprint(data_dir: &Path) -> u64 {
+    let mut fp: u64 = 0xcbf29ce484222325;
+    let root = md_notes_dir(data_dir);
+    if root.exists() {
+        if let Ok(owners) = fs::read_dir(&root) {
+            let mut owner_entries: Vec<(String, PathBuf)> = owners
+                .flatten()
+                .filter_map(|e| {
+                    let p = e.path();
+                    if p.is_dir() {
+                        Some((e.file_name().to_string_lossy().to_string(), p))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            owner_entries.sort_by(|a, b| a.0.cmp(&b.0));
+            for (owner_name, owner_dir) in owner_entries {
+                if let Ok(files) = fs::read_dir(&owner_dir) {
+                    let mut file_entries: Vec<(String, PathBuf)> = files
+                        .flatten()
+                        .filter_map(|e| {
+                            let p = e.path();
+                            if p.is_file() && is_md_filename(&p) {
+                                Some((e.file_name().to_string_lossy().to_string(), p))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+                    file_entries.sort_by(|a, b| a.0.cmp(&b.0));
+                    for (fname, fpath) in file_entries {
+                        if let Ok(meta) = fs::metadata(&fpath) {
+                            let mtime = meta
+                                .modified()
+                                .ok()
+                                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                                .map(|d| d.as_millis() as u64)
+                                .unwrap_or(0);
+                            fnv1a_step(&mut fp, owner_name.as_bytes());
+                            fnv1a_step(&mut fp, fname.as_bytes());
+                            fnv1a_step(&mut fp, &meta.len().to_le_bytes());
+                            fnv1a_step(&mut fp, &mtime.to_le_bytes());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(raw_links) = get_meta(data_dir, META_LOCAL_MD_LINKS_JSON) {
+        if let Ok(links) = serde_json::from_str::<BTreeMap<String, String>>(&raw_links) {
+            for (owner_id, path_str) in links {
+                let p = Path::new(path_str.trim());
+                if let Ok(meta) = fs::metadata(p) {
+                    if meta.is_file() {
+                        let mtime = meta
+                            .modified()
+                            .ok()
+                            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                            .map(|d| d.as_millis() as u64)
+                            .unwrap_or(0);
+                        fnv1a_step(&mut fp, owner_id.as_bytes());
+                        fnv1a_step(&mut fp, path_str.as_bytes());
+                        fnv1a_step(&mut fp, &meta.len().to_le_bytes());
+                        fnv1a_step(&mut fp, &mtime.to_le_bytes());
+                    }
+                }
+            }
+        }
+    }
+    fp
+}
 
 pub fn default_md_filename(title: &str) -> String {
     let mut slug: String = title
@@ -869,29 +1054,296 @@ fn md_sync_cache() -> &'static Mutex<HashMap<PathBuf, u64>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn invalidate_md_sync_cache(data_dir: &Path) {
+    if let Ok(mut cache) = md_sync_cache().lock() {
+        cache.remove(data_dir);
+    }
+}
+
+struct MdOwnerMut<'a> {
+    owner_id: String,
+    owner_title: String,
+    md_file_name: &'a mut String,
+    md_content: &'a mut String,
+    md_updated_at_ms: &'a mut i64,
+    updated_at_ms: &'a mut i64,
+}
+
+fn ingest_owner_md_from_disk(
+    owner: MdOwnerMut<'_>,
+    root: &Path,
+    root_canon: &Path,
+    ext_links: &mut BTreeMap<String, String>,
+    ext_links_changed: &mut bool,
+    records: &mut BTreeMap<String, MdDiskRecord>,
+    records_changed: &mut bool,
+) -> Option<i64> {
+    let safe_owner = sanitize_owner_id(&owner.owner_id);
+    let cur_has_md =
+        !owner.md_content.trim().is_empty() || !owner.md_file_name.trim().is_empty();
+    let cur_sanitized = if cur_has_md {
+        sanitize_md_filename(owner.md_file_name, &owner.owner_title)
+    } else {
+        String::new()
+    };
+
+    let ext_candidate: Option<(String, PathBuf, i64)> = ext_links
+        .get(&owner.owner_id)
+        .map(|s| PathBuf::from(s.trim()))
+        .and_then(|p| {
+            let meta = fs::metadata(&p).ok()?;
+            if !meta.is_file() || meta.len() > MAX_DISK_MD_BYTES {
+                return None;
+            }
+            let mtime = file_mtime_ms(&p);
+            let fname = p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or_else(|| {
+                    if cur_has_md {
+                        cur_sanitized.clone()
+                    } else {
+                        default_md_filename(&owner.owner_title)
+                    }
+                });
+            Some((sanitize_md_filename(&fname, &owner.owner_title), p, mtime))
+        });
+
+    let local_dir = root.join(&safe_owner);
+    let local_candidate = if local_dir.exists() && root.exists() {
+        find_newest_md_in_dir(&local_dir, root_canon).map(|(fname, p, mtime)| {
+            (sanitize_md_filename(&fname, &owner.owner_title), p, mtime)
+        })
+    } else {
+        None
+    };
+
+    // If item was explicitly unlinked more recently than an old external link file, clear stale link.
+    if !cur_has_md && *owner.md_updated_at_ms > 0 {
+        if let Some((_, _, ext_mtime)) = &ext_candidate {
+            if *owner.md_updated_at_ms >= *ext_mtime {
+                ext_links.remove(&owner.owner_id);
+                *ext_links_changed = true;
+            }
+        }
+    }
+
+    let prev_rec = records.get(&owner.owner_id).cloned();
+
+    // Evaluate candidates (external link vs local md_notes mirror), picking one that changed on disk.
+    let mut candidates: Vec<(bool, String, PathBuf, i64)> = Vec::with_capacity(2);
+    if let Some((fname, path, mtime)) = ext_candidate {
+        if ext_links.contains_key(&owner.owner_id) {
+            candidates.push((true, fname, path, mtime));
+        }
+    }
+    if let Some((fname, path, mtime)) = local_candidate {
+        candidates.push((false, fname, path, mtime));
+    }
+
+    let mut chosen: Option<(String, String, String, i64)> = None;
+    for (is_external, cand_name, cand_path, cand_mtime) in candidates {
+        let Ok(disk_content) = fs::read_to_string(&cand_path) else {
+            continue;
+        };
+        let disk_sha = sha256_hex(disk_content.as_bytes());
+        let matches_sqlite = if is_external {
+            cur_has_md && disk_content == *owner.md_content
+        } else {
+            cur_has_md && disk_content == *owner.md_content && cand_name == cur_sanitized
+        };
+        if matches_sqlite {
+            if !is_external {
+                let needs_rec_update = prev_rec
+                    .as_ref()
+                    .map(|r| r.content_sha256 != disk_sha || r.file_name != cand_name)
+                    .unwrap_or(true);
+                if needs_rec_update {
+                    records.insert(
+                        owner.owner_id.clone(),
+                        MdDiskRecord {
+                            file_name: cand_name,
+                            content_sha256: disk_sha,
+                            mtime_ms: cand_mtime,
+                        },
+                    );
+                    *records_changed = true;
+                }
+            }
+            continue;
+        }
+
+        let disk_edited = match &prev_rec {
+            Some(rec) => {
+                if is_external {
+                    disk_sha != rec.content_sha256
+                } else {
+                    disk_sha != rec.content_sha256 || cand_name != rec.file_name
+                }
+            }
+            None => !cur_has_md || *owner.md_updated_at_ms == 0 || cand_mtime > *owner.md_updated_at_ms,
+        };
+        if !disk_edited {
+            continue;
+        }
+        if !cur_has_md && *owner.md_updated_at_ms > 0 && cand_mtime <= *owner.md_updated_at_ms {
+            continue;
+        }
+
+        let resolved_name = if is_external && cur_has_md {
+            cur_sanitized.clone()
+        } else {
+            cand_name
+        };
+        let replace = match &chosen {
+            None => true,
+            Some((_, _, _, best_mtime)) => cand_mtime > *best_mtime,
+        };
+        if replace {
+            chosen = Some((resolved_name, disk_content, disk_sha, cand_mtime));
+        }
+    }
+
+    let (new_name, new_content, new_sha, new_mtime) = chosen?;
+    let ts = new_mtime
+        .max(owner.md_updated_at_ms.saturating_add(1))
+        .max(1);
+    *owner.md_file_name = new_name.clone();
+    *owner.md_content = new_content;
+    *owner.md_updated_at_ms = ts;
+    *owner.updated_at_ms = (*owner.updated_at_ms).max(ts);
+    records.insert(
+        owner.owner_id,
+        MdDiskRecord {
+            file_name: new_name,
+            content_sha256: new_sha,
+            mtime_ms: new_mtime,
+        },
+    );
+    *records_changed = true;
+    Some(ts)
+}
+
+fn ingest_disk_md_changes(dir: &Path, conn: &mut Connection, state: &mut HotState) -> bool {
+    let root = md_notes_dir(dir);
+    let mut ext_links = read_external_links_conn(conn);
+    if !root.exists() && ext_links.is_empty() {
+        return false;
+    }
+    let root_canon = if root.exists() {
+        fs::canonicalize(&root).unwrap_or_else(|_| root.clone())
+    } else {
+        root.clone()
+    };
+
+    let mut records = read_md_disk_records(conn);
+    let mut records_changed = false;
+    let mut ext_links_changed = false;
+    let mut state_changed = false;
+    let mut touched_buckets = Vec::<String>::new();
+
+    for bucket in &mut state.buckets {
+        let mut bucket_ts: Option<i64> = None;
+        for task in &mut bucket.tasks {
+            if let Some(ts) = ingest_owner_md_from_disk(
+                MdOwnerMut {
+                    owner_id: task.id.clone(),
+                    owner_title: task.title.clone(),
+                    md_file_name: &mut task.md_file_name,
+                    md_content: &mut task.md_content,
+                    md_updated_at_ms: &mut task.md_updated_at_ms,
+                    updated_at_ms: &mut task.updated_at_ms,
+                },
+                &root,
+                &root_canon,
+                &mut ext_links,
+                &mut ext_links_changed,
+                &mut records,
+                &mut records_changed,
+            ) {
+                state_changed = true;
+                bucket_ts = Some(bucket_ts.map_or(ts, |b| b.max(ts)));
+            }
+            for sub in &mut task.subtasks {
+                if let Some(ts) = ingest_owner_md_from_disk(
+                    MdOwnerMut {
+                        owner_id: sub.id.clone(),
+                        owner_title: sub.title.clone(),
+                        md_file_name: &mut sub.md_file_name,
+                        md_content: &mut sub.md_content,
+                        md_updated_at_ms: &mut sub.md_updated_at_ms,
+                        updated_at_ms: &mut sub.updated_at_ms,
+                    },
+                    &root,
+                    &root_canon,
+                    &mut ext_links,
+                    &mut ext_links_changed,
+                    &mut records,
+                    &mut records_changed,
+                ) {
+                    state_changed = true;
+                    task.updated_at_ms = task.updated_at_ms.max(ts);
+                    bucket_ts = Some(bucket_ts.map_or(ts, |b| b.max(ts)));
+                }
+            }
+        }
+        if let Some(ts) = bucket_ts {
+            bucket.updated_at_ms = bucket.updated_at_ms.max(ts);
+            touched_buckets.push(bucket.id.clone());
+        }
+    }
+
+    if !touched_buckets.is_empty() {
+        state
+            .deleted_buckets
+            .retain(|db| !touched_buckets.iter().any(|bid| bid == &db.id));
+    }
+
+    if state_changed {
+        invalidate_md_sync_cache(dir);
+        let _ = write_state_conn(conn, state);
+    }
+    if ext_links_changed {
+        if let Ok(json) = serde_json::to_string(&ext_links) {
+            set_meta_conn(conn, META_LOCAL_MD_LINKS_JSON, &json);
+        }
+    }
+    if records_changed {
+        write_md_disk_records(conn, &records);
+    }
+    state_changed
+}
+
+#[allow(dead_code)]
 pub fn sync_md_files_to_disk(data_dir: &Path, state: &HotState) {
+    let conn = open_db(data_dir).ok();
+    sync_md_files_to_disk_conn(data_dir, conn.as_ref(), state);
+}
+
+fn sync_md_files_to_disk_conn(data_dir: &Path, conn: Option<&Connection>, state: &HotState) {
     let root = md_notes_dir(data_dir);
-    let mut active_owners = BTreeMap::<String, (String, String)>::new();
+    let mut active_owners = BTreeMap::<String, (String, String, String)>::new();
     for b in &state.buckets {
         for t in &b.tasks {
             if t.has_markdown() {
                 let safe_owner = sanitize_owner_id(&t.id);
                 let name = sanitize_md_filename(&t.md_file_name, &t.title);
-                active_owners.insert(safe_owner, (name, t.md_content.clone()));
+                active_owners.insert(safe_owner, (t.id.clone(), name, t.md_content.clone()));
             }
             for s in &t.subtasks {
                 if s.has_markdown() {
                     let safe_owner = sanitize_owner_id(&s.id);
                     let name = sanitize_md_filename(&s.md_file_name, &s.title);
-                    active_owners.insert(safe_owner, (name, s.md_content.clone()));
+                    active_owners.insert(safe_owner, (s.id.clone(), name, s.md_content.clone()));
                 }
             }
         }
     }
 
     let mut fp: u64 = 0xcbf29ce484222325;
-    for (owner, (name, content)) in &active_owners {
-        fnv1a_step(&mut fp, owner.as_bytes());
+    for (safe_owner, (_, name, content)) in &active_owners {
+        fnv1a_step(&mut fp, safe_owner.as_bytes());
         fnv1a_step(&mut fp, name.as_bytes());
         fnv1a_step(&mut fp, content.as_bytes());
     }
@@ -919,7 +1371,11 @@ pub fn sync_md_files_to_disk(data_dir: &Path, state: &HotState) {
         }
     }
 
-    for (safe_owner, (file_name, content)) in &active_owners {
+    let ext_links = conn.map(read_external_links_conn).unwrap_or_default();
+    let mut records = conn.map(read_md_disk_records).unwrap_or_default();
+    let mut next_records = BTreeMap::<String, MdDiskRecord>::new();
+
+    for (safe_owner, (raw_owner_id, file_name, content)) in &active_owners {
         let dir = root.join(safe_owner);
         let _ = fs::create_dir_all(&dir);
         set_unix_mode(&dir, 0o700);
@@ -932,12 +1388,7 @@ pub fn sync_md_files_to_disk(data_dir: &Path, state: &HotState) {
         if let Ok(entries) = fs::read_dir(&dir) {
             for entry in entries.flatten() {
                 let p = entry.path();
-                let is_md_file = p.is_file()
-                    && p.extension()
-                        .and_then(|e| e.to_str())
-                        .map(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"))
-                        .unwrap_or(false);
-                if is_md_file && p != target {
+                if p.is_file() && is_md_filename(&p) && p != target {
                     let _ = fs::remove_file(p);
                 }
             }
@@ -949,6 +1400,34 @@ pub fn sync_md_files_to_disk(data_dir: &Path, state: &HotState) {
             let _ = fs::write(&target, content.as_bytes());
         }
         set_unix_mode(&target, 0o600);
+
+        if let Some(ext_path_str) = ext_links.get(raw_owner_id) {
+            let ext_path = Path::new(ext_path_str.trim());
+            if ext_path.is_file() {
+                let ext_needs_write = fs::read_to_string(ext_path)
+                    .map(|cur| cur != *content)
+                    .unwrap_or(false);
+                if ext_needs_write {
+                    let _ = fs::write(ext_path, content.as_bytes());
+                }
+            }
+        }
+
+        next_records.insert(
+            raw_owner_id.clone(),
+            MdDiskRecord {
+                file_name: file_name.clone(),
+                content_sha256: sha256_hex(content.as_bytes()),
+                mtime_ms: file_mtime_ms(&target),
+            },
+        );
+    }
+
+    if let Some(c) = conn {
+        if next_records != records {
+            records = next_records;
+            write_md_disk_records(c, &records);
+        }
     }
 
     if let Ok(mut cache) = md_sync_cache().lock() {
@@ -1018,6 +1497,84 @@ mod tests {
         let conn = open_db(&dir).unwrap();
         let ver: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(ver, SCHEMA_VERSION);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disk_md_edits_and_new_files_ingest_into_sqlite_and_survive_remote_merge() {
+        let dir = std::env::temp_dir().join(format!("ram_notes_disk_md_sync_{}", now_ms()));
+        let _ = fs::remove_dir_all(&dir);
+
+        let ts = now_ms() - 60_000;
+        let mut st = HotState::default();
+        st.buckets[0].tasks.push(TaskNote {
+            id: "task_1".into(),
+            title: "Task One".into(),
+            take_time_minutes: 25,
+            deadline_at_ms: ts + 86_400_000,
+            created_at_ms: ts,
+            updated_at_ms: ts,
+            subtasks: vec![SubTask {
+                id: "sub_1".into(),
+                title: "Sub One".into(),
+                take_time_minutes: 10,
+                done: false,
+                created_at_ms: ts,
+                updated_at_ms: ts,
+                md_file_name: "sub.md".into(),
+                md_content: "# Initial Sub".into(),
+                md_updated_at_ms: ts,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        save_state(&dir, &st).unwrap();
+        let fp_before = disk_md_fingerprint(&dir);
+
+        // 1) Drop a brand-new .md file into md_notes/task_1/ and edit + rename sub_1's .md file
+        let task_dir = md_notes_dir(&dir).join("task_1");
+        fs::create_dir_all(&task_dir).unwrap();
+        fs::write(task_dir.join("spec.md"), "# From Linux Disk\n\n- [ ] Item").unwrap();
+
+        let sub_dir = md_notes_dir(&dir).join("sub_1");
+        fs::remove_file(sub_dir.join("sub.md")).unwrap();
+        fs::write(sub_dir.join("renamed-sub.md"), "# Edited Sub on Disk").unwrap();
+
+        assert_ne!(disk_md_fingerprint(&dir), fp_before);
+
+        let reloaded = load_state(&dir);
+        let t = &reloaded.buckets[0].tasks[0];
+        assert_eq!(t.md_file_name, "spec.md");
+        assert_eq!(t.md_content, "# From Linux Disk\n\n- [ ] Item");
+        assert!(t.md_updated_at_ms > 0);
+        assert_eq!(t.subtasks[0].md_file_name, "renamed-sub.md");
+        assert_eq!(t.subtasks[0].md_content, "# Edited Sub on Disk");
+        assert!(t.subtasks[0].md_updated_at_ms > ts);
+
+        // 2) External linked .md file edits ingest on load_state and update on save_state
+        let ext_file = dir.join("external_note.md");
+        fs::write(&ext_file, "# External Linked Content").unwrap();
+        set_external_md_link(&dir, "task_1", Some(&ext_file));
+        let after_ext = load_state(&dir);
+        assert_eq!(after_ext.buckets[0].tasks[0].md_file_name, "spec.md");
+        assert_eq!(after_ext.buckets[0].tasks[0].md_content, "# External Linked Content");
+
+        // 3) Newer remote update saved via save_state overwrites both md_notes and ext_file
+        let mut newer = after_ext.clone();
+        let remote_ts = newer.buckets[0].tasks[0].md_updated_at_ms + 50_000;
+        newer.update_task_markdown(
+            TaskBucket::DEFAULT_ID,
+            "task_1",
+            "from-android.md".into(),
+            "# From Android Sync".into(),
+            remote_ts,
+        );
+        save_state(&dir, &newer).unwrap();
+        let after_remote = load_state(&dir);
+        assert_eq!(after_remote.buckets[0].tasks[0].md_file_name, "from-android.md");
+        assert_eq!(after_remote.buckets[0].tasks[0].md_content, "# From Android Sync");
+        assert_eq!(fs::read_to_string(&ext_file).unwrap(), "# From Android Sync");
 
         let _ = fs::remove_dir_all(&dir);
     }
