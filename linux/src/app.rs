@@ -31,7 +31,7 @@ struct AppCtx {
 
 pub fn run(start_timer_only: bool) {
     let app = Application::builder()
-        .application_id("com.ramnotes.linux")
+        .application_id(crate::install::APP_ID)
         .build();
 
     app.connect_activate(move |app| {
@@ -60,6 +60,7 @@ pub fn run(start_timer_only: bool) {
         let main_window = ApplicationWindow::builder()
             .application(app)
             .title("RAM-Notes")
+            .icon_name(crate::install::APP_ID)
             .default_width(1080)
             .default_height(660)
             .build();

@@ -1,0 +1,13 @@
+[Unit]
+Description=RAM-Notes Unified Daemon (LAN Sync + Native Wallpaper + Lock/Logout Privacy)
+After=network.target graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=@BIN_PATH@ --daemon
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target default.target

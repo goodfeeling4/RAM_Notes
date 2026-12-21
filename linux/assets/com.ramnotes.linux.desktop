@@ -1,0 +1,18 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=RAM-Notes
+GenericName=Sticky Task Buckets & Focus Timer
+Comment=Low-RAM, ADHD-friendly sticky task buckets, Markdown notes, and focus timer
+Exec=@BIN_PATH@
+Icon=com.ramnotes.linux
+Terminal=false
+Categories=Utility;
+Keywords=notes;sticky;tasks;todo;timer;adhd;markdown;ram-notes;ramnotes;hram;
+StartupNotify=true
+StartupWMClass=com.ramnotes.linux
+Actions=timer;
+
+[Desktop Action timer]
+Name=Open Focus Timer
+Exec=@BIN_PATH@ --timer
