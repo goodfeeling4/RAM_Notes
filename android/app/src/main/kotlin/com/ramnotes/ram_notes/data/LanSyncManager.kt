@@ -36,6 +36,7 @@ import kotlin.math.abs
 object LanSyncManager {
     const val DEFAULT_SYNC_PORT = 47474
     private const val TAG = "RamNotesSyncGate"
+    private const val API_LOG_TAG = "apilogs"
     const val SYNC_PREFS_NAME = "ram_notes_sync"
     const val KEY_AUTO_SYNC_ENABLED = "auto_sync_enabled"
     const val KEY_LAST_PEER = "last_peer"
@@ -69,6 +70,45 @@ object LanSyncManager {
     fun isServerRunning(): Boolean = running.get()
 
     fun getGateState(): SyncGateState = connectionGate.currentState()
+
+    private fun formatApiUrl(hostPort: String, path: String): String {
+        val cleanHostPort = hostPort.trim().ifEmpty { "unknown" }
+        val cleanPath = if (path.startsWith('/')) path else "/$path"
+        return "http://$cleanHostPort$cleanPath"
+    }
+
+    private fun logApiRequesting(
+        method: String,
+        path: String,
+        target: String,
+        phase: String,
+        detail: String? = null
+    ) {
+        val suffix = detail?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+        val url = formatApiUrl(target, path)
+        Log.i(API_LOG_TAG, "apilogs requesting $method $url $phase$suffix")
+    }
+
+    private fun logApiListening(
+        event: String,
+        detail: String? = null
+    ) {
+        val suffix = detail?.takeIf { it.isNotBlank() }?.let { " $it" }.orEmpty()
+        Log.i(API_LOG_TAG, "apilogs listening $event$suffix")
+    }
+
+    private fun logApiReceiving(
+        method: String,
+        path: String,
+        localTarget: String,
+        remote: String,
+        status: String,
+        detail: String? = null
+    ) {
+        val suffix = detail?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+        val url = formatApiUrl(localTarget, path)
+        Log.i(API_LOG_TAG, "apilogs listening receiving $method $url from=$remote status=$status$suffix")
+    }
 
     fun initConnectionGate(context: Context) {
         if (!gateInitialized.compareAndSet(false, true)) return
@@ -204,6 +244,8 @@ object LanSyncManager {
     }
 
     fun checkHealthOnce(host: String, port: Int): Boolean {
+        val target = "$host:$port"
+        logApiRequesting("GET", "/health", target, "START")
         return try {
             Socket().use { sock ->
                 sock.connect(InetSocketAddress(host, port), HEALTH_CONNECT_TIMEOUT_MS)
@@ -219,24 +261,37 @@ object LanSyncManager {
                     sock.getInputStream(),
                     16 * 1024,
                     System.currentTimeMillis() + HEALTH_READ_TIMEOUT_MS + 500L
-                ) ?: return false
+                ) ?: run {
+                    logApiRequesting("GET", "/health", target, "FAIL", "empty or timeout")
+                    return false
+                }
                 val sep = findHeaderEnd(rawBytes)
-                if (sep < 0) return false
+                if (sep < 0) {
+                    logApiRequesting("GET", "/health", target, "FAIL", "invalid headers")
+                    return false
+                }
                 val rawHeaders = String(rawBytes, 0, sep, StandardCharsets.US_ASCII)
                 val statusLine = rawHeaders.lines().firstOrNull().orEmpty()
-                if (!statusLine.contains(" 200 ")) return false
+                if (!statusLine.contains(" 200 ")) {
+                    logApiRequesting("GET", "/health", target, "FAIL", "status=$statusLine")
+                    return false
+                }
                 val bodyStr = String(rawBytes, sep + 4, rawBytes.size - (sep + 4), StandardCharsets.UTF_8)
                 val json = JSONObject(bodyStr)
-                json.optBoolean("ok", false) && json.optString("app") == "ram-notes"
+                val ok = json.optBoolean("ok", false) && json.optString("app") == "ram-notes"
+                logApiRequesting("GET", "/health", target, if (ok) "DONE" else "FAIL", "status=$statusLine ok=$ok")
+                ok
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            logApiRequesting("GET", "/health", target, "FAIL", e.message ?: e.javaClass.simpleName)
             false
         }
     }
 
     private fun probeHealthWithRetry(host: String, port: Int): Boolean {
+        val url = formatApiUrl("$host:$port", "/health")
         val first = checkHealthOnce(host, port)
-        Log.i(TAG, "GET /health $host:$port (attempt 1) -> ok=$first")
+        Log.i(TAG, "GET $url (attempt 1) -> ok=$first")
         if (first) return true
         try {
             Thread.sleep(HEALTH_RETRY_DELAY_MS)
@@ -245,7 +300,7 @@ object LanSyncManager {
             return false
         }
         val second = checkHealthOnce(host, port)
-        Log.i(TAG, "GET /health $host:$port (attempt 2) -> ok=$second")
+        Log.i(TAG, "GET $url (attempt 2) -> ok=$second")
         return second
     }
 
@@ -357,6 +412,7 @@ object LanSyncManager {
                 val ss = ServerSocket(port)
                 serverSocket = ss
                 running.set(true)
+                logApiListening("START", "port=$port")
                 while (running.get()) {
                     val client = try {
                         ss.accept()
@@ -364,6 +420,8 @@ object LanSyncManager {
                         break
                     }
                     if (activeConnections.get() >= MAX_ACTIVE_CONNS) {
+                        val remote = client.inetAddress?.hostAddress ?: "unknown"
+                        logApiReceiving("ANY", "*", remote, "503 Service Unavailable", "busy")
                         try {
                             writeHttpJson(client, "503 Service Unavailable", """{"error":"busy"}""", sign = false)
                         } catch (_: Exception) {
@@ -382,9 +440,11 @@ object LanSyncManager {
                     }
                 }
             } catch (e: Exception) {
+                logApiListening("ERROR", "port=$port err=${e.message}")
                 onError(e.message ?: "Failed to start sync server")
             } finally {
                 running.set(false)
+                logApiListening("STOP", "port=$port")
                 try {
                     serverSocket?.close()
                 } catch (_: Exception) {
@@ -438,6 +498,10 @@ object LanSyncManager {
     ) {
         socket.use { sock ->
             sock.soTimeout = 5000
+            val remote = sock.inetAddress?.hostAddress ?: "unknown"
+            val localHost = sock.localAddress?.hostAddress?.takeIf { it.isNotBlank() } ?: detectLocalIpAddress()
+            val localPort = sock.localPort.takeIf { it > 0 } ?: DEFAULT_SYNC_PORT
+            val localTarget = "$localHost:$localPort"
             val deadlineMs = System.currentTimeMillis() + 10_000L
             val input = BufferedInputStream(sock.getInputStream())
             val requestLine = readLineAscii(input, deadlineMs) ?: return
@@ -450,11 +514,13 @@ object LanSyncManager {
             var contentLength = 0
             while (true) {
                 val header = readLineAscii(input, deadlineMs) ?: run {
+                    logApiReceiving(method, path, localTarget, remote, "400 Bad Request", "header too large or timed out")
                     writeHttpJson(sock, "400 Bad Request", """{"error":"header too large or timed out"}""", sign = false)
                     return
                 }
                 if (header.isEmpty()) break
                 if (headers.size >= MAX_HEADER_COUNT) {
+                    logApiReceiving(method, path, localTarget, remote, "400 Bad Request", "too many headers")
                     writeHttpJson(sock, "400 Bad Request", """{"error":"too many headers"}""", sign = false)
                     return
                 }
@@ -471,44 +537,53 @@ object LanSyncManager {
 
             when {
                 method == "GET" && path == "/health" -> {
+                    logApiReceiving("GET", "/health", localTarget, remote, "200 OK")
                     writeHttpJson(sock, "200 OK", """{"ok":true,"app":"ram-notes"}""", sign = false)
                 }
                 method == "GET" && path == "/state" -> {
                     val (err, peerPair) = verifyIncomingHeaders(headers, ByteArray(0), repo)
                     if (err != null || peerPair == null) {
+                        logApiReceiving("GET", "/state", localTarget, remote, "401 Unauthorized", err)
                         writeHttpJson(sock, "401 Unauthorized", """{"error":"$err"}""", sign = false)
                         return
                     }
                     val sharedKey = peerPair.second
                     if (sharedKey.isEmpty()) {
+                        logApiReceiving("GET", "/state", localTarget, remote, "401 Unauthorized", "shared key required")
                         writeHttpJson(sock, "401 Unauthorized", """{"error":"shared key required"}""", sign = false)
                         return
                     }
                     val jsonBytes = repo.loadState().toJson().toString().toByteArray(StandardCharsets.UTF_8)
+                    logApiReceiving("GET", "/state", localTarget, remote, "200 OK", "peer=${peerPair.first} bytes=${jsonBytes.size}")
                     writeHttpEncrypted(sock, "200 OK", jsonBytes, encKey = sharedKey)
                 }
                 method == "POST" && path == "/sync" -> {
                     if (contentLength <= 0 || contentLength > MAX_SYNC_BODY_BYTES) {
+                        logApiReceiving("POST", "/sync", localTarget, remote, "400 Bad Request", "invalid body size")
                         writeHttpJson(sock, "400 Bad Request", """{"error":"invalid body size"}""", sign = false)
                         return
                     }
                     val bodyBytes = readExact(input, contentLength, deadlineMs) ?: run {
+                        logApiReceiving("POST", "/sync", localTarget, remote, "400 Bad Request", "incomplete body")
                         writeHttpJson(sock, "400 Bad Request", """{"error":"incomplete body"}""", sign = false)
                         return
                     }
                     val (err, peerPair) = verifyIncomingHeaders(headers, bodyBytes, repo)
                     if (err != null || peerPair == null) {
+                        logApiReceiving("POST", "/sync", localTarget, remote, "401 Unauthorized", err)
                         writeHttpJson(sock, "401 Unauthorized", """{"error":"$err"}""", sign = false)
                         return
                     }
                     val sharedKey = peerPair.second
                     if (sharedKey.isEmpty()) {
+                        logApiReceiving("POST", "/sync", localTarget, remote, "401 Unauthorized", "shared key required")
                         writeHttpJson(sock, "401 Unauthorized", """{"error":"shared key required"}""", sign = false)
                         return
                     }
                     val reqNonce = headers["x-sync-nonce"].orEmpty()
                     val iv = headers["x-sync-iv"].orEmpty()
                     if (headers["x-sync-enc"] != "aes-256-gcm" || iv.isEmpty()) {
+                        logApiReceiving("POST", "/sync", localTarget, remote, "401 Unauthorized", "encryption required")
                         writeHttpJson(sock, "401 Unauthorized", """{"error":"encryption required"}""", sign = false)
                         return
                     }
@@ -520,21 +595,31 @@ object LanSyncManager {
                         )
                         SyncCipher.decryptAesGcm(msgKey, iv, bodyBytes)
                     } catch (_: Exception) {
+                        logApiReceiving("POST", "/sync", localTarget, remote, "401 Unauthorized", "decryption failed")
                         writeHttpJson(sock, "401 Unauthorized", """{"error":"decryption failed"}""", sign = false)
                         return
                     }
 
-                    val remote = try {
+                    val remoteState = try {
                         HotState.fromJson(JSONObject(String(plaintextBytes, StandardCharsets.UTF_8)))
                     } catch (_: Exception) {
+                        logApiReceiving("POST", "/sync", localTarget, remote, "400 Bad Request", "invalid json")
                         writeHttpJson(sock, "400 Bad Request", """{"error":"invalid json"}""", sign = false)
                         return
                     }
-                    val merged = repo.mergeRemoteState(remote)
+                    val merged = repo.mergeRemoteState(remoteState)
                     repo.setMeta("last_sync_peer_id", peerPair.first)
                     connectionGate.onSyncSucceeded()
                     onMerged()
                     val respPlain = merged.toJson().toString().toByteArray(StandardCharsets.UTF_8)
+                    logApiReceiving(
+                        "POST",
+                        "/sync",
+                        localTarget,
+                        remote,
+                        "200 OK",
+                        "peer=${peerPair.first} reqBytes=$contentLength respBytes=${respPlain.size}"
+                    )
                     writeHttpEncrypted(
                         sock,
                         "200 OK",
@@ -543,6 +628,7 @@ object LanSyncManager {
                     )
                 }
                 else -> {
+                    logApiReceiving(method, path, localTarget, remote, "404 Not Found")
                     writeHttpJson(sock, "404 Not Found", """{"error":"not found"}""", sign = false)
                 }
             }
@@ -598,7 +684,10 @@ object LanSyncManager {
             return
         }
         val res = syncWithPeer(peer, repo, context = appCtx)
-        Log.i(TAG, "Auto-sync $peer -> ok=${res.isSuccess} gate=${connectionGate.currentState()}")
+        Log.i(
+            TAG,
+            "Auto-sync POST ${formatApiUrl("$host:$port", "/sync")} -> ok=${res.isSuccess} gate=${connectionGate.currentState()}"
+        )
     }
 
     fun pairWithQrUri(
@@ -655,6 +744,8 @@ object LanSyncManager {
 
             val (pairIv, pairCt) = SyncCipher.encryptAesGcm(pairKeyB64, reqJson)
 
+            val pairTarget = "$host:$port"
+            logApiRequesting("POST", "/pair", pairTarget, "START", "bytes=${pairCt.size}")
             Socket().use { sock ->
                 sock.connect(InetSocketAddress(host, port), 4000)
                 sock.soTimeout = 5000
@@ -675,21 +766,32 @@ object LanSyncManager {
                     sock.getInputStream(),
                     MAX_SYNC_BODY_BYTES + 64 * 1024,
                     System.currentTimeMillis() + 10_000L
-                ) ?: return Result.failure(IllegalStateException("Pair response exceeded size or timeout"))
+                ) ?: run {
+                    logApiRequesting("POST", "/pair", pairTarget, "FAIL", "response exceeded size or timeout")
+                    return Result.failure(IllegalStateException("Pair response exceeded size or timeout"))
+                }
                 val sep = findHeaderEnd(rawBytes)
-                if (sep < 0) return Result.failure(IllegalStateException("Invalid pair response"))
+                if (sep < 0) {
+                    logApiRequesting("POST", "/pair", pairTarget, "FAIL", "invalid pair response")
+                    return Result.failure(IllegalStateException("Invalid pair response"))
+                }
                 val rawHeaders = String(rawBytes, 0, sep, StandardCharsets.US_ASCII)
                 val statusLine = rawHeaders.lines().firstOrNull().orEmpty()
                 val bodyBytes = rawBytes.copyOfRange(sep + 4, rawBytes.size)
                 if (!statusLine.contains(" 200 ")) {
+                    logApiRequesting("POST", "/pair", pairTarget, "FAIL", "status=$statusLine")
                     return Result.failure(
                         IllegalStateException("Pair rejected: $statusLine ${String(bodyBytes, StandardCharsets.UTF_8)}")
                     )
                 }
                 val respHeaders = parseHeaders(rawHeaders)
                 val respTs = respHeaders["x-sync-ts"]?.toLongOrNull()
-                    ?: return Result.failure(SecurityException("Missing pair response timestamp"))
+                    ?: run {
+                        logApiRequesting("POST", "/pair", pairTarget, "FAIL", "missing pair timestamp")
+                        return Result.failure(SecurityException("Missing pair response timestamp"))
+                    }
                 if (abs(System.currentTimeMillis() - respTs) > DeviceIdentity.MAX_CLOCK_SKEW_MS) {
+                    logApiRequesting("POST", "/pair", pairTarget, "FAIL", "timestamp out of window")
                     return Result.failure(SecurityException("Pair response timestamp out of window"))
                 }
                 val respNonce = respHeaders["x-sync-nonce"].orEmpty()
@@ -697,12 +799,15 @@ object LanSyncManager {
                 if (!checkAndRecordNonce(respNonce, respNow) ||
                     !repo.checkAndRecordNonce(respNonce, respNow, DeviceIdentity.MAX_CLOCK_SKEW_MS * 2)
                 ) {
+                    logApiRequesting("POST", "/pair", pairTarget, "FAIL", "replayed nonce")
                     return Result.failure(SecurityException("Replayed pair response nonce"))
                 }
                 val respSig = respHeaders["x-sync-sig"].orEmpty()
                 if (!DeviceIdentity.verifySignature(peerPubStd, respTs, respNonce, bodyBytes, respSig)) {
+                    logApiRequesting("POST", "/pair", pairTarget, "FAIL", "invalid laptop signature")
                     return Result.failure(SecurityException("Invalid laptop signature"))
                 }
+                logApiRequesting("POST", "/pair", pairTarget, "DONE", "status=$statusLine peer=$peerId")
             }
 
             repo.upsertTrustedPeer(
@@ -717,8 +822,14 @@ object LanSyncManager {
             repo.setMeta("last_sync_peer_id", peerId)
             repo.setMeta("peer_id_for:$host:$port", peerId)
             connectionGate.onSyncSucceeded()
+            Log.i(TAG, "POST ${formatApiUrl("$host:$port", "/pair")} -> ok=true gate=${connectionGate.currentState()}")
             Result.success("$host:$port")
         } catch (e: Exception) {
+            val parsedUri = runCatching { Uri.parse(uriStr.trim()) }.getOrNull()
+            val errHost = parsedUri?.host.orEmpty()
+            val errPort = parsedUri?.port?.takeIf { it > 0 } ?: DEFAULT_SYNC_PORT
+            val errTarget = if (errHost.isNotBlank()) "$errHost:$errPort" else ""
+            logApiRequesting("POST", "/pair", errTarget, "FAIL", e.message ?: e.javaClass.simpleName)
             Result.failure(e)
         }
     }
@@ -741,6 +852,10 @@ object LanSyncManager {
         } else {
             connectionGate.onSyncFailed()
         }
+        Log.i(
+            TAG,
+            "Sync POST ${formatApiUrl("$host:$port", "/sync")} -> ok=${res.isSuccess} gate=${connectionGate.currentState()}"
+        )
         return res
     }
 
@@ -779,6 +894,7 @@ object LanSyncManager {
             val sig = DeviceIdentity.signPayload(tsMs, nonce, wireBody)
             val myId = DeviceIdentity.getDeviceId()
 
+            logApiRequesting("POST", "/sync", peerAddrKey, "START", "bytes=${wireBody.size}")
             Socket().use { sock ->
                 sock.connect(InetSocketAddress(host, port), 5000)
                 sock.soTimeout = 5000
@@ -801,53 +917,71 @@ object LanSyncManager {
                     sock.getInputStream(),
                     MAX_SYNC_BODY_BYTES + 64 * 1024,
                     System.currentTimeMillis() + 10_000L
-                ) ?: return Result.failure(IllegalStateException("Peer response exceeded size or timeout"))
+                ) ?: run {
+                    logApiRequesting("POST", "/sync", peerAddrKey, "FAIL", "response exceeded size or timeout")
+                    return Result.failure(IllegalStateException("Peer response exceeded size or timeout"))
+                }
                 val sep = findHeaderEnd(rawBytes)
                 if (sep < 0) {
+                    logApiRequesting("POST", "/sync", peerAddrKey, "FAIL", "invalid HTTP response")
                     return Result.failure(IllegalStateException("Invalid HTTP response"))
                 }
                 val rawHeaders = String(rawBytes, 0, sep, StandardCharsets.US_ASCII)
                 val statusLine = rawHeaders.lines().firstOrNull().orEmpty()
                 val bodyBytes = rawBytes.copyOfRange(sep + 4, rawBytes.size)
                 if (!statusLine.contains(" 200 ")) {
+                    logApiRequesting("POST", "/sync", peerAddrKey, "FAIL", "status=$statusLine")
                     return Result.failure(SecurityException("Sync rejected ($statusLine)"))
                 }
 
                 val respHeaders = parseHeaders(rawHeaders)
                 val peerId = respHeaders["x-device-id"].orEmpty()
                 if (boundPeerId != null && peerId != boundPeerId) {
+                    logApiRequesting("POST", "/sync", peerAddrKey, "FAIL", "peer device mismatch")
                     return Result.failure(SecurityException("Peer device mismatch (scan QR to pair)"))
                 }
                 if (expectedPeerId != null && peerId.isNotEmpty() && peerId != expectedPeerId &&
                     repo.getTrustedPeerKeys(peerId) == null
                 ) {
+                    logApiRequesting("POST", "/sync", peerAddrKey, "FAIL", "peer device mismatch")
                     return Result.failure(SecurityException("Peer device mismatch (scan QR to pair)"))
                 }
                 val respTs = respHeaders["x-sync-ts"]?.toLongOrNull()
-                    ?: return Result.failure(SecurityException("Missing peer timestamp"))
+                    ?: run {
+                        logApiRequesting("POST", "/sync", peerAddrKey, "FAIL", "missing peer timestamp")
+                        return Result.failure(SecurityException("Missing peer timestamp"))
+                    }
                 val respNow = System.currentTimeMillis()
                 if (abs(respNow - respTs) > DeviceIdentity.MAX_CLOCK_SKEW_MS) {
+                    logApiRequesting("POST", "/sync", peerAddrKey, "FAIL", "peer timestamp out of window")
                     return Result.failure(SecurityException("Peer timestamp out of window"))
                 }
                 val respNonce = respHeaders["x-sync-nonce"].orEmpty()
                 if (!checkAndRecordNonce(respNonce, respNow) ||
                     !repo.checkAndRecordNonce(respNonce, respNow, DeviceIdentity.MAX_CLOCK_SKEW_MS * 2)
                 ) {
+                    logApiRequesting("POST", "/sync", peerAddrKey, "FAIL", "replayed nonce")
                     return Result.failure(SecurityException("Replayed peer response nonce"))
                 }
                 val respSig = respHeaders["x-sync-sig"].orEmpty()
                 val (peerPub, wrappedKey) = repo.getTrustedPeerKeys(peerId)
-                    ?: return Result.failure(SecurityException("Untrusted peer (scan QR to pair)"))
+                    ?: run {
+                        logApiRequesting("POST", "/sync", peerAddrKey, "FAIL", "untrusted peer")
+                        return Result.failure(SecurityException("Untrusted peer (scan QR to pair)"))
+                    }
                 val sharedKey = SyncCipher.unwrapKeyFromStorage(wrappedKey)
                 if (sharedKey.isEmpty()) {
+                    logApiRequesting("POST", "/sync", peerAddrKey, "FAIL", "missing shared encryption key")
                     return Result.failure(SecurityException("Trusted peer lacks shared encryption key (re-pair)"))
                 }
                 if (!DeviceIdentity.verifySignature(peerPub, respTs, respNonce, bodyBytes, respSig)) {
+                    logApiRequesting("POST", "/sync", peerAddrKey, "FAIL", "invalid peer signature")
                     return Result.failure(SecurityException("Invalid peer signature"))
                 }
 
                 val iv = respHeaders["x-sync-iv"].orEmpty()
                 if (respHeaders["x-sync-enc"] != "aes-256-gcm" || iv.isEmpty()) {
+                    logApiRequesting("POST", "/sync", peerAddrKey, "FAIL", "unencrypted response")
                     return Result.failure(SecurityException("Peer response was not encrypted"))
                 }
                 val respMsgKey = SyncCipher.hkdfDeriveB64(
@@ -861,9 +995,17 @@ object LanSyncManager {
                 val merged = repo.mergeRemoteState(remote)
                 repo.setMeta("last_sync_peer_id", peerId)
                 repo.setMeta("peer_id_for:$peerAddrKey", peerId)
+                logApiRequesting(
+                    "POST",
+                    "/sync",
+                    peerAddrKey,
+                    "DONE",
+                    "status=$statusLine peer=$peerId respBytes=${respPlain.size}"
+                )
                 Result.success(merged)
             }
         } catch (e: Exception) {
+            logApiRequesting("POST", "/sync", "$host:$port", "FAIL", e.message ?: e.javaClass.simpleName)
             Result.failure(e)
         }
     }
