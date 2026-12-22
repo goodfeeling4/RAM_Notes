@@ -327,14 +327,19 @@ class RamNotesDbHelper(context: Context) :
     }
 
     fun revokeTrustedPeer(deviceId: String) {
-        writableDatabase.delete("trusted_peers", "device_id = ?", arrayOf(deviceId))
+        val db = writableDatabase
+        db.delete("trusted_peers", "device_id = ?", arrayOf(deviceId))
+        db.delete("app_meta", "key LIKE 'peer_id_for:%' AND value = ?", arrayOf(deviceId))
+        db.delete("app_meta", "key = ? AND value = ?", arrayOf("last_sync_peer_id", deviceId))
     }
 
     fun clearTrustedPeers() {
-        writableDatabase.delete("trusted_peers", null, null)
-        writableDatabase.delete("app_meta", "key = ?", arrayOf("last_sync_peer_id"))
-        writableDatabase.delete("app_meta", "key = ?", arrayOf("ecdh_priv_b64"))
-        writableDatabase.delete("app_meta", "key = ?", arrayOf("ecdh_pub_b64"))
+        val db = writableDatabase
+        db.delete("trusted_peers", null, null)
+        db.delete("app_meta", "key LIKE 'peer_id_for:%'", null)
+        db.delete("app_meta", "key = ?", arrayOf("last_sync_peer_id"))
+        db.delete("app_meta", "key = ?", arrayOf("ecdh_priv_b64"))
+        db.delete("app_meta", "key = ?", arrayOf("ecdh_pub_b64"))
     }
 
     @Synchronized

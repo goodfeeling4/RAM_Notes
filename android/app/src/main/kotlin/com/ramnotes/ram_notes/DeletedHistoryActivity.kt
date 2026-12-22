@@ -91,7 +91,7 @@ class DeletedHistoryActivity : Activity() {
     override fun onStart() {
         super.onStart()
         repo.addListener(stateListener)
-        currentState = repo.pruneExpiredDeletedHistory()
+        currentState = repo.loadState()
         renderHistory(currentState)
     }
 

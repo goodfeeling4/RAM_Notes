@@ -874,11 +874,13 @@ class RamNotesRepository(
         dbHelper?.checkAndRecordNonce(nonce, nowMs, ttlMs) ?: true
 
     fun mergeRemoteState(remote: HotState): HotState {
-        val updated = hotStore.update { state, nowMs ->
+        val (updated, changed) = hotStore.updateWithChangeStatus { state, nowMs ->
             state.mergeWith(remote, nowMs)
         }
-        onTasksMutated()
-        onTimerMutated()
+        if (changed) {
+            onTasksMutated()
+            onTimerMutated()
+        }
         return updated
     }
 
@@ -1244,9 +1246,15 @@ class RamNotesRepository(
         fastDbWrite: ((RamNotesDbHelper, HotState) -> Boolean)? = null,
         transform: (HotState, Long) -> HotState
     ): HotState {
-        val updated = hotStore.update(syncMdToDisk = syncMdToDisk, fastDbWrite = fastDbWrite, transform = transform)
-        onTasksMutated()
-        onLocalAutoSync()
+        val (updated, changed) = hotStore.updateWithChangeStatus(
+            syncMdToDisk = syncMdToDisk,
+            fastDbWrite = fastDbWrite,
+            transform = transform
+        )
+        if (changed) {
+            onTasksMutated()
+            onLocalAutoSync()
+        }
         return updated
     }
 
@@ -1255,19 +1263,27 @@ class RamNotesRepository(
         fastDbWrite: ((RamNotesDbHelper, HotState) -> Boolean)? = null,
         transform: (HotState, Long) -> HotState
     ): HotState {
-        val updated = hotStore.update(syncMdToDisk = syncMdToDisk, fastDbWrite = fastDbWrite, transform = transform)
-        onTasksMutated()
+        val (updated, changed) = hotStore.updateWithChangeStatus(
+            syncMdToDisk = syncMdToDisk,
+            fastDbWrite = fastDbWrite,
+            transform = transform
+        )
+        if (changed) {
+            onTasksMutated()
+        }
         return updated
     }
 
     private fun mutateTimer(transform: (HotState, Long) -> HotState): HotState {
-        val updated = hotStore.update(
+        val (updated, changed) = hotStore.updateWithChangeStatus(
             syncMdToDisk = false,
             fastDbWrite = { db, st -> db.writeTimerFast(st) },
             transform = transform
         )
-        onTimerMutated()
-        onLocalAutoSync()
+        if (changed) {
+            onTimerMutated()
+            onLocalAutoSync()
+        }
         return updated
     }
 
