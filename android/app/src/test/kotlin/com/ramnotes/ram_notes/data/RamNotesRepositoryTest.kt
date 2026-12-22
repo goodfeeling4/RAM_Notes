@@ -1290,4 +1290,38 @@ class RamNotesRepositoryTest {
         assertEquals(mergedAb, mergedBa)
         assertTrue(mergedAb.unlinkedMdHistory.first { it.id == entryId }.isPinned)
     }
+
+    @Test
+    fun noopMutations_doNotTriggerAutoSyncCallback() {
+        var autoSyncCalls = 0
+        var taskMutatedCalls = 0
+        var timerMutatedCalls = 0
+        val trackedRepo = RamNotesRepository(
+            hotStore = hotStore,
+            onTasksMutated = { taskMutatedCalls++ },
+            onTimerMutated = { timerMutatedCalls++ },
+            onLocalAutoSync = { autoSyncCalls++ },
+            nowProvider = { nowMs }
+        )
+
+        val state = trackedRepo.loadState()
+        val bucket = state.buckets.first()
+
+        // No-op operations must not trigger auto-sync or widget refreshes
+        trackedRepo.pruneExpiredDeletedHistory()
+        trackedRepo.renameBucket(bucket.id, bucket.name)
+        trackedRepo.completeTimerIfExpired()
+        assertEquals(0, autoSyncCalls)
+        assertEquals(0, taskMutatedCalls)
+        assertEquals(0, timerMutatedCalls)
+
+        // Real task and timer mutations trigger callbacks once each
+        trackedRepo.addTask("Real Task", takeTimeMinutes = 15, deadlineAtMs = nowMs + 86_400_000L)
+        assertEquals(1, autoSyncCalls)
+        assertEquals(1, taskMutatedCalls)
+
+        trackedRepo.startTimerWithDuration(20, recordUsage = false)
+        assertEquals(2, autoSyncCalls)
+        assertEquals(1, timerMutatedCalls)
+    }
 }

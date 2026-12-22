@@ -1,11 +1,22 @@
 package com.ramnotes.ram_notes.data
 
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
+import android.util.Log
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.net.Inet4Address
 import java.net.InetSocketAddress
@@ -24,15 +35,26 @@ import kotlin.math.abs
 
 object LanSyncManager {
     const val DEFAULT_SYNC_PORT = 47474
+    private const val TAG = "RamNotesSyncGate"
+    const val SYNC_PREFS_NAME = "ram_notes_sync"
+    const val KEY_AUTO_SYNC_ENABLED = "auto_sync_enabled"
+    const val KEY_LAST_PEER = "last_peer"
     private const val MAX_SYNC_BODY_BYTES = 8 * 1024 * 1024
     private const val MAX_HEADER_LINE_BYTES = 8 * 1024
     private const val MAX_HEADER_COUNT = 64
     private const val MAX_ACTIVE_CONNS = 16
+    private const val HEALTH_CONNECT_TIMEOUT_MS = 1500
+    private const val HEALTH_READ_TIMEOUT_MS = 1500
+    private const val HEALTH_RETRY_DELAY_MS = 1200L
+    private const val UNLOCK_CHECK_DELAY_MS = 1200L
 
     private val running = AtomicBoolean(false)
+    private val gateInitialized = AtomicBoolean(false)
+    private val matchingWifiActive = AtomicBoolean(false)
     private val activeConnections = AtomicInteger(0)
     private var serverSocket: ServerSocket? = null
     private val seenNonces = ConcurrentHashMap<String, Long>()
+    private val wifiCallbackSubnets = ConcurrentHashMap<Network, List<LocalIpv4Subnet>>()
     private val autoPushLock = Any()
     private val autoPushExecutor = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "RamNotesAutoPush").apply { isDaemon = true }
@@ -40,7 +62,252 @@ object LanSyncManager {
     private var pendingAutoPush: ScheduledFuture<*>? = null
     private const val AUTO_PUSH_DEBOUNCE_MS = 750L
 
+    private val connectionGate = SyncConnectionGate { host, port ->
+        probeHealthWithRetry(host, port)
+    }
+
     fun isServerRunning(): Boolean = running.get()
+
+    fun getGateState(): SyncGateState = connectionGate.currentState()
+
+    fun initConnectionGate(context: Context) {
+        if (!gateInitialized.compareAndSet(false, true)) return
+        val appCtx = context.applicationContext
+        Log.i(TAG, "Connection gate initialized (state=${connectionGate.currentState()})")
+
+        val unlockFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        val unlockReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                val action = intent?.action ?: return
+                if (action == Intent.ACTION_USER_PRESENT) {
+                    handleDeviceUnlocked(appCtx)
+                } else if (action == Intent.ACTION_SCREEN_ON) {
+                    val km = appCtx.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                    if (km != null && !km.isKeyguardLocked) {
+                        handleDeviceUnlocked(appCtx)
+                    }
+                }
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            appCtx.registerReceiver(unlockReceiver, unlockFilter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            appCtx.registerReceiver(unlockReceiver, unlockFilter)
+        }
+
+        val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        if (cm != null) {
+            val req = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .build()
+            try {
+                cm.registerNetworkCallback(req, object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        val lp = runCatching { cm.getLinkProperties(network) }.getOrNull()
+                        wifiCallbackSubnets[network] = extractIpv4Subnets(lp)
+                        handleWifiNetworkChanged(appCtx, available = true)
+                    }
+
+                    override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                        wifiCallbackSubnets[network] = extractIpv4Subnets(linkProperties)
+                        handleWifiNetworkChanged(appCtx, available = true)
+                    }
+
+                    override fun onLost(network: Network) {
+                        wifiCallbackSubnets.remove(network)
+                        handleWifiNetworkChanged(appCtx, available = false)
+                    }
+                })
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun extractIpv4Subnets(lp: LinkProperties?): List<LocalIpv4Subnet> {
+        if (lp == null) return emptyList()
+        val out = mutableListOf<LocalIpv4Subnet>()
+        for (la in lp.linkAddresses) {
+            val addr = la.address
+            if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                val ip = addr.hostAddress ?: continue
+                if (la.prefixLength in 1..32) {
+                    out.add(LocalIpv4Subnet(ip, la.prefixLength))
+                }
+            }
+        }
+        return out
+    }
+
+    fun collectActiveWifiAndHotspotSubnets(context: Context): List<LocalIpv4Subnet> {
+        val subnets = LinkedHashSet<LocalIpv4Subnet>()
+
+        // 1. Active Wi-Fi networks (router or laptop hotspot) via ConnectivityManager
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        if (cm != null) {
+            for (list in wifiCallbackSubnets.values) {
+                subnets.addAll(list)
+            }
+            val activeNet = cm.activeNetwork
+            val caps = activeNet?.let { runCatching { cm.getNetworkCapabilities(it) }.getOrNull() }
+            if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                val lp = runCatching { cm.getLinkProperties(activeNet) }.getOrNull()
+                subnets.addAll(extractIpv4Subnets(lp))
+            }
+        }
+
+        // 2. Local Wi-Fi / Portable Hotspot (SoftAP) interfaces (ap*, swlan*, softap*, wlan*)
+        try {
+            val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+            for (iface in interfaces) {
+                if (!iface.isUp || iface.isLoopback) continue
+                if (!SubnetMatcher.isAllowedLanInterfaceName(iface.name)) continue
+                for (ifaceAddr in iface.interfaceAddresses) {
+                    val addr = ifaceAddr.address
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                        val ip = addr.hostAddress ?: continue
+                        val prefix = ifaceAddr.networkPrefixLength.toInt()
+                        if (prefix in 1..32) {
+                            subnets.add(LocalIpv4Subnet(ip, prefix))
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        return subnets.toList()
+    }
+
+    fun isPeerInActiveWifiOrHotspotSubnet(context: Context, peerHost: String): Boolean {
+        val subnets = collectActiveWifiAndHotspotSubnets(context)
+        return SubnetMatcher.matchesAnySubnet(peerHost, subnets)
+    }
+
+    fun parsePeerHostPort(peerInput: String): Pair<String, Int>? {
+        val trimmed = peerInput.trim()
+            .removePrefix("http://")
+            .removePrefix("https://")
+            .trimEnd('/')
+        if (trimmed.isEmpty()) return null
+        val (host, port) = if (trimmed.contains(':')) {
+            val idx = trimmed.lastIndexOf(':')
+            trimmed.substring(0, idx).trim() to (trimmed.substring(idx + 1).toIntOrNull() ?: DEFAULT_SYNC_PORT)
+        } else {
+            trimmed to DEFAULT_SYNC_PORT
+        }
+        if (host.isEmpty() || port !in 1..65535) return null
+        return host to port
+    }
+
+    fun checkHealthOnce(host: String, port: Int): Boolean {
+        return try {
+            Socket().use { sock ->
+                sock.connect(InetSocketAddress(host, port), HEALTH_CONNECT_TIMEOUT_MS)
+                sock.soTimeout = HEALTH_READ_TIMEOUT_MS
+                val req = ("GET /health HTTP/1.1\r\n" +
+                    "Host: $host:$port\r\n" +
+                    "Connection: close\r\n\r\n").toByteArray(StandardCharsets.UTF_8)
+                val out = sock.getOutputStream()
+                out.write(req)
+                out.flush()
+
+                val rawBytes = readBoundedBytes(
+                    sock.getInputStream(),
+                    16 * 1024,
+                    System.currentTimeMillis() + HEALTH_READ_TIMEOUT_MS + 500L
+                ) ?: return false
+                val sep = findHeaderEnd(rawBytes)
+                if (sep < 0) return false
+                val rawHeaders = String(rawBytes, 0, sep, StandardCharsets.US_ASCII)
+                val statusLine = rawHeaders.lines().firstOrNull().orEmpty()
+                if (!statusLine.contains(" 200 ")) return false
+                val bodyStr = String(rawBytes, sep + 4, rawBytes.size - (sep + 4), StandardCharsets.UTF_8)
+                val json = JSONObject(bodyStr)
+                json.optBoolean("ok", false) && json.optString("app") == "ram-notes"
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun probeHealthWithRetry(host: String, port: Int): Boolean {
+        val first = checkHealthOnce(host, port)
+        Log.i(TAG, "GET /health $host:$port (attempt 1) -> ok=$first")
+        if (first) return true
+        try {
+            Thread.sleep(HEALTH_RETRY_DELAY_MS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return false
+        }
+        val second = checkHealthOnce(host, port)
+        Log.i(TAG, "GET /health $host:$port (attempt 2) -> ok=$second")
+        return second
+    }
+
+    private fun handleDeviceUnlocked(appCtx: Context) {
+        val wasSleeping = connectionGate.onDeviceUnlocked()
+        Log.i(TAG, "Phone unlocked -> gate reset to NEEDS_HEALTH_CHECK (wasSleeping=$wasSleeping)")
+        val prefs = appCtx.getSharedPreferences(SYNC_PREFS_NAME, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean(KEY_AUTO_SYNC_ENABLED, true)) return
+        val peer = prefs.getString(KEY_LAST_PEER, null)?.trim().orEmpty()
+        if (peer.isEmpty()) return
+        scheduleAutoSync(appCtx, RamNotesRepository.getInstance(appCtx), UNLOCK_CHECK_DELAY_MS)
+    }
+
+    private fun handleWifiNetworkChanged(appCtx: Context, available: Boolean) {
+        val prefs = appCtx.getSharedPreferences(SYNC_PREFS_NAME, Context.MODE_PRIVATE)
+        val peer = prefs.getString(KEY_LAST_PEER, null)?.trim().orEmpty()
+        val host = parsePeerHostPort(peer)?.first
+        if (available) {
+            if (host != null && isPeerInActiveWifiOrHotspotSubnet(appCtx, host)) {
+                val edgeTransition = matchingWifiActive.compareAndSet(false, true)
+                if (edgeTransition && connectionGate.onMatchingNetworkConnected()) {
+                    Log.i(TAG, "Matching Wi-Fi connected -> scheduling health/sync check")
+                    if (prefs.getBoolean(KEY_AUTO_SYNC_ENABLED, true)) {
+                        scheduleAutoSync(appCtx, RamNotesRepository.getInstance(appCtx), AUTO_PUSH_DEBOUNCE_MS)
+                    }
+                }
+            }
+        } else {
+            if (host == null || !isPeerInActiveWifiOrHotspotSubnet(appCtx, host)) {
+                matchingWifiActive.set(false)
+                connectionGate.onMatchingNetworkLost()
+                Log.i(TAG, "Matching Wi-Fi lost -> gate=${connectionGate.currentState()}")
+            }
+        }
+    }
+
+    fun onPeerRevoked(context: Context, deviceId: String, repo: RamNotesRepository): Boolean {
+        val prefs = context.getSharedPreferences(SYNC_PREFS_NAME, Context.MODE_PRIVATE)
+        val lastPeer = prefs.getString(KEY_LAST_PEER, null)?.trim().orEmpty()
+        var clearedLastPeer = false
+        if (lastPeer.isNotEmpty()) {
+            val hostPort = parsePeerHostPort(lastPeer)
+            val boundId = hostPort?.let { (h, p) -> repo.getMeta("peer_id_for:$h:$p") }
+            val noPeersLeft = repo.listTrustedPeers().isEmpty()
+            if (noPeersLeft || boundId == null || boundId == deviceId) {
+                prefs.edit().remove(KEY_LAST_PEER).apply()
+                clearedLastPeer = true
+            }
+        }
+        matchingWifiActive.set(false)
+        connectionGate.onPeerRevoked()
+        return clearedLastPeer
+    }
+
+    fun onAllPeersRevoked(context: Context) {
+        context.getSharedPreferences(SYNC_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_LAST_PEER)
+            .apply()
+        matchingWifiActive.set(false)
+        connectionGate.onPeerRevoked()
+    }
 
     private fun checkAndRecordNonce(nonce: String, nowMs: Long): Boolean {
         if (nonce.isBlank()) return false
@@ -265,6 +532,7 @@ object LanSyncManager {
                     }
                     val merged = repo.mergeRemoteState(remote)
                     repo.setMeta("last_sync_peer_id", peerPair.first)
+                    connectionGate.onSyncSucceeded()
                     onMerged()
                     val respPlain = merged.toJson().toString().toByteArray(StandardCharsets.UTF_8)
                     writeHttpEncrypted(
@@ -282,25 +550,71 @@ object LanSyncManager {
     }
 
     fun triggerAutoPush(context: Context, repo: RamNotesRepository) {
-        val prefs = context.getSharedPreferences("ram_notes_sync", Context.MODE_PRIVATE)
-        if (!prefs.getBoolean("auto_sync_enabled", true)) return
-        val peer = prefs.getString("last_peer", null)?.trim().orEmpty()
+        val appCtx = context.applicationContext
+        val prefs = appCtx.getSharedPreferences(SYNC_PREFS_NAME, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean(KEY_AUTO_SYNC_ENABLED, true)) return
+        val peer = prefs.getString(KEY_LAST_PEER, null)?.trim().orEmpty()
         if (peer.isEmpty()) return
+        scheduleAutoSync(appCtx, repo, AUTO_PUSH_DEBOUNCE_MS)
+    }
+
+    fun triggerStartupSyncIfNeeded(context: Context, repo: RamNotesRepository) {
+        val state = connectionGate.currentState()
+        if (state != SyncGateState.NEEDS_HEALTH_CHECK) {
+            Log.i(TAG, "Startup sync skipped (gate=$state)")
+            return
+        }
+        triggerAutoPush(context, repo)
+    }
+
+    private fun scheduleAutoSync(appCtx: Context, repo: RamNotesRepository, delayMs: Long) {
         synchronized(autoPushLock) {
             pendingAutoPush?.cancel(false)
             pendingAutoPush = autoPushExecutor.schedule(
-                { syncWithPeer(peer, repo) },
-                AUTO_PUSH_DEBOUNCE_MS,
+                { runAutoSyncIfEligible(appCtx, repo) },
+                delayMs,
                 TimeUnit.MILLISECONDS
             )
         }
     }
 
-    fun pairWithQrUri(uriStr: String, repo: RamNotesRepository): Result<String> {
+    private fun runAutoSyncIfEligible(appCtx: Context, repo: RamNotesRepository) {
+        val prefs = appCtx.getSharedPreferences(SYNC_PREFS_NAME, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean(KEY_AUTO_SYNC_ENABLED, true)) return
+        val peer = prefs.getString(KEY_LAST_PEER, null)?.trim().orEmpty()
+        if (peer.isEmpty()) return
+        val (host, port) = parsePeerHostPort(peer) ?: return
+        if (repo.listTrustedPeers().isEmpty()) {
+            Log.i(TAG, "Auto-sync skipped: no trusted paired peers")
+            return
+        }
+        val subnetMatches = isPeerInActiveWifiOrHotspotSubnet(appCtx, host)
+        if (!subnetMatches) {
+            Log.i(TAG, "Auto-sync blocked: no active Wi-Fi/Hotspot subnet matches $host")
+            return
+        }
+        if (!connectionGate.ensureReadyForAutoSync(host, port, subnetMatches)) {
+            Log.i(TAG, "Auto-sync blocked by gate (state=${connectionGate.currentState()})")
+            return
+        }
+        val res = syncWithPeer(peer, repo, context = appCtx)
+        Log.i(TAG, "Auto-sync $peer -> ok=${res.isSuccess} gate=${connectionGate.currentState()}")
+    }
+
+    fun pairWithQrUri(
+        uriStr: String,
+        repo: RamNotesRepository,
+        context: Context? = null
+    ): Result<String> {
         return try {
             val uri = Uri.parse(uriStr.trim())
             val host = uri.host ?: return Result.failure(IllegalArgumentException("Invalid QR host"))
             val port = if (uri.port > 0) uri.port else DEFAULT_SYNC_PORT
+            if (context != null && !isPeerInActiveWifiOrHotspotSubnet(context.applicationContext, host)) {
+                return Result.failure(
+                    IOException("Connect to Wi-Fi or Hotspot matching $host subnet before pairing")
+                )
+            }
             val peerId = uri.getQueryParameter("id")?.trim().orEmpty()
             val pkB64Url = uri.getQueryParameter("pk")?.trim().orEmpty()
             val token = uri.getQueryParameter("tok")?.trim().orEmpty()
@@ -402,24 +716,40 @@ object LanSyncManager {
             )
             repo.setMeta("last_sync_peer_id", peerId)
             repo.setMeta("peer_id_for:$host:$port", peerId)
+            connectionGate.onSyncSucceeded()
             Result.success("$host:$port")
         } catch (e: Exception) {
             Result.failure(e)
         }
     }
 
-    fun syncWithPeer(peerInput: String, repo: RamNotesRepository): Result<HotState> {
+    fun syncWithPeer(
+        peerInput: String,
+        repo: RamNotesRepository,
+        context: Context? = null
+    ): Result<HotState> {
+        val (host, port) = parsePeerHostPort(peerInput)
+            ?: return Result.failure(IllegalArgumentException("Invalid peer address"))
+        if (context != null && !isPeerInActiveWifiOrHotspotSubnet(context.applicationContext, host)) {
+            return Result.failure(
+                IOException("Connect to Wi-Fi or Hotspot matching $host subnet first")
+            )
+        }
+        val res = executeSyncWithPeer(host, port, repo)
+        if (res.isSuccess) {
+            connectionGate.onSyncSucceeded()
+        } else {
+            connectionGate.onSyncFailed()
+        }
+        return res
+    }
+
+    private fun executeSyncWithPeer(
+        host: String,
+        port: Int,
+        repo: RamNotesRepository
+    ): Result<HotState> {
         return try {
-            val trimmed = peerInput.trim()
-                .removePrefix("http://")
-                .removePrefix("https://")
-                .trimEnd('/')
-            val (host, port) = if (trimmed.contains(':')) {
-                val idx = trimmed.lastIndexOf(':')
-                trimmed.substring(0, idx) to (trimmed.substring(idx + 1).toIntOrNull() ?: DEFAULT_SYNC_PORT)
-            } else {
-                trimmed to DEFAULT_SYNC_PORT
-            }
 
             val plaintext = repo.loadState().toJson().toString().toByteArray(StandardCharsets.UTF_8)
             val peerAddrKey = "$host:$port"

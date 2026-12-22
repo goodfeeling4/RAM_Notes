@@ -170,7 +170,7 @@ class MainActivity : Activity() {
         if (editingBucketId == null && !isDraggingBucket) {
             renderBuckets(currentState)
         }
-        LanSyncManager.triggerAutoPush(this, repo)
+        LanSyncManager.triggerStartupSyncIfNeeded(this, repo)
     }
 
     override fun onStop() {
@@ -1086,7 +1086,7 @@ class MainActivity : Activity() {
             setTextColor(getColor(R.color.text_primary))
             setHintTextColor(getColor(R.color.text_dimmed))
             hint = "e.g. 192.168.43.100:$port"
-            setText(prefs.getString("last_peer", "192.168.43.100:$port"))
+            setText(prefs.getString("last_peer", "") ?: "")
             isSingleLine = true
         }
 
@@ -1134,6 +1134,9 @@ class MainActivity : Activity() {
                     setPadding((10 * dp).toInt(), (5 * dp).toInt(), (11 * dp).toInt(), (5 * dp).toInt())
                     setOnClickListener {
                         repo.revokeTrustedPeer(tp.deviceId)
+                        if (LanSyncManager.onPeerRevoked(this@MainActivity, tp.deviceId, repo)) {
+                            peerInput.setText("")
+                        }
                         pRow.visibility = View.GONE
                     }
                 }
@@ -1158,6 +1161,8 @@ class MainActivity : Activity() {
             gravity = android.view.Gravity.CENTER
             setOnClickListener {
                 repo.regenerateDeviceKeys()
+                LanSyncManager.onAllPeersRevoked(this@MainActivity)
+                peerInput.setText("")
                 peersContainer.removeAllViews()
                 peersContainer.addView(TextView(this@MainActivity).apply {
                     text = "No paired devices · Tap Scan QR"
@@ -1202,7 +1207,7 @@ class MainActivity : Activity() {
                 prefs.edit().putString("last_peer", peer).apply()
                 statusTv.text = "Syncing with $peer..."
                 Thread {
-                    val res = LanSyncManager.syncWithPeer(peer, repo)
+                    val res = LanSyncManager.syncWithPeer(peer, repo, context = this@MainActivity)
                     mainHandler.post {
                         if (isDestroyed) return@post
                         res.onSuccess { merged ->
@@ -1229,7 +1234,7 @@ class MainActivity : Activity() {
                 Toast.makeText(this, "Pairing & syncing...", Toast.LENGTH_SHORT).show()
                 Thread {
                     val peerAddr = if (scanned.startsWith("ramnotes://")) {
-                        val pairRes = LanSyncManager.pairWithQrUri(scanned, repo)
+                        val pairRes = LanSyncManager.pairWithQrUri(scanned, repo, context = this)
                         if (pairRes.isFailure) {
                             val errMsg = pairRes.exceptionOrNull()?.message ?: "Pairing failed"
                             mainHandler.post {
@@ -1245,7 +1250,7 @@ class MainActivity : Activity() {
                         .edit()
                         .putString("last_peer", peerAddr)
                         .apply()
-                    val res = LanSyncManager.syncWithPeer(peerAddr, repo)
+                    val res = LanSyncManager.syncWithPeer(peerAddr, repo, context = this)
                     mainHandler.post {
                         if (isDestroyed) return@post
                         res.onSuccess { merged ->

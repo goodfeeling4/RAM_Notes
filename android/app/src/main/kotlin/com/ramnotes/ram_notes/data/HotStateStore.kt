@@ -128,7 +128,17 @@ class HotStateStore(
         syncMdToDisk: Boolean = true,
         fastDbWrite: ((RamNotesDbHelper, HotState) -> Boolean)? = null,
         transform: (HotState, Long) -> HotState
-    ): HotState {
+    ): HotState = updateWithChangeStatus(
+        syncMdToDisk = syncMdToDisk,
+        fastDbWrite = fastDbWrite,
+        transform = transform
+    ).first
+
+    fun updateWithChangeStatus(
+        syncMdToDisk: Boolean = true,
+        fastDbWrite: ((RamNotesDbHelper, HotState) -> Boolean)? = null,
+        transform: (HotState, Long) -> HotState
+    ): Pair<HotState, Boolean> {
         var changed = false
         val updated = withFileLock {
             val nowMs = nowProvider()
@@ -147,7 +157,7 @@ class HotStateStore(
         if (changed) {
             notifyListeners(updated)
         }
-        return updated
+        return updated to changed
     }
 
     companion object {
