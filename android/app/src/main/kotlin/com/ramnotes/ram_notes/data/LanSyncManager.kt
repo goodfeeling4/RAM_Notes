@@ -113,7 +113,13 @@ object LanSyncManager {
     fun initConnectionGate(context: Context) {
         if (!gateInitialized.compareAndSet(false, true)) return
         val appCtx = context.applicationContext
-        Log.i(TAG, "Connection gate initialized (state=${connectionGate.currentState()})")
+        val initialPeer = appCtx.getSharedPreferences(SYNC_PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_LAST_PEER, null)?.trim().orEmpty()
+        val initialHost = parsePeerHostPort(initialPeer)?.first
+        if (initialHost != null && isPeerInActiveWifiOrHotspotSubnet(appCtx, initialHost)) {
+            matchingWifiActive.set(true)
+        }
+        Log.i(TAG, "Connection gate initialized (state=${connectionGate.currentState()}, matchingWifi=${matchingWifiActive.get()})")
 
         val unlockFilter = IntentFilter().apply {
             addAction(Intent.ACTION_USER_PRESENT)
@@ -322,9 +328,9 @@ object LanSyncManager {
             if (host != null && isPeerInActiveWifiOrHotspotSubnet(appCtx, host)) {
                 val edgeTransition = matchingWifiActive.compareAndSet(false, true)
                 if (edgeTransition && connectionGate.onMatchingNetworkConnected()) {
-                    Log.i(TAG, "Matching Wi-Fi connected -> scheduling health/sync check")
+                    Log.i(TAG, "Matching Wi-Fi connected -> scheduling immediate health/sync check")
                     if (prefs.getBoolean(KEY_AUTO_SYNC_ENABLED, true)) {
-                        scheduleAutoSync(appCtx, RamNotesRepository.getInstance(appCtx), AUTO_PUSH_DEBOUNCE_MS)
+                        scheduleAutoSync(appCtx, RamNotesRepository.getInstance(appCtx), 0L)
                     }
                 }
             }
@@ -351,6 +357,7 @@ object LanSyncManager {
             }
         }
         matchingWifiActive.set(false)
+        SyncCipher.clearUnwrappedCache()
         connectionGate.onPeerRevoked()
         return clearedLastPeer
     }
@@ -361,6 +368,7 @@ object LanSyncManager {
             .remove(KEY_LAST_PEER)
             .apply()
         matchingWifiActive.set(false)
+        SyncCipher.clearUnwrappedCache()
         connectionGate.onPeerRevoked()
     }
 
@@ -650,7 +658,12 @@ object LanSyncManager {
             Log.i(TAG, "Startup sync skipped (gate=$state)")
             return
         }
-        triggerAutoPush(context, repo)
+        val appCtx = context.applicationContext
+        val prefs = appCtx.getSharedPreferences(SYNC_PREFS_NAME, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean(KEY_AUTO_SYNC_ENABLED, true)) return
+        val peer = prefs.getString(KEY_LAST_PEER, null)?.trim().orEmpty()
+        if (peer.isEmpty()) return
+        scheduleAutoSync(appCtx, repo, 0L)
     }
 
     private fun scheduleAutoSync(appCtx: Context, repo: RamNotesRepository, delayMs: Long) {
@@ -683,11 +696,7 @@ object LanSyncManager {
             Log.i(TAG, "Auto-sync blocked by gate (state=${connectionGate.currentState()})")
             return
         }
-        val res = syncWithPeer(peer, repo, context = appCtx)
-        Log.i(
-            TAG,
-            "Auto-sync POST ${formatApiUrl("$host:$port", "/sync")} -> ok=${res.isSuccess} gate=${connectionGate.currentState()}"
-        )
+        syncWithPeer(peer, repo, context = appCtx)
     }
 
     fun pairWithQrUri(

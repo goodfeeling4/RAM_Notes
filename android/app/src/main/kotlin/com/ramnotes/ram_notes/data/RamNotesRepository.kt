@@ -874,11 +874,13 @@ class RamNotesRepository(
         dbHelper?.checkAndRecordNonce(nonce, nowMs, ttlMs) ?: true
 
     fun mergeRemoteState(remote: HotState): HotState {
-        val updated = hotStore.update { state, nowMs ->
+        val (updated, changed) = hotStore.updateWithChangeStatus { state, nowMs ->
             state.mergeWith(remote, nowMs)
         }
-        onTasksMutated()
-        onTimerMutated()
+        if (changed) {
+            onTasksMutated()
+            onTimerMutated()
+        }
         return updated
     }
 

@@ -19,41 +19,66 @@ object DeviceIdentity {
     const val MAX_CLOCK_SKEW_MS = 30_000L
 
     private val random = SecureRandom()
+    private val keyLock = Any()
+
+    @Volatile
+    private var cachedKeyPair: KeyStore.PrivateKeyEntry? = null
+    @Volatile
+    private var cachedDeviceId: String? = null
+    @Volatile
+    private var cachedPublicKeyB64: String? = null
 
     private fun ensureKeyPair(): KeyStore.PrivateKeyEntry {
-        val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-        val existing = ks.getEntry(KEY_ALIAS, null) as? KeyStore.PrivateKeyEntry
-        if (existing != null) return existing
+        cachedKeyPair?.let { return it }
+        return synchronized(keyLock) {
+            cachedKeyPair?.let { return@synchronized it }
+            val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            val existing = ks.getEntry(KEY_ALIAS, null) as? KeyStore.PrivateKeyEntry
+            if (existing != null) {
+                cachedKeyPair = existing
+                return@synchronized existing
+            }
 
-        val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, KEYSTORE_PROVIDER)
-        val spec = KeyGenParameterSpec.Builder(
-            KEY_ALIAS,
-            KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY
-        )
-            .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-            .setDigests(KeyProperties.DIGEST_SHA256)
-            .build()
-        kpg.initialize(spec)
-        kpg.generateKeyPair()
-        return ks.getEntry(KEY_ALIAS, null) as KeyStore.PrivateKeyEntry
+            val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, KEYSTORE_PROVIDER)
+            val spec = KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY
+            )
+                .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                .setDigests(KeyProperties.DIGEST_SHA256)
+                .build()
+            kpg.initialize(spec)
+            kpg.generateKeyPair()
+            (ks.getEntry(KEY_ALIAS, null) as KeyStore.PrivateKeyEntry).also {
+                cachedKeyPair = it
+            }
+        }
     }
 
     fun getDeviceId(): String {
+        cachedDeviceId?.let { return it }
         val pubBytes = ensureKeyPair().certificate.publicKey.encoded
-        return computeDeviceId(pubBytes)
+        return computeDeviceId(pubBytes).also { cachedDeviceId = it }
     }
 
     fun regenerate() {
-        val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-        if (ks.containsAlias(KEY_ALIAS)) {
-            ks.deleteEntry(KEY_ALIAS)
+        synchronized(keyLock) {
+            cachedKeyPair = null
+            cachedDeviceId = null
+            cachedPublicKeyB64 = null
+            SyncCipher.clearUnwrappedCache()
+            val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            if (ks.containsAlias(KEY_ALIAS)) {
+                ks.deleteEntry(KEY_ALIAS)
+            }
+            ensureKeyPair()
         }
-        ensureKeyPair()
     }
 
     fun getPublicKeyB64(): String {
+        cachedPublicKeyB64?.let { return it }
         val pubBytes = ensureKeyPair().certificate.publicKey.encoded
-        return Base64.encodeToString(pubBytes, Base64.NO_WRAP)
+        return Base64.encodeToString(pubBytes, Base64.NO_WRAP).also { cachedPublicKeyB64 = it }
     }
 
     fun signPayload(tsMs: Long, nonce: String, body: ByteArray): String {
@@ -133,6 +158,15 @@ object SyncCipher {
     private const val WRAP_KEY_ALIAS = "ram_notes_db_wrap_key"
     private const val WRAPPED_PREFIX = "ks1:"
     private val random = SecureRandom()
+    private val wrapKeyLock = Any()
+
+    @Volatile
+    private var cachedWrapKey: javax.crypto.SecretKey? = null
+    private val unwrappedCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    fun clearUnwrappedCache() {
+        unwrappedCache.clear()
+    }
 
     fun generateEphemeralEcdhPair(): java.security.KeyPair {
         return KeyPairGenerator.getInstance("EC").apply {
@@ -181,23 +215,30 @@ object SyncCipher {
     }
 
     private fun getOrCreateWrapKey(): javax.crypto.SecretKey {
-        val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-        val existing = ks.getKey(WRAP_KEY_ALIAS, null) as? javax.crypto.SecretKey
-        if (existing != null) return existing
-        val kg = javax.crypto.KeyGenerator.getInstance(
-            KeyProperties.KEY_ALGORITHM_AES,
-            KEYSTORE_PROVIDER
-        )
-        val spec = KeyGenParameterSpec.Builder(
-            WRAP_KEY_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .build()
-        kg.init(spec)
-        return kg.generateKey()
+        cachedWrapKey?.let { return it }
+        return synchronized(wrapKeyLock) {
+            cachedWrapKey?.let { return@synchronized it }
+            val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            val existing = ks.getKey(WRAP_KEY_ALIAS, null) as? javax.crypto.SecretKey
+            if (existing != null) {
+                cachedWrapKey = existing
+                return@synchronized existing
+            }
+            val kg = javax.crypto.KeyGenerator.getInstance(
+                KeyProperties.KEY_ALGORITHM_AES,
+                KEYSTORE_PROVIDER
+            )
+            val spec = KeyGenParameterSpec.Builder(
+                WRAP_KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+            kg.init(spec)
+            kg.generateKey().also { cachedWrapKey = it }
+        }
     }
 
     fun wrapKeyForStorage(rawKeyB64: String): String {
@@ -213,6 +254,7 @@ object SyncCipher {
     fun unwrapKeyFromStorage(stored: String): String {
         if (stored.isBlank()) return ""
         if (!stored.startsWith(WRAPPED_PREFIX)) return stored
+        unwrappedCache[stored]?.let { return it }
         val parts = stored.removePrefix(WRAPPED_PREFIX).split(":", limit = 2)
         if (parts.size != 2) return ""
         val iv = Base64.decode(parts[0], Base64.DEFAULT)
@@ -223,7 +265,7 @@ object SyncCipher {
             getOrCreateWrapKey(),
             javax.crypto.spec.GCMParameterSpec(128, iv)
         )
-        return String(cipher.doFinal(ct), Charsets.UTF_8)
+        return String(cipher.doFinal(ct), Charsets.UTF_8).also { unwrappedCache[stored] = it }
     }
 
     fun encryptAesGcm(aesKeyB64: String, plaintext: ByteArray): Pair<String, ByteArray> {
