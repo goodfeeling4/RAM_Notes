@@ -66,6 +66,24 @@ pub fn build_css(theme: ThemePreference) -> String {
         ThemePreference::Ink => ("#1A1630", "#4C3F78", "#231E40", "#3E3363", "#2E2452", "#C4B5FD"),
     };
 
+    let (restore_fg, restore_soft, restore_border) = match theme {
+        ThemePreference::Paper => (
+            "#047857",
+            "rgba(16, 185, 129, 0.14)",
+            "rgba(5, 150, 105, 0.42)",
+        ),
+        ThemePreference::Ink => (
+            "#34D399",
+            "rgba(52, 211, 153, 0.16)",
+            "rgba(52, 211, 153, 0.45)",
+        ),
+    };
+
+    let important_text = match theme {
+        ThemePreference::Paper => "#B91C1C",
+        ThemePreference::Ink => "#FCA5A5",
+    };
+
     let mut css = format!(
         r#"
 window, .app-root {{
@@ -292,6 +310,33 @@ button.bucket-danger-btn:hover label {{
     color: {accent};
 }}
 
+button.restore-icon-btn {{
+    background-color: {restore_soft};
+    background-image: none;
+    color: {restore_fg};
+    border: 1px solid {restore_border};
+    border-radius: 8px;
+    padding: 0;
+    min-width: 26px;
+    min-height: 26px;
+}}
+
+button.restore-icon-btn image,
+button.restore-icon-btn label {{
+    color: {restore_fg};
+}}
+
+button.restore-icon-btn:hover {{
+    background-color: #059669;
+    border-color: #059669;
+    color: #FFFFFF;
+}}
+
+button.restore-icon-btn:hover image,
+button.restore-icon-btn:hover label {{
+    color: #FFFFFF;
+}}
+
 button.danger-icon-btn {{
     background-color: {danger_soft};
     background-image: none;
@@ -385,11 +430,9 @@ button.danger-icon-btn:hover label {{
     transition: background-color 150ms ease;
 }}
 
-.important-dot {{
-    background-color: #EF4444;
-    border-radius: 999px;
-    min-width: 8px;
-    min-height: 8px;
+label.important-text {{
+    color: {important_text};
+    font-weight: 700;
 }}
 
 .task-title {{
@@ -1026,6 +1069,13 @@ button.md-danger-btn:hover image {{
     color: #FFFFFF;
 }
 
+.deadline-light-text label.important-text {
+    background-color: #FEF2F2;
+    color: #B91C1C;
+    border-radius: 6px;
+    padding: 2px 6px;
+}
+
 .deadline-light-text .task-meta,
 .deadline-light-text .task-desc {
     color: rgba(255, 255, 255, 0.88);
@@ -1095,6 +1145,23 @@ button.md-danger-btn:hover image {{
 .deadline-light-text .md-btn-linked label,
 .deadline-light-text .md-btn-linked image {
     color: #1D4ED8;
+}
+
+.deadline-light-text button.restore-icon-btn {
+    background-color: rgba(16, 185, 129, 0.32);
+    border-color: rgba(255, 255, 255, 0.72);
+    color: #FFFFFF;
+}
+
+.deadline-light-text button.restore-icon-btn image,
+.deadline-light-text button.restore-icon-btn label {
+    color: #FFFFFF;
+}
+
+.deadline-light-text button.restore-icon-btn:hover {
+    background-color: #059669;
+    border-color: #FFFFFF;
+    color: #FFFFFF;
 }
 
 .deadline-light-text button.danger-icon-btn {
