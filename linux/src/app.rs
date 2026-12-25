@@ -897,8 +897,8 @@ fn build_task_card(
     let card = GtkBox::new(Orientation::Vertical, 6);
     card.add_css_class("task-card");
     card.add_css_class(&format!("deadline-level-{level}"));
-    if task.uses_light_text(current_ms) {
-        card.add_css_class("deadline-light-text");
+    if task.uses_dark_text(current_ms) {
+        card.add_css_class("deadline-dark-text");
     }
 
     // Full-width title row so long notes use the entire card width cleanly

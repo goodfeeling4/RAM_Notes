@@ -1,4 +1,4 @@
-use crate::models::{ThemePreference, BLUE_B, BLUE_G, BLUE_R};
+use crate::models::{ThemePreference, URGENT_B, URGENT_G, URGENT_R};
 use std::fmt::Write;
 
 pub fn build_css(theme: ThemePreference) -> String {
@@ -82,6 +82,11 @@ pub fn build_css(theme: ThemePreference) -> String {
     let important_text = match theme {
         ThemePreference::Paper => "#B91C1C",
         ThemePreference::Ink => "#FCA5A5",
+    };
+
+    let bucket_bg = match theme {
+        ThemePreference::Paper => "#E2E8F0",
+        ThemePreference::Ink => "#111B2E",
     };
 
     let mut css = format!(
@@ -365,7 +370,7 @@ button.danger-icon-btn:hover label {{
 }}
 
 .bucket-card {{
-    background-color: {card_bg};
+    background-color: {bucket_bg};
     border: 1px solid {border};
     border-radius: 14px;
     padding: 10px;
@@ -1052,126 +1057,148 @@ button.md-danger-btn:hover image {{
 
     for level in 0..=10u8 {
         let fill_alpha = (level as f32) / 10.0;
-        let stroke_alpha = 0.30 + fill_alpha * 0.70;
+        let border_css = match theme {
+            ThemePreference::Paper => {
+                let b_alpha = 0.12 + fill_alpha * 0.14;
+                format!("rgba(15, 23, 42, {b_alpha:.2})")
+            }
+            ThemePreference::Ink => {
+                let b_alpha = 0.20 + fill_alpha * 0.80;
+                format!("rgba({URGENT_R}, {URGENT_G}, {URGENT_B}, {b_alpha:.2})")
+            }
+        };
         let _ = writeln!(
             css,
-            ".deadline-level-{level} {{\n  background-color: rgba({BLUE_R}, {BLUE_G}, {BLUE_B}, {fill_alpha:.2});\n  border: 1px solid rgba({BLUE_R}, {BLUE_G}, {BLUE_B}, {stroke_alpha:.2});\n}}"
+            ".deadline-level-{level} {{\n  background-color: rgba({URGENT_R}, {URGENT_G}, {URGENT_B}, {fill_alpha:.2});\n  border: 1px solid {border_css};\n}}"
         );
     }
 
     css.push_str(
         r#"
-.deadline-light-text,
-.deadline-light-text label,
-.deadline-light-text button,
-.deadline-light-text button image,
-.deadline-light-text checkbutton {
-    color: #FFFFFF;
+.deadline-dark-text,
+.deadline-dark-text label,
+.deadline-dark-text button,
+.deadline-dark-text button image,
+.deadline-dark-text checkbutton {
+    color: #0F172A;
 }
 
-.deadline-light-text label.important-text {
-    background-color: #FEF2F2;
+.deadline-dark-text label.important-text {
     color: #B91C1C;
-    border-radius: 6px;
-    padding: 2px 6px;
 }
 
-.deadline-light-text .task-meta,
-.deadline-light-text .task-desc {
-    color: rgba(255, 255, 255, 0.88);
+.deadline-dark-text .task-meta,
+.deadline-dark-text .task-desc {
+    color: #475569;
 }
 
-.deadline-light-text .time-badge {
-    background-color: rgba(255, 255, 255, 0.22);
-    color: #FFFFFF;
+.deadline-dark-text .time-badge {
+    background-color: rgba(15, 23, 42, 0.10);
+    color: #0F172A;
 }
 
-.deadline-light-text .icon-btn,
-.deadline-light-text .icon-btn image,
-.deadline-light-text .icon-btn label {
-    color: rgba(255, 255, 255, 0.88);
+.deadline-dark-text .icon-btn,
+.deadline-dark-text .icon-btn image,
+.deadline-dark-text .icon-btn label {
+    color: #334155;
 }
 
-.deadline-light-text .icon-btn:hover {
-    background-color: rgba(255, 255, 255, 0.18);
-    border-color: rgba(255, 255, 255, 0.45);
-    color: #FFFFFF;
+.deadline-dark-text .icon-btn:hover {
+    background-color: rgba(15, 23, 42, 0.08);
+    border-color: rgba(15, 23, 42, 0.28);
+    color: #0F172A;
 }
 
-.deadline-light-text .icon-btn:hover image,
-.deadline-light-text .icon-btn:hover label {
-    color: #FFFFFF;
+.deadline-dark-text .icon-btn:hover image,
+.deadline-dark-text .icon-btn:hover label {
+    color: #0F172A;
 }
 
-.deadline-light-text .pin-btn-active {
-    background-color: rgba(255, 255, 255, 0.24);
-    border-color: rgba(255, 255, 255, 0.85);
-    color: #FFFFFF;
+.deadline-dark-text .pin-btn-active {
+    background-color: #DBEAFE;
+    border-color: #2563EB;
+    color: #2563EB;
 }
 
-.deadline-light-text .pin-btn-active image,
-.deadline-light-text .pin-btn-active label {
-    color: #FFFFFF;
+.deadline-dark-text .pin-btn-active image,
+.deadline-dark-text .pin-btn-active label {
+    color: #2563EB;
 }
 
-.deadline-light-text .md-btn {
-    background-color: rgba(255, 255, 255, 0.16);
-    border-color: rgba(255, 255, 255, 0.48);
-    color: #FFFFFF;
+.deadline-dark-text .md-btn {
+    background-color: rgba(37, 99, 235, 0.08);
+    border-color: rgba(37, 99, 235, 0.35);
+    color: #2563EB;
 }
 
-.deadline-light-text .md-btn label,
-.deadline-light-text .md-btn image {
-    color: #FFFFFF;
+.deadline-dark-text .md-btn label,
+.deadline-dark-text .md-btn image {
+    color: #2563EB;
 }
 
-.deadline-light-text .md-btn:hover {
-    background-color: rgba(255, 255, 255, 0.28);
-    border-color: #FFFFFF;
-    color: #FFFFFF;
-}
-
-.deadline-light-text .md-btn:hover label,
-.deadline-light-text .md-btn:hover image {
-    color: #FFFFFF;
-}
-
-.deadline-light-text .md-btn-linked {
-    background-color: #FFFFFF;
-    border-color: #FFFFFF;
+.deadline-dark-text .md-btn:hover {
+    background-color: #DBEAFE;
+    border-color: #2563EB;
     color: #1D4ED8;
 }
 
-.deadline-light-text .md-btn-linked label,
-.deadline-light-text .md-btn-linked image {
+.deadline-dark-text .md-btn:hover label,
+.deadline-dark-text .md-btn:hover image {
     color: #1D4ED8;
 }
 
-.deadline-light-text button.restore-icon-btn {
-    background-color: rgba(16, 185, 129, 0.32);
-    border-color: rgba(255, 255, 255, 0.72);
+.deadline-dark-text .md-btn-linked {
+    background-color: #2563EB;
+    border-color: #2563EB;
     color: #FFFFFF;
 }
 
-.deadline-light-text button.restore-icon-btn image,
-.deadline-light-text button.restore-icon-btn label {
+.deadline-dark-text .md-btn-linked label,
+.deadline-dark-text .md-btn-linked image {
     color: #FFFFFF;
 }
 
-.deadline-light-text button.restore-icon-btn:hover {
+.deadline-dark-text button.restore-icon-btn {
+    background-color: rgba(16, 185, 129, 0.14);
+    border-color: rgba(5, 150, 105, 0.42);
+    color: #047857;
+}
+
+.deadline-dark-text button.restore-icon-btn image,
+.deadline-dark-text button.restore-icon-btn label {
+    color: #047857;
+}
+
+.deadline-dark-text button.restore-icon-btn:hover {
     background-color: #059669;
-    border-color: #FFFFFF;
+    border-color: #059669;
     color: #FFFFFF;
 }
 
-.deadline-light-text button.danger-icon-btn {
-    background-color: rgba(220, 38, 38, 0.30);
-    border-color: rgba(255, 255, 255, 0.65);
+.deadline-dark-text button.restore-icon-btn:hover image,
+.deadline-dark-text button.restore-icon-btn:hover label {
     color: #FFFFFF;
 }
 
-.deadline-light-text button.danger-icon-btn image,
-.deadline-light-text button.danger-icon-btn label {
+.deadline-dark-text button.danger-icon-btn {
+    background-color: rgba(220, 38, 38, 0.10);
+    border-color: rgba(220, 38, 38, 0.40);
+    color: #DC2626;
+}
+
+.deadline-dark-text button.danger-icon-btn image,
+.deadline-dark-text button.danger-icon-btn label {
+    color: #DC2626;
+}
+
+.deadline-dark-text button.danger-icon-btn:hover {
+    background-color: #DC2626;
+    border-color: #DC2626;
+    color: #FFFFFF;
+}
+
+.deadline-dark-text button.danger-icon-btn:hover image,
+.deadline-dark-text button.danger-icon-btn:hover label {
     color: #FFFFFF;
 }
 "#,

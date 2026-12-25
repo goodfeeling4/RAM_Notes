@@ -872,12 +872,8 @@ fn draw_card(
 
     for row in &card.rows {
         let urgency = (row.urgency_level as f64) / 10.0;
-        let row_bg_alpha = 0.06 + urgency * 0.34;
-        let (bg_r, bg_g, bg_b) = if row.urgency_level >= 3 {
-            (37.0 / 255.0, 99.0 / 255.0, 235.0 / 255.0)
-        } else {
-            (1.0, 1.0, 1.0)
-        };
+        let row_bg_alpha = urgency;
+        let uses_dark_text = row.urgency_level >= 5;
 
         let _ = cr.save();
         rounded_rect_path(
@@ -888,18 +884,26 @@ fn draw_card(
             row.total_h as f64,
             (m.radius * 0.65).max(6.0),
         );
-        cr.set_source_rgba(bg_r, bg_g, bg_b, row_bg_alpha);
+        cr.set_source_rgba(1.0, 1.0, 1.0, row_bg_alpha);
         let _ = cr.fill_preserve();
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.08 + urgency * 0.14);
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.14 + urgency * 0.86);
         cr.set_line_width(1.0);
         let _ = cr.stroke();
         let _ = cr.restore();
 
         // Left urgency indicator bar
         let bar_color = if row.is_overdue {
-            (1.0, 0.482, 0.447, 0.95) // #ff7b72 overdue coral
+            if uses_dark_text {
+                (0.863, 0.149, 0.149, 0.95) // #DC2626
+            } else {
+                (1.0, 0.482, 0.447, 0.95) // #ff7b72 overdue coral
+            }
         } else if row.urgency_level >= 6 {
-            (0.376, 0.647, 0.980, 0.95) // #60a5fa urgent blue
+            if uses_dark_text {
+                (0.145, 0.388, 0.922, 0.95) // #2563EB
+            } else {
+                (0.376, 0.647, 0.980, 0.95) // #60a5fa
+            }
         } else if row.urgency_level >= 3 {
             (0.478, 0.635, 0.780, 0.80)
         } else {
@@ -922,7 +926,13 @@ fn draw_card(
         let mut cy = ry + m.row_pad_y;
 
         let title_color = if row.task.is_important {
-            (0.988, 0.647, 0.647, 0.98) // #FCA5A5
+            if uses_dark_text {
+                (0.725, 0.110, 0.110, 0.98) // #B91C1C
+            } else {
+                (0.988, 0.647, 0.647, 0.98) // #FCA5A5
+            }
+        } else if uses_dark_text {
+            (0.059, 0.090, 0.165, 0.98) // #0F172A
         } else {
             (0.925, 0.945, 0.969, 0.96)
         };
@@ -942,7 +952,13 @@ fn draw_card(
 
         // Take-time + deadline (+ optional collapsed sub summary)
         let meta_color = if row.is_overdue {
-            (1.0, 0.54, 0.50, 0.95)
+            if uses_dark_text {
+                (0.761, 0.255, 0.047, 0.95) // #C2410C
+            } else {
+                (1.0, 0.54, 0.50, 0.95)
+            }
+        } else if uses_dark_text {
+            (0.278, 0.333, 0.412, 0.92) // #475569
         } else {
             (0.718, 0.765, 0.812, 0.88)
         };
@@ -954,6 +970,11 @@ fn draw_card(
             true,
             false,
         );
+        let time_color = if uses_dark_text {
+            (0.114, 0.306, 0.847, 0.98) // #1D4ED8
+        } else {
+            (0.561, 0.816, 1.0, 0.98) // #8fd0ff
+        };
         draw_text(
             cr,
             &row.take_time_label,
@@ -963,7 +984,7 @@ fn draw_card(
             m.meta_px,
             true,
             false,
-            (0.561, 0.816, 1.0, 0.98), // #8fd0ff
+            time_color,
             false,
         );
         let rest_meta = match &row.sub_summary {
@@ -987,6 +1008,11 @@ fn draw_card(
         if row.task.is_sub_notes_visible {
             if row.desc_h > 0 {
                 cy += 5;
+                let desc_color = if uses_dark_text {
+                    (0.278, 0.333, 0.412, 0.92)
+                } else {
+                    (0.74, 0.79, 0.84, 0.86)
+                };
                 draw_text(
                     cr,
                     row.task.description.trim(),
@@ -996,7 +1022,7 @@ fn draw_card(
                     m.sub_px,
                     false,
                     true,
-                    (0.74, 0.79, 0.84, 0.86),
+                    desc_color,
                     false,
                 );
                 cy += row.desc_h;
@@ -1005,7 +1031,13 @@ fn draw_card(
                 cy += 4;
                 let box_char = if sub.done { "☑" } else { "☐" };
                 let line = format!("{box_char} {} ({})", sub.title, sub.formatted_take_time());
-                let sub_rgba = if sub.done {
+                let sub_rgba = if uses_dark_text {
+                    if sub.done {
+                        (0.392, 0.455, 0.545, 0.78)
+                    } else {
+                        (0.118, 0.161, 0.231, 0.94)
+                    }
+                } else if sub.done {
                     (0.72, 0.77, 0.84, 0.78)
                 } else {
                     (0.86, 0.90, 0.94, 0.92)
