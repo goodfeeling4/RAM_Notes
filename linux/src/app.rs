@@ -6,8 +6,9 @@ use crate::icons::{
 use crate::markdown_editor::{open_markdown_editor, MarkdownTarget};
 use crate::models::{new_id, now_ms, sort_subtasks_in_place, HotState, TaskBucket, ThemePreference};
 use crate::storage::{
-    clear_trusted_peers, default_data_dir, disk_md_fingerprint, get_meta, list_trusted_peers,
-    load_state, open_db, query_data_version, revoke_trusted_peer, save_state, set_meta,
+    clear_trusted_peers, default_data_dir, disk_md_fingerprint, disk_md_fingerprint_conn,
+    get_meta, list_trusted_peers, load_state, open_db, query_data_version, revoke_trusted_peer,
+    save_state, set_meta,
 };
 use crate::style::build_css;
 use crate::timer_window::{create_timer_window, TimerWindowHandle};
@@ -371,12 +372,18 @@ pub fn run(start_timer_only: bool) {
             let last_ver = Rc::new(RefCell::new(
                 watch_conn.as_ref().map(query_data_version).unwrap_or(0),
             ));
-            let last_disk_fp = Rc::new(RefCell::new(disk_md_fingerprint(&ctx.data_dir)));
+            let last_disk_fp = Rc::new(RefCell::new(match &watch_conn {
+                Some(c) => disk_md_fingerprint_conn(c, &ctx.data_dir),
+                None => disk_md_fingerprint(&ctx.data_dir),
+            }));
             gtk4::glib::timeout_add_local(std::time::Duration::from_millis(400), move || {
                 if win_weak.upgrade().is_none() {
                     return gtk4::glib::ControlFlow::Break;
                 }
-                let cur_disk_fp = disk_md_fingerprint(&ctx.data_dir);
+                let cur_disk_fp = match &watch_conn {
+                    Some(c) => disk_md_fingerprint_conn(c, &ctx.data_dir),
+                    None => disk_md_fingerprint(&ctx.data_dir),
+                };
                 let disk_changed = cur_disk_fp != *last_disk_fp.borrow();
                 if let Some(conn) = &watch_conn {
                     let ver = query_data_version(conn);
@@ -384,7 +391,7 @@ pub fn run(start_timer_only: bool) {
                     if ver != *prev || disk_changed {
                         let reloaded = load_state(&ctx.data_dir);
                         *prev = query_data_version(conn);
-                        *last_disk_fp.borrow_mut() = disk_md_fingerprint(&ctx.data_dir);
+                        *last_disk_fp.borrow_mut() = disk_md_fingerprint_conn(conn, &ctx.data_dir);
                         crate::tbar::sync_tbar_process(&ctx.data_dir, &reloaded.timer);
                         let (theme_changed, ui_changed) = {
                             let cur = ctx.state.borrow();

@@ -1727,7 +1727,7 @@ pub fn run_daemon(data_dir: &Path) {
             .as_deref()
             .map(is_peer_in_active_lan_subnet)
             .unwrap_or(false);
-        let mut catchup_requested = matching_lan_active;
+        let mut attempt_sync_now = matching_lan_active;
         log_gate(&format!(
             "Connection gate initialized (state={}, matchingLan={matching_lan_active})",
             global_gate().current_state().as_str()
@@ -1737,7 +1737,12 @@ pub fn run_daemon(data_dir: &Path) {
         loop {
             let (unlocked_ev, network_ev, revoked_ev, wake_catchup, inbound_ev) = {
                 if let Ok(mut guard) = wake.state.lock() {
-                    if !pending_push && !catchup_requested && !guard.catchup_requested {
+                    let has_pending_signal = guard.catchup_requested
+                        || guard.unlocked_event
+                        || guard.network_event
+                        || guard.revoked_event
+                        || guard.inbound_sync_event;
+                    if !attempt_sync_now && !has_pending_signal {
                         let (g, _) = wake
                             .cv
                             .wait_timeout(guard, Duration::from_millis(500))
@@ -1765,7 +1770,7 @@ pub fn run_daemon(data_dir: &Path) {
 
             if revoked_ev {
                 pending_push = false;
-                catchup_requested = false;
+                attempt_sync_now = false;
                 last_blocked_subnet_host = None;
                 matching_lan_active = false;
             }
@@ -1773,7 +1778,7 @@ pub fn run_daemon(data_dir: &Path) {
                 pending_push = false;
             }
             if unlocked_ev || wake_catchup {
-                catchup_requested = true;
+                attempt_sync_now = true;
                 last_blocked_subnet_host = None;
             }
 
@@ -1792,6 +1797,7 @@ pub fn run_daemon(data_dir: &Path) {
                     seen_remote_seq = cur_remote_seq;
                 } else {
                     pending_push = true;
+                    attempt_sync_now = true;
                 }
             }
 
@@ -1811,7 +1817,7 @@ pub fn run_daemon(data_dir: &Path) {
                             log_gate(
                                 "Matching Wi-Fi/Hotspot connected -> scheduling immediate health/sync check",
                             );
-                            catchup_requested = true;
+                            attempt_sync_now = true;
                         }
                     } else if matching_lan_active {
                         matching_lan_active = false;
@@ -1826,22 +1832,20 @@ pub fn run_daemon(data_dir: &Path) {
                 }
             }
 
-            if pending_push || catchup_requested {
+            if attempt_sync_now {
+                attempt_sync_now = false;
                 let Some(peer_str) = peer else {
                     pending_push = false;
-                    catchup_requested = false;
                     global_gate().on_peer_revoked();
                     continue;
                 };
                 let Some((host, port)) = parsed_peer else {
                     pending_push = false;
-                    catchup_requested = false;
                     global_gate().on_peer_revoked();
                     continue;
                 };
                 if list_trusted_peers(&watch_dir).is_empty() {
                     pending_push = false;
-                    catchup_requested = false;
                     global_gate().on_peer_revoked();
                     continue;
                 }
@@ -1855,8 +1859,6 @@ pub fn run_daemon(data_dir: &Path) {
                         ));
                         last_blocked_subnet_host = Some(host);
                     }
-                    // Consume one-shot startup/unlock catchup; retain pending_push until matching subnet returns.
-                    catchup_requested = false;
                     let _ = global_gate().ensure_ready_for_auto_sync("", 0, false);
                     continue;
                 }
@@ -1870,7 +1872,6 @@ pub fn run_daemon(data_dir: &Path) {
                             global_gate().current_state().as_str()
                         ));
                     }
-                    catchup_requested = false;
                     continue;
                 }
 
@@ -1878,7 +1879,6 @@ pub fn run_daemon(data_dir: &Path) {
                 match sync_with_peer(&watch_dir, &peer_str, &local) {
                     Ok(merged) => {
                         pending_push = false;
-                        catchup_requested = false;
                         if !merged.same_sync_content(&local) {
                             let new_seq = seq_watch.fetch_add(1, Ordering::AcqRel) + 1;
                             seen_remote_seq = new_seq;
@@ -1888,11 +1888,12 @@ pub fn run_daemon(data_dir: &Path) {
                         }
                     }
                     Err(_) => {
-                        // sync_with_peer already moved global_gate() to SleepingUntilUnlock.
-                        catchup_requested = false;
+                        // sync_with_peer already moved global_gate() to SleepingUntilUnlock;
+                        // pending_push stays true so next unlock/reconnect pushes automatically.
                     }
                 }
             }
+            let _ = pending_push;
         }
     });
 
