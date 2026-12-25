@@ -1804,9 +1804,11 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
 
     let peer_row = GtkBox::new(Orientation::Horizontal, 8);
     let peer_entry = Entry::new();
+    peer_entry.set_placeholder_text(Some(&format!("e.g. 192.168.43.1:{port}")));
     let saved_peer = get_meta(&ctx.data_dir, "last_sync_peer")
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| format!("192.168.43.1:{port}"));
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_default();
     peer_entry.set_text(&saved_peer);
     peer_entry.set_hexpand(true);
 
@@ -1849,9 +1851,12 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
                 match rx.try_recv() {
                     Ok(Ok(merged)) => {
                         set_meta(&ctx_done.data_dir, "last_sync_peer", &addr_c);
-                        let _ = save_state(&ctx_done.data_dir, &merged);
-                        *ctx_done.state.borrow_mut() = merged;
-                        render(&ctx_done);
+                        let local_cur = ctx_done.state.borrow().clone();
+                        if !merged.same_sync_content(&local_cur) {
+                            let _ = save_state(&ctx_done.data_dir, &merged);
+                            *ctx_done.state.borrow_mut() = merged;
+                            render(&ctx_done);
+                        }
                         status_c.set_text("Synced and merged successfully!");
                         btn_c.set_sensitive(true);
                         gtk4::glib::ControlFlow::Break
@@ -1909,8 +1914,12 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
             let d_id = peer.device_id.clone();
             let dir_r = ctx.data_dir.clone();
             let row_ref = p_row.clone();
+            let peer_entry_r = peer_entry.clone();
             revoke_btn.connect_clicked(move |_| {
-                revoke_trusted_peer(&dir_r, &d_id);
+                if revoke_trusted_peer(&dir_r, &d_id) {
+                    peer_entry_r.set_text("");
+                }
+                crate::sync::notify_daemon_peer_revoked();
                 row_ref.set_visible(false);
             });
             p_row.append(&p_lbl);
@@ -1925,12 +1934,15 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
         let ctx_r = ctx.clone();
         let win_r = win.clone();
         let status_r = status_lbl.clone();
+        let peer_entry_r = peer_entry.clone();
         regen_btn.connect_clicked(move |_| {
             if let Err(e) = crate::crypto::DeviceIdentity::regenerate(&ctx_r.data_dir) {
                 status_r.set_text(&e);
                 return;
             }
             clear_trusted_peers(&ctx_r.data_dir);
+            peer_entry_r.set_text("");
+            crate::sync::notify_daemon_peer_revoked();
             if crate::sync::is_systemd_daemon_active() {
                 let _ = crate::sync::restart_systemd_daemon();
             }

@@ -1313,6 +1313,7 @@ fn run_session_and_signal_loop(ctrl: WallpaperController) {
                 eprintln!("ram-notes daemon: Unlock signal on {path} -> refresh wallpaper");
                 c_unlock.locked.store(false, Ordering::SeqCst);
                 c_unlock.request_refresh(true);
+                crate::sync::notify_daemon_unlock();
             },
         ));
 
@@ -1338,6 +1339,7 @@ fn run_session_and_signal_loop(ctrl: WallpaperController) {
                         c_props.switch_off_now();
                     } else {
                         c_props.request_refresh(true);
+                        crate::sync::notify_daemon_unlock();
                     }
                 }
             },
@@ -1360,7 +1362,32 @@ fn run_session_and_signal_loop(ctrl: WallpaperController) {
                 } else {
                     c_sleep.locked.store(false, Ordering::SeqCst);
                     c_sleep.request_refresh(true);
+                    crate::sync::notify_daemon_unlock();
                 }
+            },
+        ));
+
+        _sys_subs.push(conn.signal_subscribe(
+            None,
+            Some("org.freedesktop.NetworkManager"),
+            Some("StateChanged"),
+            Some("/org/freedesktop/NetworkManager"),
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |_, _, _, _, _, _| {
+                crate::sync::notify_daemon_network_changed();
+            },
+        ));
+
+        _sys_subs.push(conn.signal_subscribe(
+            None,
+            Some("org.freedesktop.DBus.Properties"),
+            Some("PropertiesChanged"),
+            Some("/org/freedesktop/NetworkManager"),
+            Some("org.freedesktop.NetworkManager"),
+            gio::DBusSignalFlags::NONE,
+            move |_, _, _, _, _, _| {
+                crate::sync::notify_daemon_network_changed();
             },
         ));
 
@@ -1401,6 +1428,7 @@ fn run_session_and_signal_loop(ctrl: WallpaperController) {
                     c_ss.switch_off_now();
                 } else {
                     c_ss.request_refresh(true);
+                    crate::sync::notify_daemon_unlock();
                 }
             },
         ));

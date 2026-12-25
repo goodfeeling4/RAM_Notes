@@ -222,8 +222,7 @@ pub fn query_data_version(conn: &Connection) -> i64 {
         .unwrap_or(0)
 }
 
-pub fn get_meta(dir: &Path, key: &str) -> Option<String> {
-    let conn = open_db(dir).ok()?;
+pub fn get_meta_conn(conn: &Connection, key: &str) -> Option<String> {
     conn.query_row(
         "SELECT value FROM app_meta WHERE key = ?1",
         params![key],
@@ -232,13 +231,14 @@ pub fn get_meta(dir: &Path, key: &str) -> Option<String> {
     .ok()
 }
 
+pub fn get_meta(dir: &Path, key: &str) -> Option<String> {
+    let conn = open_db(dir).ok()?;
+    get_meta_conn(&conn, key)
+}
+
 pub fn set_meta(dir: &Path, key: &str, value: &str) {
     if let Ok(conn) = open_db(dir) {
-        let _ = conn.execute(
-            "INSERT INTO app_meta(key, value) VALUES(?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![key, value],
-        );
+        set_meta_conn(&conn, key, value);
     }
 }
 
@@ -370,16 +370,47 @@ pub fn upsert_trusted_peer(dir: &Path, peer: &TrustedPeer) {
     }
 }
 
-pub fn revoke_trusted_peer(dir: &Path, device_id: &str) {
-    if let Ok(conn) = open_db(dir) {
-        let _ = conn.execute("DELETE FROM trusted_peers WHERE device_id = ?1", params![device_id]);
+pub fn revoke_trusted_peer(dir: &Path, device_id: &str) -> bool {
+    let Ok(conn) = open_db(dir) else {
+        return false;
+    };
+    let _ = conn.execute("DELETE FROM trusted_peers WHERE device_id = ?1", params![device_id]);
+
+    let last_peer = get_meta_conn(&conn, "last_sync_peer")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let bound_for_last = last_peer
+        .as_deref()
+        .and_then(|lp| get_meta_conn(&conn, &format!("peer_id_for:{lp}")));
+
+    let _ = conn.execute(
+        "DELETE FROM app_meta WHERE key LIKE 'peer_id_for:%' AND value = ?1",
+        params![device_id],
+    );
+    let _ = conn.execute(
+        "DELETE FROM app_meta WHERE key = 'last_sync_peer_id' AND value = ?1",
+        params![device_id],
+    );
+
+    let remaining_peers: i64 = conn
+        .query_row("SELECT COUNT(*) FROM trusted_peers", [], |r| r.get(0))
+        .unwrap_or(0);
+    let should_clear_last_peer = remaining_peers == 0
+        || (last_peer.is_some()
+            && (bound_for_last.is_none() || bound_for_last.as_deref() == Some(device_id)));
+    if should_clear_last_peer {
+        let _ = conn.execute("DELETE FROM app_meta WHERE key = 'last_sync_peer'", []);
+        return true;
     }
+    false
 }
 
 pub fn clear_trusted_peers(dir: &Path) {
     if let Ok(conn) = open_db(dir) {
         let _ = conn.execute("DELETE FROM trusted_peers", []);
+        let _ = conn.execute("DELETE FROM app_meta WHERE key LIKE 'peer_id_for:%'", []);
         let _ = conn.execute("DELETE FROM app_meta WHERE key = 'last_sync_peer_id'", []);
+        let _ = conn.execute("DELETE FROM app_meta WHERE key = 'last_sync_peer'", []);
     }
 }
 
@@ -907,19 +938,11 @@ struct MdDiskRecord {
     mtime_ms: i64,
 }
 
-fn get_meta_conn(conn: &Connection, key: &str) -> Option<String> {
-    conn.query_row(
-        "SELECT value FROM app_meta WHERE key = ?1",
-        params![key],
-        |row| row.get::<_, String>(0),
-    )
-    .ok()
-}
-
 fn set_meta_conn(conn: &Connection, key: &str, value: &str) {
     let _ = conn.execute(
         "INSERT INTO app_meta(key, value) VALUES(?1, ?2)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value
+         WHERE app_meta.value != excluded.value",
         params![key, value],
     );
 }
@@ -1002,6 +1025,16 @@ fn find_newest_md_in_dir(dir: &Path, root_canon: &Path) -> Option<(String, PathB
 
 /// Lightweight metadata-only fingerprint of `<data_dir>/md_notes` and linked external `.md` files.
 pub fn disk_md_fingerprint(data_dir: &Path) -> u64 {
+    let raw_links = get_meta(data_dir, META_LOCAL_MD_LINKS_JSON);
+    disk_md_fingerprint_with_links(data_dir, raw_links.as_deref())
+}
+
+pub fn disk_md_fingerprint_conn(conn: &Connection, data_dir: &Path) -> u64 {
+    let raw_links = get_meta_conn(conn, META_LOCAL_MD_LINKS_JSON);
+    disk_md_fingerprint_with_links(data_dir, raw_links.as_deref())
+}
+
+fn disk_md_fingerprint_with_links(data_dir: &Path, raw_links: Option<&str>) -> u64 {
     let mut fp: u64 = 0xcbf29ce484222325;
     let root = md_notes_dir(data_dir);
     if root.exists() {
@@ -1050,8 +1083,8 @@ pub fn disk_md_fingerprint(data_dir: &Path) -> u64 {
             }
         }
     }
-    if let Some(raw_links) = get_meta(data_dir, META_LOCAL_MD_LINKS_JSON) {
-        if let Ok(links) = serde_json::from_str::<BTreeMap<String, String>>(&raw_links) {
+    if let Some(raw_links) = raw_links {
+        if let Ok(links) = serde_json::from_str::<BTreeMap<String, String>>(raw_links) {
             for (owner_id, path_str) in links {
                 let p = Path::new(path_str.trim());
                 if let Ok(meta) = fs::metadata(p) {
@@ -1685,6 +1718,40 @@ mod tests {
         assert!(loaded.unlinked_md_history[0].is_pinned);
         assert_eq!(loaded.purged_unlinked_md.len(), 1);
         assert_eq!(loaded.purged_unlinked_md[0].id, "old_purged_umd");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn set_meta_skips_redundant_writes_and_revoke_cleans_bindings() {
+        let dir = std::env::temp_dir().join(format!("ram_notes_meta_revoke_{}", now_ms()));
+        let _ = fs::remove_dir_all(&dir);
+
+        let conn_watch = open_db(&dir).unwrap();
+        set_meta(&dir, "last_sync_peer", "192.168.1.2:47474");
+        let ver_after_first = query_data_version(&conn_watch);
+        // Writing identical value must not bump SQLite data_version
+        set_meta(&dir, "last_sync_peer", "192.168.1.2:47474");
+        assert_eq!(query_data_version(&conn_watch), ver_after_first);
+
+        upsert_trusted_peer(
+            &dir,
+            &TrustedPeer {
+                device_id: "peer_1".into(),
+                label: "Phone".into(),
+                public_key_b64: "pk".into(),
+                shared_key_b64: "sk".into(),
+                paired_at_ms: 1000,
+            },
+        );
+        set_meta(&dir, "last_sync_peer_id", "peer_1");
+        set_meta(&dir, "peer_id_for:192.168.1.2:47474", "peer_1");
+
+        assert!(revoke_trusted_peer(&dir, "peer_1"));
+        assert!(list_trusted_peers(&dir).is_empty());
+        assert!(get_meta(&dir, "last_sync_peer").is_none());
+        assert!(get_meta(&dir, "last_sync_peer_id").is_none());
+        assert!(get_meta(&dir, "peer_id_for:192.168.1.2:47474").is_none());
 
         let _ = fs::remove_dir_all(&dir);
     }
