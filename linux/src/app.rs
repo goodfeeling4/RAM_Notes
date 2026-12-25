@@ -22,6 +22,10 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 
+struct ActiveBucketDrag {
+    bucket_id: String,
+}
+
 struct AppCtx {
     state: Rc<RefCell<HotState>>,
     data_dir: PathBuf,
@@ -29,6 +33,8 @@ struct AppCtx {
     content_stack: Stack,
     buckets_scroll: ScrolledWindow,
     buckets_row: GtkBox,
+    rendered_bucket_cards: Rc<RefCell<Vec<(String, GtkBox)>>>,
+    active_drag_bucket: Rc<RefCell<Option<ActiveBucketDrag>>>,
     last_rendered_bucket_count: Rc<Cell<usize>>,
     pending_scroll_bucket_idx: Rc<Cell<Option<usize>>>,
     history_scroll: ScrolledWindow,
@@ -145,6 +151,11 @@ pub fn run(start_timer_only: bool) {
         buckets_row.set_vexpand(true);
         buckets_row.set_halign(Align::Center);
         buckets_scroll.set_child(Some(&buckets_row));
+
+        let rendered_bucket_cards: Rc<RefCell<Vec<(String, GtkBox)>>> =
+            Rc::new(RefCell::new(Vec::new()));
+        let active_drag_bucket: Rc<RefCell<Option<ActiveBucketDrag>>> =
+            Rc::new(RefCell::new(None));
 
         // Edge auto-scroll during bucket drag-and-drop
         {
@@ -263,6 +274,8 @@ pub fn run(start_timer_only: bool) {
             content_stack,
             buckets_scroll,
             buckets_row,
+            rendered_bucket_cards,
+            active_drag_bucket,
             last_rendered_bucket_count: Rc::new(Cell::new(0)),
             pending_scroll_bucket_idx,
             history_scroll,
@@ -276,6 +289,117 @@ pub fn run(start_timer_only: bool) {
             theme_btn: theme_btn.clone(),
             timer_handle,
         });
+
+        // Gap-free live bucket drag-and-drop reordering across the entire buckets viewport.
+        // Uses glib::Bytes + Capture phase so child Entry/Button/ScrolledWindow widgets never steal drops.
+        {
+            let move_dragged_bucket_to_x = |ctx_ref: &Rc<AppCtx>, src_b_id: &str, x: f64| {
+                let mut cards = ctx_ref.rendered_bucket_cards.borrow_mut();
+                let Some(from_idx) = cards.iter().position(|(id, _)| id == src_b_id) else {
+                    return;
+                };
+                let mut bounds_list = Vec::with_capacity(cards.len());
+                for (_, card) in cards.iter() {
+                    let Some(b) = card.compute_bounds(&ctx_ref.buckets_scroll) else {
+                        return;
+                    };
+                    bounds_list.push((b.x() as f64, b.width() as f64));
+                }
+                // Wait one frame if GTK4 hasn't laid out the previous live swap yet.
+                if !bounds_list
+                    .windows(2)
+                    .all(|p| p[0].0 + p[0].1 * 0.5 <= p[1].0 + p[1].1 * 0.5)
+                {
+                    return;
+                }
+                let target_idx = compute_bucket_drag_target_index(&bounds_list, from_idx, x);
+                if target_idx != from_idx {
+                    let moved = cards.remove(from_idx);
+                    let moved_card = moved.1.clone();
+                    cards.insert(target_idx, moved);
+                    let anchor = if target_idx > 0 {
+                        Some(cards[target_idx - 1].1.clone())
+                    } else {
+                        None
+                    };
+                    ctx_ref
+                        .buckets_row
+                        .reorder_child_after(&moved_card, anchor.as_ref());
+                }
+            };
+
+            let drop_target = gtk4::DropTarget::new(
+                gtk4::glib::Bytes::static_type(),
+                gtk4::gdk::DragAction::MOVE,
+            );
+            drop_target.set_propagation_phase(gtk4::PropagationPhase::Capture);
+            {
+                let ctx_m = ctx.clone();
+                drop_target.connect_motion(move |_, x, _| {
+                    let src_id = {
+                        let drag_guard = ctx_m.active_drag_bucket.borrow();
+                        let Some(ref active) = *drag_guard else {
+                            return gtk4::gdk::DragAction::MOVE;
+                        };
+                        active.bucket_id.clone()
+                    };
+                    move_dragged_bucket_to_x(&ctx_m, &src_id, x);
+                    gtk4::gdk::DragAction::MOVE
+                });
+            }
+            {
+                let ctx_d = ctx.clone();
+                drop_target.connect_drop(move |_, value, x, _| {
+                    let Ok(bytes) = value.get::<gtk4::glib::Bytes>() else {
+                        return false;
+                    };
+                    let Ok(src_id) = std::str::from_utf8(bytes.as_ref()) else {
+                        return false;
+                    };
+                    if !src_id.starts_with("bucket:") {
+                        return false;
+                    }
+                    let src_b_id = &src_id["bucket:".len()..];
+
+                    move_dragged_bucket_to_x(&ctx_d, src_b_id, x);
+                    let final_ids: Vec<String> = {
+                        let cards = ctx_d.rendered_bucket_cards.borrow();
+                        for (id, card) in cards.iter() {
+                            if id == src_b_id {
+                                card.remove_css_class("bucket-card-dragging");
+                            }
+                        }
+                        cards.iter().map(|(id, _)| id.clone()).collect()
+                    };
+                    *ctx_d.active_drag_bucket.borrow_mut() = None;
+
+                    let changed = {
+                        let mut st = ctx_d.state.borrow_mut();
+                        let current_ids: Vec<String> =
+                            st.buckets.iter().map(|b| b.id.clone()).collect();
+                        if final_ids.len() == current_ids.len() && final_ids != current_ids {
+                            if st.reorder_buckets(&final_ids, now_ms()) {
+                                let _ = save_state(&ctx_d.data_dir, &st);
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    };
+
+                    if changed {
+                        let ctx_idle = ctx_d.clone();
+                        gtk4::glib::idle_add_local_once(move || {
+                            render(&ctx_idle);
+                        });
+                    }
+                    true
+                });
+            }
+            ctx.buckets_scroll.add_controller(drop_target);
+        }
 
         render(&ctx);
 
@@ -418,7 +542,7 @@ pub fn run(start_timer_only: bool) {
                             };
                             update_icon_only_button(&ctx.theme_btn, icon_name, theme_tip);
                         }
-                        if ui_changed {
+                        if ui_changed && ctx.active_drag_bucket.borrow().is_none() {
                             render(&ctx);
                         }
                     }
@@ -433,7 +557,7 @@ pub fn run(start_timer_only: bool) {
                             || cur.unlinked_md_history != reloaded.unlinked_md_history
                     };
                     *ctx.state.borrow_mut() = reloaded;
-                    if ui_changed {
+                    if ui_changed && ctx.active_drag_bucket.borrow().is_none() {
                         render(&ctx);
                     }
                 }
@@ -527,6 +651,7 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
     let prev_bucket_count = ctx.last_rendered_bucket_count.get();
     ctx.last_rendered_bucket_count.set(bucket_count);
 
+    ctx.rendered_bucket_cards.borrow_mut().clear();
     while let Some(child) = ctx.buckets_row.first_child() {
         ctx.buckets_row.remove(&child);
     }
@@ -536,83 +661,9 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
         card.add_css_class("bucket-card");
         card.set_size_request(370, -1);
         card.set_vexpand(true);
-
-        // Allow dropping another bucket onto this card (left half = before, right half = after)
-        if bucket_count > 1 {
-            let drop_target =
-                gtk4::DropTarget::new(String::static_type(), gtk4::gdk::DragAction::MOVE);
-            {
-                let card_c = card.clone();
-                drop_target.connect_motion(move |_, x, _| {
-                    let w = card_c.width() as f64;
-                    card_c.remove_css_class("bucket-drop-left");
-                    card_c.remove_css_class("bucket-drop-right");
-                    if x < w * 0.5 {
-                        card_c.add_css_class("bucket-drop-left");
-                    } else {
-                        card_c.add_css_class("bucket-drop-right");
-                    }
-                    gtk4::gdk::DragAction::MOVE
-                });
-            }
-            {
-                let card_c = card.clone();
-                drop_target.connect_leave(move |_| {
-                    card_c.remove_css_class("bucket-drop-left");
-                    card_c.remove_css_class("bucket-drop-right");
-                });
-            }
-            {
-                let card_c = card.clone();
-                let target_b_id = bucket.id.clone();
-                let ctx_c = ctx.clone();
-                drop_target.connect_drop(move |_, value, x, _| {
-                    card_c.remove_css_class("bucket-drop-left");
-                    card_c.remove_css_class("bucket-drop-right");
-                    let Ok(src_b_id) = value.get::<String>() else {
-                        return false;
-                    };
-                    if src_b_id == target_b_id {
-                        return false;
-                    }
-                    let drop_after = x >= (card_c.width() as f64) * 0.5;
-                    let new_idx = {
-                        let mut st = ctx_c.state.borrow_mut();
-                        let mut ids: Vec<String> =
-                            st.buckets.iter().map(|b| b.id.clone()).collect();
-                        if let Some(from_idx) = ids.iter().position(|id| id == &src_b_id) {
-                            ids.remove(from_idx);
-                            if let Some(target_idx) = ids.iter().position(|id| id == &target_b_id) {
-                                let insert_idx =
-                                    if drop_after { target_idx + 1 } else { target_idx };
-                                ids.insert(insert_idx, src_b_id.clone());
-                                let current_ids: Vec<String> =
-                                    st.buckets.iter().map(|b| b.id.clone()).collect();
-                                if ids != current_ids {
-                                    st.reorder_buckets(&ids, now_ms());
-                                    let _ = save_state(&ctx_c.data_dir, &st);
-                                    Some(insert_idx)
-                                } else {
-                                    None
-                                }
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        }
-                    };
-                    if let Some(idx) = new_idx {
-                        ctx_c.pending_scroll_bucket_idx.set(Some(idx));
-                        render(&ctx_c);
-                        true
-                    } else {
-                        false
-                    }
-                });
-            }
-            card.add_controller(drop_target);
-        }
+        ctx.rendered_bucket_cards
+            .borrow_mut()
+            .push((bucket.id.clone(), card.clone()));
 
         // Top row: drag handle + optional delete on left, centered click-to-rename title, + Add task on right
         let top_row = CenterBox::new();
@@ -638,21 +689,37 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
             {
                 let b_id = bucket.id.clone();
                 drag_src.connect_prepare(move |_, _, _| {
-                    Some(gtk4::gdk::ContentProvider::for_value(&b_id.to_value()))
+                    let payload = format!("bucket:{b_id}");
+                    let bytes = gtk4::glib::Bytes::from_owned(payload.into_bytes());
+                    Some(gtk4::gdk::ContentProvider::for_value(&bytes.to_value()))
                 });
             }
             {
+                let b_id = bucket.id.clone();
                 let card_c = card.clone();
+                let top_row_c = top_row.clone();
+                let ctx_c = ctx.clone();
                 drag_src.connect_drag_begin(move |src, _| {
+                    *ctx_c.active_drag_bucket.borrow_mut() = Some(ActiveBucketDrag {
+                        bucket_id: b_id.clone(),
+                    });
                     card_c.add_css_class("bucket-card-dragging");
-                    let paintable = gtk4::WidgetPaintable::new(Some(&card_c));
-                    src.set_icon(Some(&paintable), 24, 24);
+                    let paintable = gtk4::WidgetPaintable::new(Some(&top_row_c));
+                    src.set_icon(Some(&paintable), 24, 16);
                 });
             }
             {
                 let card_c = card.clone();
-                drag_src.connect_drag_end(move |_, _, _| {
+                let ctx_c = ctx.clone();
+                drag_src.connect_drag_end(move |_, _, delete_data| {
                     card_c.remove_css_class("bucket-card-dragging");
+                    let was_active = ctx_c.active_drag_bucket.borrow_mut().take().is_some();
+                    if was_active && !delete_data {
+                        let ctx_idle = ctx_c.clone();
+                        gtk4::glib::idle_add_local_once(move || {
+                            render(&ctx_idle);
+                        });
+                    }
                 });
             }
             drag_handle.add_controller(drag_src);
@@ -2018,4 +2085,62 @@ fn build_qr_widget(payload: &str, caption: &str) -> GtkBox {
     container.append(&hint);
 
     container
+}
+
+/// Computes the target bucket index during horizontal drag using `(x, width)` card bounds
+/// with directional hysteresis (`30%` entry moving right, `70%` entry moving left).
+fn compute_bucket_drag_target_index(
+    bounds_list: &[(f64, f64)],
+    from_idx: usize,
+    pointer_x: f64,
+) -> usize {
+    if from_idx >= bounds_list.len() {
+        return from_idx;
+    }
+    let mut target_idx = from_idx;
+    for (i, &(bx, bw)) in bounds_list.iter().enumerate().skip(from_idx + 1) {
+        if pointer_x > bx + bw * 0.30 {
+            target_idx = i;
+        } else {
+            break;
+        }
+    }
+    if target_idx == from_idx {
+        for (i, &(bx, bw)) in bounds_list[..from_idx].iter().enumerate().rev() {
+            if pointer_x < bx + bw * 0.70 {
+                target_idx = i;
+            } else {
+                break;
+            }
+        }
+    }
+    target_idx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_bucket_drag_target_index;
+
+    #[test]
+    fn bucket_drag_target_moves_across_multiple_cards_both_directions() {
+        // 4 buckets of width 370 with 12px spacing
+        let bounds = vec![
+            (0.0, 370.0),
+            (382.0, 370.0),
+            (764.0, 370.0),
+            (1146.0, 370.0),
+        ];
+
+        // Dragging bucket 0 left-to-right can cross 1, 2, or all 3 buckets
+        assert_eq!(compute_bucket_drag_target_index(&bounds, 0, 200.0), 0);
+        assert_eq!(compute_bucket_drag_target_index(&bounds, 0, 520.0), 1);
+        assert_eq!(compute_bucket_drag_target_index(&bounds, 0, 900.0), 2);
+        assert_eq!(compute_bucket_drag_target_index(&bounds, 0, 1300.0), 3);
+
+        // Dragging bucket 3 right-to-left can cross 1, 2, or all 3 buckets
+        assert_eq!(compute_bucket_drag_target_index(&bounds, 3, 1300.0), 3);
+        assert_eq!(compute_bucket_drag_target_index(&bounds, 3, 900.0), 2);
+        assert_eq!(compute_bucket_drag_target_index(&bounds, 3, 500.0), 1);
+        assert_eq!(compute_bucket_drag_target_index(&bounds, 3, 120.0), 0);
+    }
 }
