@@ -402,7 +402,7 @@ data class TaskNote(
     }
 
     /**
-     * Returns 0.0 (far from deadline -> clear background) to 1.0 (at/past deadline -> full blue).
+     * Returns 0.0 (far from deadline -> clear background) to 1.0 (at/past deadline -> full white).
      */
     fun deadlineUrgency(nowMs: Long): Float {
         val remainingMs = deadlineAtMs - nowMs
@@ -412,27 +412,27 @@ data class TaskNote(
     }
 
     /**
-     * Discrete 0..10 bucket for widget RemoteViews rounded-rectangle blue backgrounds.
+     * Discrete 0..10 bucket for widget RemoteViews rounded-rectangle white urgency backgrounds.
      */
     fun deadlineColorLevel(nowMs: Long): Int {
         return (deadlineUrgency(nowMs) * 10f).roundToInt().coerceIn(0, 10)
     }
 
     /**
-     * Smooth ARGB blue background color from clear (alpha=0) to full blue (alpha=255).
+     * Smooth ARGB white background color from clear (alpha=0) to full white (alpha=255).
      */
     fun deadlineFillColorArgb(nowMs: Long): Int {
         val alpha = (deadlineUrgency(nowMs) * 255f).roundToInt().coerceIn(0, 255)
-        return (alpha shl 24) or (BLUE_R shl 16) or (BLUE_G shl 8) or BLUE_B
+        return (alpha shl 24) or (URGENT_R shl 16) or (URGENT_G shl 8) or URGENT_B
     }
 
     fun deadlineStrokeColorArgb(nowMs: Long): Int {
         val urgency = deadlineUrgency(nowMs)
         val alpha = (77 + urgency * 178f).roundToInt().coerceIn(77, 255)
-        return (alpha shl 24) or (BLUE_R shl 16) or (BLUE_G shl 8) or BLUE_B
+        return (alpha shl 24) or (URGENT_R shl 16) or (URGENT_G shl 8) or URGENT_B
     }
 
-    fun usesLightTextOnCard(nowMs: Long): Boolean {
+    fun usesDarkTextOnCard(nowMs: Long): Boolean {
         return deadlineColorLevel(nowMs) >= 5
     }
 
@@ -678,9 +678,9 @@ data class TaskNote(
         const val DEFAULT_TAKE_TIME_MINUTES = 25
         const val DEADLINE_HORIZON_MS = 7L * 24L * 60L * 60L * 1000L // 7 days
 
-        const val BLUE_R = 37
-        const val BLUE_G = 99
-        const val BLUE_B = 235
+        const val URGENT_R = 255
+        const val URGENT_G = 255
+        const val URGENT_B = 255
 
         private val DEADLINE_FMT = object : ThreadLocal<SimpleDateFormat>() {
             override fun initialValue(): SimpleDateFormat =

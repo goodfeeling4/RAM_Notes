@@ -579,17 +579,22 @@ class MainActivity : Activity() {
         row.layoutParams = lp
 
         val level = task.deadlineColorLevel(nowMs)
-        val useLightText = task.usesLightTextOnCard(nowMs)
+        val useDarkText = task.usesDarkTextOnCard(nowMs)
         row.setBackgroundResource(RamNotesWidgetService.BLUE_BG_DRAWABLES[level])
 
-        val primaryColor = getColor(
-            if (useLightText) R.color.widget_on_blue_primary else R.color.widget_text_primary
+        val titleColor = getColor(
+            when {
+                task.isImportant && useDarkText -> R.color.important_text_on_white
+                task.isImportant -> R.color.important_text
+                useDarkText -> R.color.widget_on_white_primary
+                else -> R.color.widget_text_primary
+            }
         )
         val secondaryColor = getColor(
-            if (useLightText) R.color.widget_on_blue_secondary else R.color.widget_text_secondary
+            if (useDarkText) R.color.widget_on_white_secondary else R.color.widget_text_secondary
         )
         val timeColor = getColor(
-            if (useLightText) R.color.widget_on_blue_primary else R.color.widget_accent
+            if (useDarkText) R.color.widget_on_white_accent else R.color.widget_accent
         )
 
         val textTapArea = row.findViewById<View>(R.id.widget_item_text_tap)
@@ -602,12 +607,9 @@ class MainActivity : Activity() {
         val editBtn = row.findViewById<ImageView>(R.id.widget_item_edit)
         val doneBtn = row.findViewById<ImageView>(R.id.widget_item_done)
         val subnotesView = row.findViewById<TextView>(R.id.widget_item_subnotes)
-        val importantDot = row.findViewById<ImageView>(R.id.widget_item_important_dot)
-
-        importantDot.visibility = if (task.isImportant) View.VISIBLE else View.GONE
 
         titleView.text = task.title
-        titleView.setTextColor(primaryColor)
+        titleView.setTextColor(titleColor)
 
         takeTimeView.text = task.formattedTakeTime()
         takeTimeView.setTextColor(timeColor)
@@ -619,9 +621,9 @@ class MainActivity : Activity() {
             toggleBtn.visibility = View.VISIBLE
             toggleBtn.setImageResource(
                 when {
-                    task.isSubNotesVisible && useLightText -> R.drawable.ic_hide_notes_white
+                    task.isSubNotesVisible && useDarkText -> R.drawable.ic_hide_notes_on_white
                     task.isSubNotesVisible -> R.drawable.ic_hide_notes
-                    useLightText -> R.drawable.ic_show_notes_white
+                    useDarkText -> R.drawable.ic_show_notes_on_white
                     else -> R.drawable.ic_show_notes
                 }
             )
@@ -645,9 +647,9 @@ class MainActivity : Activity() {
         mdBtn.visibility = View.VISIBLE
         mdBtn.setImageResource(
             when {
-                task.hasMarkdown && useLightText -> R.drawable.ic_markdown_linked_white
+                task.hasMarkdown && useDarkText -> R.drawable.ic_markdown_linked_on_white
                 task.hasMarkdown -> R.drawable.ic_markdown_linked
-                useLightText -> R.drawable.ic_markdown_white
+                useDarkText -> R.drawable.ic_markdown_on_white
                 else -> R.drawable.ic_markdown
             }
         )
@@ -660,9 +662,9 @@ class MainActivity : Activity() {
         pinBtn.visibility = View.VISIBLE
         pinBtn.setImageResource(
             when {
-                task.isPinned && useLightText -> R.drawable.ic_pin_on_white
+                task.isPinned && useDarkText -> R.drawable.ic_pin_on_on_white
                 task.isPinned -> R.drawable.ic_pin_on
-                useLightText -> R.drawable.ic_pin_off_white
+                useDarkText -> R.drawable.ic_pin_off_on_white
                 else -> R.drawable.ic_pin_off
             }
         )
@@ -681,7 +683,7 @@ class MainActivity : Activity() {
             doneBtn.setOnClickListener(null)
         } else {
             doneBtn.visibility = View.VISIBLE
-            doneBtn.setImageResource(if (useLightText) R.drawable.ic_done_white else R.drawable.ic_done_dark)
+            doneBtn.setImageResource(if (useDarkText) R.drawable.ic_done_on_white else R.drawable.ic_done_dark)
             doneBtn.setOnClickListener {
                 currentState = repo.deleteTask(task.id, bucketId = bucketId)
                 renderBuckets(currentState)
@@ -722,7 +724,7 @@ class MainActivity : Activity() {
         row.layoutParams = lp
 
         val level = parentTask.deadlineColorLevel(nowMs)
-        val useLightText = parentTask.usesLightTextOnCard(nowMs)
+        val useDarkText = parentTask.usesDarkTextOnCard(nowMs)
         row.setBackgroundResource(RamNotesWidgetService.BLUE_BG_DRAWABLES[level])
 
         val toggleTap = row.findViewById<View>(R.id.widget_subtask_toggle_tap)
@@ -733,26 +735,26 @@ class MainActivity : Activity() {
         val editBtn = row.findViewById<ImageView>(R.id.widget_subtask_edit)
 
         val checkboxRes = when {
-            subTask.done && useLightText -> R.drawable.ic_checkbox_on_white
+            subTask.done && useDarkText -> R.drawable.ic_checkbox_on_on_white
             subTask.done -> R.drawable.ic_checkbox_on
-            useLightText -> R.drawable.ic_checkbox_off_white
+            useDarkText -> R.drawable.ic_checkbox_off_on_white
             else -> R.drawable.ic_checkbox_off
         }
         checkbox.setImageResource(checkboxRes)
 
         val titleColor = getColor(
             when {
-                subTask.done && useLightText -> R.color.widget_checked_on_blue
+                subTask.done && useDarkText -> R.color.widget_checked_on_white
                 subTask.done -> R.color.widget_checked_dim
-                useLightText -> R.color.widget_on_blue_primary
+                useDarkText -> R.color.widget_on_white_primary
                 else -> R.color.widget_text_primary
             }
         )
         val timeColor = getColor(
             when {
-                subTask.done && useLightText -> R.color.widget_checked_on_blue
+                subTask.done && useDarkText -> R.color.widget_checked_on_white
                 subTask.done -> R.color.widget_checked_dim
-                useLightText -> R.color.widget_on_blue_secondary
+                useDarkText -> R.color.widget_on_white_accent
                 else -> R.color.widget_accent
             }
         )
@@ -776,9 +778,9 @@ class MainActivity : Activity() {
         mdBtn.visibility = View.VISIBLE
         mdBtn.setImageResource(
             when {
-                subTask.hasMarkdown && useLightText -> R.drawable.ic_markdown_linked_white
+                subTask.hasMarkdown && useDarkText -> R.drawable.ic_markdown_linked_on_white
                 subTask.hasMarkdown -> R.drawable.ic_markdown_linked
-                useLightText -> R.drawable.ic_markdown_white
+                useDarkText -> R.drawable.ic_markdown_on_white
                 else -> R.drawable.ic_markdown
             }
         )
@@ -789,7 +791,7 @@ class MainActivity : Activity() {
         }
 
         editBtn.visibility = View.VISIBLE
-        editBtn.setImageResource(if (useLightText) R.drawable.ic_edit_white else R.drawable.ic_edit)
+        editBtn.setImageResource(if (useDarkText) R.drawable.ic_edit_on_white else R.drawable.ic_edit)
         editBtn.setOnClickListener {
             showTaskEditorDialog(parentTask, bucketId, editSubTaskId = subTask.id)
         }

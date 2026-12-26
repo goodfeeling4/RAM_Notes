@@ -80,7 +80,7 @@ class RamNotesRepositoryTest {
     }
 
     @Test
-    fun deadlineColor_transitionsFromClearToFullBlue() {
+    fun deadlineColor_transitionsFromClearToFullWhite() {
         val deadline = nowMs + 7L * 86_400_000L
         val state = repo.addTask("Report", "", takeTimeMinutes = 30, deadlineAtMs = deadline)
         val task = state.orderedTasks.first()
@@ -88,19 +88,19 @@ class RamNotesRepositoryTest {
         // 7 days left -> completely clear
         assertEquals(0, task.deadlineColorLevel(nowMs))
         assertEquals(0, (task.deadlineFillColorArgb(nowMs) ushr 24) and 0xFF)
-        assertFalse(task.usesLightTextOnCard(nowMs))
+        assertFalse(task.usesDarkTextOnCard(nowMs))
 
-        // 6 days pass (1 day left) -> medium-strong blue
+        // 6 days pass (1 day left) -> medium-strong white
         advanceHours(6L * 24L)
         val midLevel = task.deadlineColorLevel(nowMs)
         assertTrue("Expected midLevel in 4..8, got $midLevel", midLevel in 4..8)
 
-        // Past deadline -> full blue (alpha = 255, level = 10, light text)
+        // Past deadline -> full white (alpha = 255, level = 10, dark text)
         advanceHours(24L)
         assertEquals(10, task.deadlineColorLevel(nowMs))
         assertEquals(255, (task.deadlineFillColorArgb(nowMs) ushr 24) and 0xFF)
-        assertEquals(0xFF2563EB.toInt(), task.deadlineFillColorArgb(nowMs))
-        assertTrue(task.usesLightTextOnCard(nowMs))
+        assertEquals(0xFFFFFFFF.toInt(), task.deadlineFillColorArgb(nowMs))
+        assertTrue(task.usesDarkTextOnCard(nowMs))
     }
 
     @Test
