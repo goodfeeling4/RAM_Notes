@@ -9,9 +9,9 @@ pub const DEADLINE_HORIZON_MS: i64 = 7 * 24 * 60 * 60 * 1000; // 7 days
 pub const HISTORY_RETENTION_DAYS: i64 = 30;
 pub const HISTORY_RETENTION_MS: i64 = HISTORY_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 
-pub const BLUE_R: u8 = 37;
-pub const BLUE_G: u8 = 99;
-pub const BLUE_B: u8 = 235;
+pub const URGENT_R: u8 = 255;
+pub const URGENT_G: u8 = 255;
+pub const URGENT_B: u8 = 255;
 
 pub const TAKE_TIME_PRESETS: &[u32] = &[5, 10, 15, 20, 25, 30, 45, 60, 90, 120];
 pub const TIMER_PRESETS_MINUTES: &[u32] = &[15, 25, 45, 60];
@@ -577,7 +577,7 @@ impl TaskNote {
         }
     }
 
-    /// 0.0 (far from deadline -> clear) to 1.0 (at/past deadline -> full blue).
+    /// 0.0 (far from deadline -> clear) to 1.0 (at/past deadline -> full white).
     pub fn deadline_urgency(&self, current_ms: i64) -> f32 {
         let remaining_ms = self.deadline_at_ms - current_ms;
         if remaining_ms <= 0 {
@@ -593,7 +593,7 @@ impl TaskNote {
             .clamp(0.0, 10.0) as u8
     }
 
-    pub fn uses_light_text(&self, current_ms: i64) -> bool {
+    pub fn uses_dark_text(&self, current_ms: i64) -> bool {
         self.deadline_color_level(current_ms) >= 5
     }
 
@@ -1543,6 +1543,162 @@ impl HotState {
         true
     }
 
+    pub fn toggle_deleted_task_sub_notes(
+        &mut self,
+        task_id: &str,
+        deleted_at_ms: i64,
+        current_ms: i64,
+    ) -> bool {
+        let Some(entry) = self
+            .deleted_history
+            .iter_mut()
+            .find(|d| d.task.id == task_id && d.deleted_at_ms == deleted_at_ms)
+        else {
+            return false;
+        };
+        entry.task.is_sub_notes_visible = !entry.task.is_sub_notes_visible;
+        entry.task.sub_notes_visible_updated_at_ms = current_ms;
+        entry.task.updated_at_ms = entry.task.updated_at_ms.max(current_ms);
+        true
+    }
+
+    pub fn toggle_deleted_subtask_done(
+        &mut self,
+        task_id: &str,
+        deleted_at_ms: i64,
+        subtask_id: &str,
+        done: bool,
+        current_ms: i64,
+    ) -> bool {
+        let Some(entry) = self
+            .deleted_history
+            .iter_mut()
+            .find(|d| d.task.id == task_id && d.deleted_at_ms == deleted_at_ms)
+        else {
+            return false;
+        };
+        let Some(sub) = entry.task.subtasks.iter_mut().find(|s| s.id == subtask_id) else {
+            return false;
+        };
+        sub.done = done;
+        sub.done_updated_at_ms = current_ms;
+        sub.updated_at_ms = sub.updated_at_ms.max(current_ms);
+        sort_subtasks_in_place(&mut entry.task.subtasks);
+        entry.task.updated_at_ms = entry.task.updated_at_ms.max(current_ms);
+        true
+    }
+
+    pub fn update_deleted_task_markdown(
+        &mut self,
+        task_id: &str,
+        deleted_at_ms: i64,
+        file_name: String,
+        content: String,
+        current_ms: i64,
+    ) -> bool {
+        let is_unlink = file_name.trim().is_empty() && content.trim().is_empty();
+        let archived: Option<(String, String, String, String, String, String)> = {
+            let Some(entry) = self
+                .deleted_history
+                .iter_mut()
+                .find(|d| d.task.id == task_id && d.deleted_at_ms == deleted_at_ms)
+            else {
+                return false;
+            };
+            let prev = if is_unlink && entry.task.has_markdown() {
+                Some((
+                    entry.task.md_file_name.clone(),
+                    entry.task.md_content.clone(),
+                    entry.bucket_id.clone(),
+                    entry.bucket_name.clone(),
+                    entry.task.id.clone(),
+                    entry.task.title.clone(),
+                ))
+            } else {
+                None
+            };
+            entry.task.md_file_name = file_name;
+            entry.task.md_content = content;
+            entry.task.md_updated_at_ms = current_ms;
+            entry.task.updated_at_ms = entry.task.updated_at_ms.max(current_ms);
+            prev
+        };
+        if let Some((old_name, old_content, b_id, b_name, t_id, t_title)) = archived {
+            self.archive_unlinked_md(
+                &old_name,
+                old_content,
+                b_id,
+                b_name,
+                t_id,
+                t_title,
+                String::new(),
+                String::new(),
+                current_ms,
+            );
+        }
+        true
+    }
+
+    pub fn update_deleted_subtask_markdown(
+        &mut self,
+        task_id: &str,
+        deleted_at_ms: i64,
+        subtask_id: &str,
+        file_name: String,
+        content: String,
+        current_ms: i64,
+    ) -> bool {
+        let is_unlink = file_name.trim().is_empty() && content.trim().is_empty();
+        let archived: Option<(String, String, String, String, String, String, String)> = {
+            let Some(entry) = self
+                .deleted_history
+                .iter_mut()
+                .find(|d| d.task.id == task_id && d.deleted_at_ms == deleted_at_ms)
+            else {
+                return false;
+            };
+            let b_id = entry.bucket_id.clone();
+            let b_name = entry.bucket_name.clone();
+            let t_title = entry.task.title.clone();
+            let Some(sub) = entry.task.subtasks.iter_mut().find(|s| s.id == subtask_id) else {
+                return false;
+            };
+            let prev = if is_unlink && sub.has_markdown() {
+                Some((
+                    sub.md_file_name.clone(),
+                    sub.md_content.clone(),
+                    b_id,
+                    b_name,
+                    t_title,
+                    sub.id.clone(),
+                    sub.title.clone(),
+                ))
+            } else {
+                None
+            };
+            sub.md_file_name = file_name;
+            sub.md_content = content;
+            sub.md_updated_at_ms = current_ms;
+            sub.updated_at_ms = sub.updated_at_ms.max(current_ms);
+            entry.task.updated_at_ms = entry.task.updated_at_ms.max(current_ms);
+            prev
+        };
+        if let Some((old_name, old_content, b_id, b_name, t_title, s_id, s_title)) = archived {
+            self.archive_unlinked_md(
+                &old_name,
+                old_content,
+                b_id,
+                b_name,
+                task_id.to_string(),
+                t_title,
+                s_id,
+                s_title,
+                current_ms,
+            );
+        }
+        true
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn archive_unlinked_md(
         &mut self,
@@ -2424,15 +2580,15 @@ mod tests {
     }
 
     #[test]
-    fn deadline_urgency_scales_from_clear_to_full_blue() {
+    fn deadline_urgency_scales_from_clear_to_full_white() {
         let now = 1_000_000_000;
         let far = sample_task("far", "Far", 15, now + DEADLINE_HORIZON_MS + 10_000);
         let overdue = sample_task("due", "Due", 15, now - 1000);
 
         assert_eq!(far.deadline_color_level(now), 0);
-        assert!(!far.uses_light_text(now));
+        assert!(!far.uses_dark_text(now));
         assert_eq!(overdue.deadline_color_level(now), 10);
-        assert!(overdue.uses_light_text(now));
+        assert!(overdue.uses_dark_text(now));
     }
 
     #[test]
@@ -3226,5 +3382,59 @@ mod tests {
         let merged_purged = dev_a.merge_with(&dev_b, now + 800);
         assert_eq!(merged_purged, dev_b.merge_with(&dev_a, now + 800));
         assert!(merged_purged.unlinked_md_history.is_empty());
+    }
+
+    #[test]
+    fn deleted_history_sub_notes_subtask_and_markdown_helpers() {
+        let now = 1_764_579_600_000i64;
+        let mut st = HotState::default();
+        let mut task = sample_task("t1", "Deleted with details", 30, now + 86_400_000);
+        task.description = "Subtitle description".into();
+        task.is_sub_notes_visible = false;
+        task.subtasks.push(SubTask {
+            id: "s1".into(),
+            title: "First sub".into(),
+            take_time_minutes: 10,
+            take_time_updated_at_ms: now,
+            title_updated_at_ms: now,
+            done: false,
+            done_updated_at_ms: now,
+            md_file_name: "sub.md".into(),
+            md_content: "# Sub".into(),
+            md_updated_at_ms: now,
+            created_at_ms: now,
+            updated_at_ms: now,
+        });
+        st.buckets[0].tasks.push(task);
+        assert!(st.delete_task(TaskBucket::DEFAULT_ID, "t1", now + 100));
+        let del_at = st.deleted_history[0].deleted_at_ms;
+
+        assert!(st.toggle_deleted_task_sub_notes("t1", del_at, now + 200));
+        assert!(st.deleted_history[0].task.is_sub_notes_visible);
+
+        assert!(st.toggle_deleted_subtask_done("t1", del_at, "s1", true, now + 300));
+        assert!(st.deleted_history[0].task.subtasks[0].done);
+
+        assert!(st.update_deleted_task_markdown(
+            "t1",
+            del_at,
+            "task.md".into(),
+            "# Deleted Task".into(),
+            now + 400
+        ));
+        assert_eq!(st.deleted_history[0].task.md_file_name, "task.md");
+
+        assert!(st.update_deleted_subtask_markdown(
+            "t1",
+            del_at,
+            "s1",
+            "sub_updated.md".into(),
+            "# Sub Updated".into(),
+            now + 500
+        ));
+        assert_eq!(
+            st.deleted_history[0].task.subtasks[0].md_file_name,
+            "sub_updated.md"
+        );
     }
 }

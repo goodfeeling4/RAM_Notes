@@ -4,20 +4,20 @@ use crate::crypto::{
 };
 use crate::models::{now_ms, HotState};
 use crate::storage::{
-    check_and_record_nonce_db, delete_meta, disk_md_fingerprint, get_meta, get_trusted_peer_keys,
-    list_trusted_peers, load_state, open_db, query_data_version, save_state, set_meta,
-    upsert_trusted_peer, TrustedPeer,
+    check_and_record_nonce_db, delete_meta, disk_md_fingerprint_conn, get_meta, get_meta_conn,
+    get_trusted_peer_keys, list_trusted_peers, load_state, open_db, query_data_version, save_state,
+    set_meta, upsert_trusted_peer, TrustedPeer,
 };
 use crate::wallpaper::WallpaperController;
 use base64::engine::general_purpose::STANDARD as B64_STD;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_SYNC_PORT: u16 = 47474;
@@ -27,6 +27,574 @@ const MAX_SYNC_BODY_BYTES: usize = 8 * 1024 * 1024;
 const MAX_HEADER_LINE_BYTES: usize = 8 * 1024;
 const MAX_HEADER_COUNT: usize = 64;
 const MAX_ACTIVE_SYNC_CONNS: usize = 16;
+const HEALTH_CONNECT_TIMEOUT_MS: u64 = 1500;
+const HEALTH_READ_TIMEOUT_MS: u64 = 1500;
+const HEALTH_RETRY_DELAY_MS: u64 = 1200;
+const SUBNET_CACHE_TTL_MS: u64 = 1000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LocalIpv4Subnet {
+    pub ip: String,
+    pub prefix_len: u8,
+}
+
+pub fn parse_ipv4_to_u32(ip: &str) -> Option<u32> {
+    let parts: Vec<&str> = ip.trim().split('.').collect();
+    if parts.len() != 4 {
+        return None;
+    }
+    let mut out = 0u32;
+    for part in parts {
+        if part.is_empty() || part.len() > 3 {
+            return None;
+        }
+        let octet: u8 = part.parse().ok()?;
+        out = (out << 8) | u32::from(octet);
+    }
+    Some(out)
+}
+
+pub fn cidr_contains(network_ip: u32, prefix_len: u8, target_ip: u32) -> bool {
+    if !(1..=32).contains(&prefix_len) {
+        return false;
+    }
+    let mask = !0u32 << (32 - u32::from(prefix_len));
+    (network_ip & mask) == (target_ip & mask)
+}
+
+pub fn matches_any_subnet(peer_host: &str, subnets: &[LocalIpv4Subnet]) -> bool {
+    let Some(target_ip) = parse_ipv4_to_u32(peer_host) else {
+        return false;
+    };
+    if target_ip == 0 {
+        return false;
+    }
+    for sub in subnets {
+        let Some(net_ip) = parse_ipv4_to_u32(&sub.ip) else {
+            continue;
+        };
+        if net_ip == 0 {
+            continue;
+        }
+        if cidr_contains(net_ip, sub.prefix_len, target_ip) {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn is_loopback_host(host: &str) -> bool {
+    let h = host.trim().to_ascii_lowercase();
+    h == "127.0.0.1" || h == "localhost" || h == "::1"
+}
+
+pub fn is_allowed_lan_interface_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.is_empty()
+        || lower == "lo"
+        || lower.starts_with("podman")
+        || lower.starts_with("docker")
+        || lower.starts_with("veth")
+        || lower.starts_with("br-")
+        || lower.starts_with("virbr")
+        || lower.starts_with("tun")
+        || lower.starts_with("tap")
+        || lower.starts_with("wg")
+        || lower.starts_with("cni")
+    {
+        return false;
+    }
+    lower.starts_with("wl")
+        || lower.starts_with("wlan")
+        || lower.starts_with("en")
+        || lower.starts_with("eth")
+        || lower.starts_with("usb")
+        || lower.starts_with("rndis")
+        || lower.starts_with("ap")
+        || lower.starts_with("swlan")
+        || lower.starts_with("softap")
+        || lower.starts_with("p2p")
+}
+
+fn lan_interface_priority(name: &str) -> u8 {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.starts_with("wl")
+        || lower.starts_with("wlan")
+        || lower.starts_with("ap")
+        || lower.starts_with("swlan")
+        || lower.starts_with("softap")
+    {
+        0
+    } else if lower.starts_with("usb") || lower.starts_with("rndis") {
+        1
+    } else {
+        2
+    }
+}
+
+pub fn parse_ip_addr_output(stdout: &str) -> Vec<LocalIpv4Subnet> {
+    let mut ranked: Vec<(u8, LocalIpv4Subnet)> = Vec::new();
+    let mut seen: HashSet<LocalIpv4Subnet> = HashSet::new();
+    for line in stdout.lines() {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        if tokens.len() < 4 || tokens[2] != "inet" {
+            continue;
+        }
+        let iface_raw = tokens[1].split('@').next().unwrap_or(tokens[1]);
+        if !is_allowed_lan_interface_name(iface_raw) {
+            continue;
+        }
+        let Some((ip_str, prefix_str)) = tokens[3].split_once('/') else {
+            continue;
+        };
+        let Ok(prefix_len) = prefix_str.parse::<u8>() else {
+            continue;
+        };
+        if !(1..=32).contains(&prefix_len) {
+            continue;
+        }
+        let Some(ip_u32) = parse_ipv4_to_u32(ip_str) else {
+            continue;
+        };
+        if ip_u32 == 0 || ip_str.starts_with("127.") {
+            continue;
+        }
+        let sub = LocalIpv4Subnet {
+            ip: ip_str.to_string(),
+            prefix_len,
+        };
+        if seen.insert(sub.clone()) {
+            ranked.push((lan_interface_priority(iface_raw), sub));
+        }
+    }
+    ranked.sort_by_key(|(prio, _)| *prio);
+    ranked.into_iter().map(|(_, sub)| sub).collect()
+}
+
+struct SubnetCacheState {
+    subnets: Vec<LocalIpv4Subnet>,
+    fetched_at: Option<Instant>,
+}
+
+fn subnet_cache() -> &'static Mutex<SubnetCacheState> {
+    static CACHE: OnceLock<Mutex<SubnetCacheState>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        Mutex::new(SubnetCacheState {
+            subnets: Vec::new(),
+            fetched_at: None,
+        })
+    })
+}
+
+fn invalidate_subnet_cache() {
+    if let Ok(mut guard) = subnet_cache().lock() {
+        guard.fetched_at = None;
+    }
+}
+
+pub fn collect_active_lan_subnets() -> Vec<LocalIpv4Subnet> {
+    if let Ok(guard) = subnet_cache().lock() {
+        if let Some(at) = guard.fetched_at {
+            if at.elapsed() < Duration::from_millis(SUBNET_CACHE_TTL_MS) {
+                return guard.subnets.clone();
+            }
+        }
+    }
+    let fresh = std::process::Command::new("ip")
+        .args(["-4", "-o", "addr", "show", "up"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| parse_ip_addr_output(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default();
+    if let Ok(mut guard) = subnet_cache().lock() {
+        guard.subnets = fresh.clone();
+        guard.fetched_at = Some(Instant::now());
+    }
+    fresh
+}
+
+pub fn is_peer_in_active_lan_subnet(peer_host: &str) -> bool {
+    if is_loopback_host(peer_host) {
+        return true;
+    }
+    let subnets = collect_active_lan_subnets();
+    matches_any_subnet(peer_host, &subnets)
+}
+
+pub fn parse_peer_host_port(peer_input: &str) -> Option<(String, u16)> {
+    let trimmed = peer_input
+        .trim()
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (host, port) = if let Some((h, p)) = trimmed.rsplit_once(':') {
+        let port = p.parse::<u16>().unwrap_or(DEFAULT_SYNC_PORT);
+        (h.trim().to_string(), port)
+    } else {
+        (trimmed.to_string(), DEFAULT_SYNC_PORT)
+    };
+    if host.is_empty() || port == 0 {
+        return None;
+    }
+    Some((host, port))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncGateState {
+    NeedsHealthCheck,
+    Alive,
+    SleepingUntilUnlock,
+}
+
+impl SyncGateState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SyncGateState::NeedsHealthCheck => "NEEDS_HEALTH_CHECK",
+            SyncGateState::Alive => "ALIVE",
+            SyncGateState::SleepingUntilUnlock => "SLEEPING_UNTIL_UNLOCK",
+        }
+    }
+}
+
+struct GateInner {
+    state: SyncGateState,
+    epoch: u64,
+}
+
+pub struct SyncConnectionGate<F> {
+    inner: Mutex<GateInner>,
+    health_probe: F,
+}
+
+impl<F> SyncConnectionGate<F>
+where
+    F: Fn(&str, u16) -> bool,
+{
+    pub fn new(health_probe: F) -> Self {
+        Self {
+            inner: Mutex::new(GateInner {
+                state: SyncGateState::NeedsHealthCheck,
+                epoch: 0,
+            }),
+            health_probe,
+        }
+    }
+
+    pub fn current_state(&self) -> SyncGateState {
+        self.inner
+            .lock()
+            .map(|g| g.state)
+            .unwrap_or(SyncGateState::NeedsHealthCheck)
+    }
+
+    pub fn on_device_unlocked(&self) -> bool {
+        let Ok(mut g) = self.inner.lock() else {
+            return false;
+        };
+        let was_sleeping = g.state == SyncGateState::SleepingUntilUnlock;
+        g.state = SyncGateState::NeedsHealthCheck;
+        g.epoch = g.epoch.wrapping_add(1);
+        was_sleeping
+    }
+
+    pub fn on_matching_network_connected(&self) -> bool {
+        let Ok(mut g) = self.inner.lock() else {
+            return false;
+        };
+        match g.state {
+            SyncGateState::SleepingUntilUnlock => {
+                g.state = SyncGateState::NeedsHealthCheck;
+                g.epoch = g.epoch.wrapping_add(1);
+                true
+            }
+            SyncGateState::NeedsHealthCheck => true,
+            SyncGateState::Alive => false,
+        }
+    }
+
+    pub fn on_matching_network_lost(&self) {
+        if let Ok(mut g) = self.inner.lock() {
+            if g.state == SyncGateState::Alive {
+                g.state = SyncGateState::NeedsHealthCheck;
+                g.epoch = g.epoch.wrapping_add(1);
+            }
+        }
+    }
+
+    pub fn on_sync_succeeded(&self) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.state = SyncGateState::Alive;
+            g.epoch = g.epoch.wrapping_add(1);
+        }
+    }
+
+    pub fn on_sync_failed(&self) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.state = SyncGateState::SleepingUntilUnlock;
+            g.epoch = g.epoch.wrapping_add(1);
+        }
+    }
+
+    pub fn on_peer_revoked(&self) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.state = SyncGateState::NeedsHealthCheck;
+            g.epoch = g.epoch.wrapping_add(1);
+        }
+    }
+
+    pub fn ensure_ready_for_auto_sync(&self, host: &str, port: u16, subnet_matches: bool) -> bool {
+        let probe_epoch = {
+            let Ok(mut g) = self.inner.lock() else {
+                return false;
+            };
+            if !subnet_matches {
+                if g.state == SyncGateState::Alive {
+                    g.state = SyncGateState::NeedsHealthCheck;
+                    g.epoch = g.epoch.wrapping_add(1);
+                }
+                return false;
+            }
+            match g.state {
+                SyncGateState::Alive => return true,
+                SyncGateState::SleepingUntilUnlock => return false,
+                SyncGateState::NeedsHealthCheck => g.epoch,
+            }
+        };
+
+        let healthy = (self.health_probe)(host, port);
+
+        let Ok(mut g) = self.inner.lock() else {
+            return healthy;
+        };
+        if g.epoch == probe_epoch {
+            g.state = if healthy {
+                SyncGateState::Alive
+            } else {
+                SyncGateState::SleepingUntilUnlock
+            };
+            return healthy;
+        }
+        match g.state {
+            SyncGateState::Alive => true,
+            SyncGateState::SleepingUntilUnlock => false,
+            SyncGateState::NeedsHealthCheck => {
+                g.state = if healthy {
+                    SyncGateState::Alive
+                } else {
+                    SyncGateState::SleepingUntilUnlock
+                };
+                healthy
+            }
+        }
+    }
+}
+
+fn global_gate() -> &'static SyncConnectionGate<fn(&str, u16) -> bool> {
+    static GATE: OnceLock<SyncConnectionGate<fn(&str, u16) -> bool>> = OnceLock::new();
+    GATE.get_or_init(|| SyncConnectionGate::new(probe_health_with_retry))
+}
+
+#[derive(Default)]
+struct DaemonWakeState {
+    catchup_requested: bool,
+    unlocked_event: bool,
+    network_event: bool,
+    revoked_event: bool,
+    inbound_sync_event: bool,
+}
+
+struct DaemonWakeSignal {
+    state: Mutex<DaemonWakeState>,
+    cv: Condvar,
+}
+
+fn daemon_wake_signal() -> &'static DaemonWakeSignal {
+    static SIGNAL: OnceLock<DaemonWakeSignal> = OnceLock::new();
+    SIGNAL.get_or_init(|| DaemonWakeSignal {
+        state: Mutex::new(DaemonWakeState::default()),
+        cv: Condvar::new(),
+    })
+}
+
+pub fn notify_daemon_unlock() {
+    let was_sleeping = global_gate().on_device_unlocked();
+    log_gate(&format!(
+        "Session unlocked -> gate reset to NEEDS_HEALTH_CHECK (wasSleeping={was_sleeping})"
+    ));
+    let sig = daemon_wake_signal();
+    if let Ok(mut st) = sig.state.lock() {
+        st.unlocked_event = true;
+        st.catchup_requested = true;
+        sig.cv.notify_all();
+    }
+}
+
+pub fn notify_daemon_network_changed() {
+    invalidate_subnet_cache();
+    let sig = daemon_wake_signal();
+    if let Ok(mut st) = sig.state.lock() {
+        st.network_event = true;
+        sig.cv.notify_all();
+    }
+}
+
+pub fn notify_daemon_peer_revoked() {
+    global_gate().on_peer_revoked();
+    let sig = daemon_wake_signal();
+    if let Ok(mut st) = sig.state.lock() {
+        st.revoked_event = true;
+        sig.cv.notify_all();
+    }
+}
+
+fn notify_daemon_inbound_sync() {
+    let sig = daemon_wake_signal();
+    if let Ok(mut st) = sig.state.lock() {
+        st.inbound_sync_event = true;
+        sig.cv.notify_all();
+    }
+}
+
+fn format_api_url(host_port: &str, path: &str) -> String {
+    let clean_host = if host_port.trim().is_empty() {
+        "unknown"
+    } else {
+        host_port.trim()
+    };
+    if path.starts_with('/') {
+        format!("http://{clean_host}{path}")
+    } else {
+        format!("http://{clean_host}/{path}")
+    }
+}
+
+fn log_api_requesting(method: &str, path: &str, target: &str, phase: &str, detail: Option<&str>) {
+    let url = format_api_url(target, path);
+    match detail.filter(|d| !d.trim().is_empty()) {
+        Some(d) => eprintln!("apilogs requesting {method} {url} {phase} ({d})"),
+        None => eprintln!("apilogs requesting {method} {url} {phase}"),
+    }
+}
+
+fn log_api_listening(event: &str, detail: Option<&str>) {
+    match detail.filter(|d| !d.trim().is_empty()) {
+        Some(d) => eprintln!("apilogs listening {event} {d}"),
+        None => eprintln!("apilogs listening {event}"),
+    }
+}
+
+fn log_api_receiving(
+    method: &str,
+    path: &str,
+    local_target: &str,
+    remote: &str,
+    status: &str,
+    detail: Option<&str>,
+) {
+    let url = format_api_url(local_target, path);
+    match detail.filter(|d| !d.trim().is_empty()) {
+        Some(d) => eprintln!(
+            "apilogs listening receiving {method} {url} from={remote} status={status} ({d})"
+        ),
+        None => {
+            eprintln!("apilogs listening receiving {method} {url} from={remote} status={status}")
+        }
+    }
+}
+
+fn log_gate(msg: &str) {
+    eprintln!("RamNotesSyncGate: {msg}");
+}
+
+pub fn check_health_once(host: &str, port: u16) -> bool {
+    let target = format!("{host}:{port}");
+    log_api_requesting("GET", "/health", &target, "START", None);
+
+    let Ok(mut addrs) = target.to_socket_addrs() else {
+        log_api_requesting("GET", "/health", &target, "FAIL", Some("invalid address"));
+        return false;
+    };
+    let Some(sock_addr) = addrs.next() else {
+        log_api_requesting("GET", "/health", &target, "FAIL", Some("no resolved addr"));
+        return false;
+    };
+
+    let mut stream =
+        match TcpStream::connect_timeout(&sock_addr, Duration::from_millis(HEALTH_CONNECT_TIMEOUT_MS))
+        {
+            Ok(s) => s,
+            Err(e) => {
+                log_api_requesting("GET", "/health", &target, "FAIL", Some(&e.to_string()));
+                return false;
+            }
+        };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(HEALTH_READ_TIMEOUT_MS)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(HEALTH_READ_TIMEOUT_MS)));
+
+    let req = format!("GET /health HTTP/1.1\r\nHost: {target}\r\nConnection: close\r\n\r\n");
+    if let Err(e) = stream.write_all(req.as_bytes()).and_then(|_| stream.flush()) {
+        log_api_requesting("GET", "/health", &target, "FAIL", Some(&e.to_string()));
+        return false;
+    }
+
+    let raw_bytes = match read_bounded_stream(
+        &mut stream,
+        16 * 1024,
+        Instant::now() + Duration::from_millis(HEALTH_READ_TIMEOUT_MS + 500),
+    ) {
+        Ok(b) => b,
+        Err(e) => {
+            log_api_requesting("GET", "/health", &target, "FAIL", Some(&e));
+            return false;
+        }
+    };
+
+    let Some(sep_pos) = raw_bytes.windows(4).position(|w| w == b"\r\n\r\n") else {
+        log_api_requesting("GET", "/health", &target, "FAIL", Some("invalid headers"));
+        return false;
+    };
+    let raw_headers = String::from_utf8_lossy(&raw_bytes[..sep_pos]);
+    let status_line = raw_headers.lines().next().unwrap_or("");
+    if !status_line.contains(" 200 ") {
+        let msg = format!("status={status_line}");
+        log_api_requesting("GET", "/health", &target, "FAIL", Some(&msg));
+        return false;
+    }
+    let body_bytes = &raw_bytes[sep_pos + 4..];
+    let ok = serde_json::from_slice::<serde_json::Value>(body_bytes)
+        .ok()
+        .map(|v| {
+            v.get("ok").and_then(|x| x.as_bool()) == Some(true)
+                && v.get("app").and_then(|x| x.as_str()) == Some("ram-notes")
+        })
+        .unwrap_or(false);
+    let detail = format!("status={status_line} ok={ok}");
+    log_api_requesting(
+        "GET",
+        "/health",
+        &target,
+        if ok { "DONE" } else { "FAIL" },
+        Some(&detail),
+    );
+    ok
+}
+
+fn probe_health_with_retry(host: &str, port: u16) -> bool {
+    let url = format_api_url(&format!("{host}:{port}"), "/health");
+    let first = check_health_once(host, port);
+    log_gate(&format!("GET {url} (attempt 1) -> ok={first}"));
+    if first {
+        return true;
+    }
+    std::thread::sleep(Duration::from_millis(HEALTH_RETRY_DELAY_MS));
+    let second = check_health_once(host, port);
+    log_gate(&format!("GET {url} (attempt 2) -> ok={second}"));
+    second
+}
 
 fn client_nonce_cache() -> &'static NonceCache {
     static CACHE: OnceLock<NonceCache> = OnceLock::new();
@@ -163,6 +731,9 @@ pub fn create_pairing_uri(data_dir: &Path, local_ip: &str, port: u16) -> Result<
 }
 
 pub fn detect_local_ip() -> String {
+    if let Some(first_lan) = collect_active_lan_subnets().into_iter().next() {
+        return first_lan.ip;
+    }
     if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
         if sock.connect("192.168.43.1:80").is_ok() {
             if let Ok(addr) = sock.local_addr() {
@@ -207,6 +778,7 @@ pub fn start_sync_server(
 
     let stop_flag = Arc::new(AtomicBool::new(false));
     let stop_clone = stop_flag.clone();
+    log_api_listening("START", Some(&format!("port={port}")));
 
     std::thread::spawn(move || {
         while !stop_clone.load(Ordering::Acquire) {
@@ -216,6 +788,18 @@ pub fn start_sync_server(
                         break;
                     }
                     let Some(slot) = try_acquire_conn_slot(&active_conns) else {
+                        let remote = stream
+                            .peer_addr()
+                            .map(|a| a.ip().to_string())
+                            .unwrap_or_else(|_| "unknown".to_string());
+                        log_api_receiving(
+                            "ANY",
+                            "*",
+                            &format!("{}:{port}", detect_local_ip()),
+                            &remote,
+                            "503 Service Unavailable",
+                            Some("busy"),
+                        );
                         write_http_json(
                             &mut stream,
                             "503 Service Unavailable",
@@ -233,9 +817,13 @@ pub fn start_sync_server(
                         handle_client(stream, &dir, &id, &nc, &*cb);
                     });
                 }
-                Err(_) => break,
+                Err(e) => {
+                    log_api_listening("ERROR", Some(&format!("port={port} err={e}")));
+                    break;
+                }
             }
         }
+        log_api_listening("STOP", Some(&format!("port={port}")));
     });
 
     Ok(SyncServerHandle { stop_flag, port })
@@ -292,6 +880,14 @@ fn handle_client(
 ) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let deadline = Instant::now() + Duration::from_secs(10);
+    let remote = stream
+        .peer_addr()
+        .map(|a| a.ip().to_string())
+        .unwrap_or_else(|_| "unknown".to_string());
+    let local_target = stream
+        .local_addr()
+        .map(|a| format!("{}:{}", a.ip(), a.port()))
+        .unwrap_or_else(|_| format!("0.0.0.0:{DEFAULT_SYNC_PORT}"));
     let mut reader = BufReader::new(match stream.try_clone() {
         Ok(s) => s,
         Err(_) => return,
@@ -311,6 +907,14 @@ fn handle_client(
     let mut content_length: usize = 0;
     loop {
         let Some(line) = read_bounded_line(&mut reader, MAX_HEADER_LINE_BYTES, deadline) else {
+            log_api_receiving(
+                method,
+                path,
+                &local_target,
+                &remote,
+                "400 Bad Request",
+                Some("header too large or timed out"),
+            );
             write_http_json(
                 &mut stream,
                 "400 Bad Request",
@@ -323,6 +927,14 @@ fn handle_client(
             break;
         }
         if headers.len() >= MAX_HEADER_COUNT {
+            log_api_receiving(
+                method,
+                path,
+                &local_target,
+                &remote,
+                "400 Bad Request",
+                Some("too many headers"),
+            );
             write_http_json(&mut stream, "400 Bad Request", r#"{"error":"too many headers"}"#, None);
             return;
         }
@@ -338,14 +950,31 @@ fn handle_client(
 
     match (method, path) {
         ("GET", "/health") => {
+            log_api_receiving("GET", "/health", &local_target, &remote, "200 OK", None);
             write_http_json(&mut stream, "200 OK", r#"{"ok":true,"app":"ram-notes"}"#, None);
         }
         ("POST", "/pair") => {
             if content_length == 0 || content_length > MAX_PAIR_BODY_BYTES {
+                log_api_receiving(
+                    "POST",
+                    "/pair",
+                    &local_target,
+                    &remote,
+                    "400 Bad Request",
+                    Some("invalid body"),
+                );
                 write_http_json(&mut stream, "400 Bad Request", r#"{"error":"invalid body"}"#, None);
                 return;
             }
             let Some(body) = read_exact_bounded(&mut reader, content_length, deadline) else {
+                log_api_receiving(
+                    "POST",
+                    "/pair",
+                    &local_target,
+                    &remote,
+                    "400 Bad Request",
+                    Some("incomplete body"),
+                );
                 write_http_json(&mut stream, "400 Bad Request", r#"{"error":"incomplete body"}"#, None);
                 return;
             };
@@ -359,6 +988,14 @@ fn handle_client(
 
             let current = now_ms();
             if active_tok.is_empty() || current > expires_ms {
+                log_api_receiving(
+                    "POST",
+                    "/pair",
+                    &local_target,
+                    &remote,
+                    "401 Unauthorized",
+                    Some("invalid or expired pairing token"),
+                );
                 write_http_json(
                     &mut stream,
                     "401 Unauthorized",
@@ -369,6 +1006,14 @@ fn handle_client(
             }
 
             if headers.get("x-sync-enc").map(String::as_str) != Some("aes-256-gcm") {
+                log_api_receiving(
+                    "POST",
+                    "/pair",
+                    &local_target,
+                    &remote,
+                    "401 Unauthorized",
+                    Some("encrypted pairing required"),
+                );
                 write_http_json(
                     &mut stream,
                     "401 Unauthorized",
@@ -384,22 +1029,54 @@ fn handle_client(
                 active_tok.as_bytes(),
                 b"ramnotes-pair-v1",
             ) else {
+                log_api_receiving(
+                    "POST",
+                    "/pair",
+                    &local_target,
+                    &remote,
+                    "400 Bad Request",
+                    Some("invalid pair eph key"),
+                );
                 write_http_json(&mut stream, "400 Bad Request", r#"{"error":"invalid pair eph key"}"#, None);
                 return;
             };
             let plaintext = match decrypt_aes_gcm(&pair_key, iv, &body) {
                 Ok(pt) => pt,
                 Err(_) => {
+                    log_api_receiving(
+                        "POST",
+                        "/pair",
+                        &local_target,
+                        &remote,
+                        "401 Unauthorized",
+                        Some("pair decrypt failed"),
+                    );
                     write_http_json(&mut stream, "401 Unauthorized", r#"{"error":"pair decrypt failed"}"#, None);
                     return;
                 }
             };
 
             let Ok(req) = serde_json::from_slice::<PairRequest>(&plaintext) else {
+                log_api_receiving(
+                    "POST",
+                    "/pair",
+                    &local_target,
+                    &remote,
+                    "400 Bad Request",
+                    Some("invalid json"),
+                );
                 write_http_json(&mut stream, "400 Bad Request", r#"{"error":"invalid json"}"#, None);
                 return;
             };
             if req.token != active_tok {
+                log_api_receiving(
+                    "POST",
+                    "/pair",
+                    &local_target,
+                    &remote,
+                    "401 Unauthorized",
+                    Some("invalid or expired pairing token"),
+                );
                 write_http_json(
                     &mut stream,
                     "401 Unauthorized",
@@ -409,10 +1086,26 @@ fn handle_client(
                 return;
             }
             let Ok(pub_bytes) = B64_STD.decode(req.public_key.trim()) else {
+                log_api_receiving(
+                    "POST",
+                    "/pair",
+                    &local_target,
+                    &remote,
+                    "400 Bad Request",
+                    Some("invalid public key"),
+                );
                 write_http_json(&mut stream, "400 Bad Request", r#"{"error":"invalid public key"}"#, None);
                 return;
             };
             if compute_device_id(&pub_bytes) != req.device_id {
+                log_api_receiving(
+                    "POST",
+                    "/pair",
+                    &local_target,
+                    &remote,
+                    "400 Bad Request",
+                    Some("device id mismatch"),
+                );
                 write_http_json(&mut stream, "400 Bad Request", r#"{"error":"device id mismatch"}"#, None);
                 return;
             }
@@ -429,6 +1122,14 @@ fn handle_client(
             ) {
                 Ok(k) => k,
                 Err(_) => {
+                    log_api_receiving(
+                        "POST",
+                        "/pair",
+                        &local_target,
+                        &remote,
+                        "400 Bad Request",
+                        Some("ecdh key derivation failed"),
+                    );
                     write_http_json(&mut stream, "400 Bad Request", r#"{"error":"ecdh key derivation failed"}"#, None);
                     return;
                 }
@@ -449,14 +1150,12 @@ fn handle_client(
                 },
             );
             set_meta(data_dir, "last_sync_peer_id", &req.device_id);
-            if let Ok(peer) = stream.peer_addr() {
-                let ip = peer.ip().to_string();
-                if !ip.starts_with("127.") {
-                    let peer_addr = format!("{ip}:{DEFAULT_SYNC_PORT}");
-                    set_meta(data_dir, "last_sync_peer", &peer_addr);
-                    set_meta(data_dir, &format!("peer_id_for:{peer_addr}"), &req.device_id);
-                }
+            if !remote.starts_with("127.") && remote != "unknown" {
+                let peer_addr = format!("{remote}:{DEFAULT_SYNC_PORT}");
+                set_meta(data_dir, "last_sync_peer", &peer_addr);
+                set_meta(data_dir, &format!("peer_id_for:{peer_addr}"), &req.device_id);
             }
+            global_gate().on_sync_succeeded();
 
             let resp = PairResponse {
                 ok: true,
@@ -464,6 +1163,14 @@ fn handle_client(
                 public_key: identity.public_key_b64(),
             };
             if let Ok(json) = serde_json::to_string(&resp) {
+                log_api_receiving(
+                    "POST",
+                    "/pair",
+                    &local_target,
+                    &remote,
+                    "200 OK",
+                    Some(&format!("peer={}", req.device_id)),
+                );
                 write_http_json(&mut stream, "200 OK", &json, Some(identity));
             }
         }
@@ -471,6 +1178,14 @@ fn handle_client(
             let shared_key = match verify_incoming_headers(data_dir, &headers, b"", nonces) {
                 Ok((_, sk, _)) => sk,
                 Err(reason) => {
+                    log_api_receiving(
+                        "GET",
+                        "/state",
+                        &local_target,
+                        &remote,
+                        "401 Unauthorized",
+                        Some(reason),
+                    );
                     write_http_json(
                         &mut stream,
                         "401 Unauthorized",
@@ -481,6 +1196,14 @@ fn handle_client(
                 }
             };
             if shared_key.is_empty() {
+                log_api_receiving(
+                    "GET",
+                    "/state",
+                    &local_target,
+                    &remote,
+                    "401 Unauthorized",
+                    Some("shared key required"),
+                );
                 write_http_json(
                     &mut stream,
                     "401 Unauthorized",
@@ -491,6 +1214,14 @@ fn handle_client(
             }
             let local = load_state(data_dir);
             if let Ok(json) = serde_json::to_string(&local) {
+                log_api_receiving(
+                    "GET",
+                    "/state",
+                    &local_target,
+                    &remote,
+                    "200 OK",
+                    Some(&format!("bytes={}", json.len())),
+                );
                 write_http_encrypted(
                     &mut stream,
                     "200 OK",
@@ -502,10 +1233,26 @@ fn handle_client(
         }
         ("POST", "/sync") => {
             if content_length == 0 || content_length > MAX_SYNC_BODY_BYTES {
+                log_api_receiving(
+                    "POST",
+                    "/sync",
+                    &local_target,
+                    &remote,
+                    "400 Bad Request",
+                    Some("invalid body size"),
+                );
                 write_http_json(&mut stream, "400 Bad Request", r#"{"error":"invalid body size"}"#, None);
                 return;
             }
             let Some(body) = read_exact_bounded(&mut reader, content_length, deadline) else {
+                log_api_receiving(
+                    "POST",
+                    "/sync",
+                    &local_target,
+                    &remote,
+                    "400 Bad Request",
+                    Some("incomplete body"),
+                );
                 write_http_json(&mut stream, "400 Bad Request", r#"{"error":"incomplete body"}"#, None);
                 return;
             };
@@ -513,6 +1260,14 @@ fn handle_client(
                 match verify_incoming_headers(data_dir, &headers, &body, nonces) {
                     Ok(triple) => triple,
                     Err(reason) => {
+                        log_api_receiving(
+                            "POST",
+                            "/sync",
+                            &local_target,
+                            &remote,
+                            "401 Unauthorized",
+                            Some(reason),
+                        );
                         write_http_json(
                             &mut stream,
                             "401 Unauthorized",
@@ -524,6 +1279,14 @@ fn handle_client(
                 };
 
             if shared_key.is_empty() {
+                log_api_receiving(
+                    "POST",
+                    "/sync",
+                    &local_target,
+                    &remote,
+                    "401 Unauthorized",
+                    Some("shared key required"),
+                );
                 write_http_json(
                     &mut stream,
                     "401 Unauthorized",
@@ -534,44 +1297,94 @@ fn handle_client(
             }
             let iv = headers.get("x-sync-iv").map(String::as_str).unwrap_or("");
             if headers.get("x-sync-enc").map(String::as_str) != Some("aes-256-gcm") || iv.is_empty() {
+                log_api_receiving(
+                    "POST",
+                    "/sync",
+                    &local_target,
+                    &remote,
+                    "401 Unauthorized",
+                    Some("encryption required"),
+                );
                 write_http_json(&mut stream, "401 Unauthorized", r#"{"error":"encryption required"}"#, None);
                 return;
             }
             let Ok(msg_key) = hkdf_derive_b64(&shared_key, req_nonce.as_bytes(), b"ramnotes-sync-v1") else {
+                log_api_receiving(
+                    "POST",
+                    "/sync",
+                    &local_target,
+                    &remote,
+                    "401 Unauthorized",
+                    Some("hkdf failed"),
+                );
                 write_http_json(&mut stream, "401 Unauthorized", r#"{"error":"hkdf failed"}"#, None);
                 return;
             };
             let plaintext = match decrypt_aes_gcm(&msg_key, iv, &body) {
                 Ok(pt) => pt,
                 Err(_) => {
+                    log_api_receiving(
+                        "POST",
+                        "/sync",
+                        &local_target,
+                        &remote,
+                        "401 Unauthorized",
+                        Some("decryption failed"),
+                    );
                     write_http_json(&mut stream, "401 Unauthorized", r#"{"error":"decryption failed"}"#, None);
                     return;
                 }
             };
 
-            let Ok(remote) = serde_json::from_slice::<HotState>(&plaintext) else {
+            let Ok(remote_state) = serde_json::from_slice::<HotState>(&plaintext) else {
+                log_api_receiving(
+                    "POST",
+                    "/sync",
+                    &local_target,
+                    &remote,
+                    "400 Bad Request",
+                    Some("invalid json"),
+                );
                 write_http_json(&mut stream, "400 Bad Request", r#"{"error":"invalid json"}"#, None);
                 return;
             };
             let local = load_state(data_dir);
-            let merged = local.merge_with(&remote, now_ms());
+            let merged = local.merge_with(&remote_state, now_ms());
             if !merged.same_sync_content(&local) {
                 if save_state(data_dir, &merged).is_err() {
+                    log_api_receiving(
+                        "POST",
+                        "/sync",
+                        &local_target,
+                        &remote,
+                        "500 Internal Server Error",
+                        Some("save failed"),
+                    );
                     write_http_json(&mut stream, "500 Internal Server Error", r#"{"error":"save failed"}"#, None);
                     return;
                 }
                 on_merged();
             }
             set_meta(data_dir, "last_sync_peer_id", &peer_id);
-            if let Ok(peer) = stream.peer_addr() {
-                let ip = peer.ip().to_string();
-                if !ip.starts_with("127.") {
-                    let peer_addr = format!("{ip}:{DEFAULT_SYNC_PORT}");
-                    set_meta(data_dir, "last_sync_peer", &peer_addr);
-                    set_meta(data_dir, &format!("peer_id_for:{peer_addr}"), &peer_id);
-                }
+            if !remote.starts_with("127.") && remote != "unknown" {
+                let peer_addr = format!("{remote}:{DEFAULT_SYNC_PORT}");
+                set_meta(data_dir, "last_sync_peer", &peer_addr);
+                set_meta(data_dir, &format!("peer_id_for:{peer_addr}"), &peer_id);
             }
+            global_gate().on_sync_succeeded();
+            notify_daemon_inbound_sync();
             if let Ok(json) = serde_json::to_string(&merged) {
+                log_api_receiving(
+                    "POST",
+                    "/sync",
+                    &local_target,
+                    &remote,
+                    "200 OK",
+                    Some(&format!(
+                        "peer={peer_id} reqBytes={content_length} respBytes={}",
+                        json.len()
+                    )),
+                );
                 write_http_encrypted(
                     &mut stream,
                     "200 OK",
@@ -582,6 +1395,14 @@ fn handle_client(
             }
         }
         _ => {
+            log_api_receiving(
+                method,
+                path,
+                &local_target,
+                &remote,
+                "404 Not Found",
+                None,
+            );
             write_http_json(&mut stream, "404 Not Found", r#"{"error":"not found"}"#, None);
         }
     }
@@ -653,28 +1474,46 @@ pub fn sync_with_peer(
     peer_addr: &str,
     local: &HotState,
 ) -> Result<HotState, String> {
-    let identity = DeviceIdentity::load_or_create(data_dir)?;
-    let cleaned = peer_addr
-        .trim()
-        .trim_start_matches("http://")
-        .trim_start_matches("https://")
-        .trim_end_matches('/');
-    let addr = if cleaned.contains(':') {
-        cleaned.to_string()
-    } else {
-        format!("{cleaned}:{DEFAULT_SYNC_PORT}")
+    let Some((host, port)) = parse_peer_host_port(peer_addr) else {
+        return Err(format!("Invalid peer address {peer_addr}"));
     };
+    let addr = format!("{host}:{port}");
+    if !is_peer_in_active_lan_subnet(&host) {
+        log_gate(&format!(
+            "Manual/sync blocked: no active Wi-Fi/Hotspot subnet matches {host}"
+        ));
+        return Err(format!(
+            "Connect to Wi-Fi or Hotspot matching {host} subnet first"
+        ));
+    }
+
+    let res = execute_sync_with_peer(data_dir, &addr, local);
+    if res.is_ok() {
+        global_gate().on_sync_succeeded();
+    } else {
+        global_gate().on_sync_failed();
+    }
+    log_gate(&format!(
+        "Sync POST {} -> ok={} gate={}",
+        format_api_url(&addr, "/sync"),
+        res.is_ok(),
+        global_gate().current_state().as_str()
+    ));
+    res
+}
+
+fn execute_sync_with_peer(
+    data_dir: &Path,
+    addr: &str,
+    local: &HotState,
+) -> Result<HotState, String> {
+    let identity = DeviceIdentity::load_or_create(data_dir)?;
 
     let sock_addr = addr
         .to_socket_addrs()
         .map_err(|e| format!("Invalid address {addr}: {e}"))?
         .next()
         .ok_or_else(|| format!("Could not resolve {addr}"))?;
-
-    let mut stream = TcpStream::connect_timeout(&sock_addr, Duration::from_secs(3))
-        .map_err(|e| format!("Could not connect to {addr}: {e}"))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
     let plaintext_body = serde_json::to_vec(local).map_err(|e| e.to_string())?;
     let bound_peer_id = get_meta(data_dir, &format!("peer_id_for:{addr}")).filter(|s| !s.is_empty());
@@ -704,16 +1543,49 @@ pub fn sync_with_peer(
         wire_body.len(),
         identity.device_id
     );
-    stream.write_all(req_head.as_bytes()).map_err(|e| e.to_string())?;
-    stream.write_all(&wire_body).map_err(|e| e.to_string())?;
-    stream.flush().map_err(|e| e.to_string())?;
 
-    let raw_bytes = read_bounded_stream(
+    log_api_requesting(
+        "POST",
+        "/sync",
+        addr,
+        "START",
+        Some(&format!("bytes={}", wire_body.len())),
+    );
+
+    let mut stream = match TcpStream::connect_timeout(&sock_addr, Duration::from_secs(3)) {
+        Ok(s) => s,
+        Err(e) => {
+            let msg = format!("Could not connect to {addr}: {e}");
+            log_api_requesting("POST", "/sync", addr, "FAIL", Some(&msg));
+            return Err(msg);
+        }
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+
+    if let Err(e) = stream
+        .write_all(req_head.as_bytes())
+        .and_then(|_| stream.write_all(&wire_body))
+        .and_then(|_| stream.flush())
+    {
+        let msg = e.to_string();
+        log_api_requesting("POST", "/sync", addr, "FAIL", Some(&msg));
+        return Err(msg);
+    }
+
+    let raw_bytes = match read_bounded_stream(
         &mut stream,
         MAX_SYNC_BODY_BYTES + 64 * 1024,
         Instant::now() + Duration::from_secs(10),
-    )?;
+    ) {
+        Ok(b) => b,
+        Err(e) => {
+            log_api_requesting("POST", "/sync", addr, "FAIL", Some(&e));
+            return Err(e);
+        }
+    };
     let Some(sep_pos) = raw_bytes.windows(4).position(|w| w == b"\r\n\r\n") else {
+        log_api_requesting("POST", "/sync", addr, "FAIL", Some("invalid HTTP response"));
         return Err("Invalid HTTP response from peer".to_string());
     };
     let raw_headers = String::from_utf8_lossy(&raw_bytes[..sep_pos]).to_string();
@@ -721,6 +1593,8 @@ pub fn sync_with_peer(
 
     let status_line = raw_headers.lines().next().unwrap_or("");
     if !status_line.contains(" 200 ") {
+        let detail = format!("status={status_line}");
+        log_api_requesting("POST", "/sync", addr, "FAIL", Some(&detail));
         return Err(format!("Peer rejected sync ({status_line})"));
     }
 
@@ -734,49 +1608,74 @@ pub fn sync_with_peer(
     let peer_id = resp_headers.get("x-device-id").map(String::as_str).unwrap_or("");
     if let Some(ref b_id) = bound_peer_id {
         if peer_id != b_id {
+            log_api_requesting("POST", "/sync", addr, "FAIL", Some("peer device mismatch"));
             return Err("Peer device mismatch (scan QR to pair)".to_string());
         }
     }
     if let Some(ref exp_id) = expected_peer_id {
         if !peer_id.is_empty() && peer_id != exp_id && get_trusted_peer_keys(data_dir, peer_id).is_none() {
+            log_api_requesting("POST", "/sync", addr, "FAIL", Some("peer device mismatch"));
             return Err("Peer device mismatch (scan QR to pair)".to_string());
         }
     }
-    let resp_ts: i64 = resp_headers
-        .get("x-sync-ts")
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| "Missing peer timestamp".to_string())?;
+    let Some(resp_ts) = resp_headers.get("x-sync-ts").and_then(|s| s.parse::<i64>().ok()) else {
+        log_api_requesting("POST", "/sync", addr, "FAIL", Some("missing peer timestamp"));
+        return Err("Missing peer timestamp".to_string());
+    };
     let resp_now = now_ms();
     if (resp_now - resp_ts).abs() > MAX_CLOCK_SKEW_MS {
+        log_api_requesting("POST", "/sync", addr, "FAIL", Some("peer timestamp out of window"));
         return Err("Peer response timestamp out of window".to_string());
     }
     let resp_nonce = resp_headers.get("x-sync-nonce").map(String::as_str).unwrap_or("");
     if !client_nonce_cache().check_and_record(resp_nonce, resp_now)
         || !check_and_record_nonce_db(data_dir, resp_nonce, resp_now, MAX_CLOCK_SKEW_MS * 2)
     {
+        log_api_requesting("POST", "/sync", addr, "FAIL", Some("replayed nonce"));
         return Err("Replayed peer response nonce".to_string());
     }
     let resp_sig = resp_headers.get("x-sync-sig").map(String::as_str).unwrap_or("");
-    let (pub_b64, shared_key) = get_trusted_peer_keys(data_dir, peer_id)
-        .ok_or_else(|| "Peer device is not in trusted_peers (scan QR to pair)".to_string())?;
+    let Some((pub_b64, shared_key)) = get_trusted_peer_keys(data_dir, peer_id) else {
+        log_api_requesting("POST", "/sync", addr, "FAIL", Some("untrusted peer"));
+        return Err("Peer device is not in trusted_peers (scan QR to pair)".to_string());
+    };
     if !verify_signature(&pub_b64, resp_ts, resp_nonce, resp_body, resp_sig) {
+        log_api_requesting("POST", "/sync", addr, "FAIL", Some("invalid peer signature"));
         return Err("Peer response signature verification failed".to_string());
     }
 
     if shared_key.is_empty() {
+        log_api_requesting("POST", "/sync", addr, "FAIL", Some("missing shared key"));
         return Err("Trusted peer lacks shared encryption key (re-pair via QR)".to_string());
     }
     let iv = resp_headers.get("x-sync-iv").map(String::as_str).unwrap_or("");
     if resp_headers.get("x-sync-enc").map(String::as_str) != Some("aes-256-gcm") || iv.is_empty() {
+        log_api_requesting("POST", "/sync", addr, "FAIL", Some("unencrypted response"));
         return Err("Peer response was not encrypted".to_string());
     }
     let resp_msg_key = hkdf_derive_b64(&shared_key, resp_nonce.as_bytes(), b"ramnotes-sync-v1")?;
-    let resp_plaintext = decrypt_aes_gcm(&resp_msg_key, iv, resp_body)?;
+    let resp_plaintext = match decrypt_aes_gcm(&resp_msg_key, iv, resp_body) {
+        Ok(pt) => pt,
+        Err(e) => {
+            log_api_requesting("POST", "/sync", addr, "FAIL", Some(&e));
+            return Err(e);
+        }
+    };
 
     set_meta(data_dir, "last_sync_peer_id", peer_id);
     set_meta(data_dir, &format!("peer_id_for:{addr}"), peer_id);
     let remote: HotState = serde_json::from_slice(&resp_plaintext)
         .map_err(|e| format!("Failed to parse peer state: {e}"))?;
+    log_api_requesting(
+        "POST",
+        "/sync",
+        addr,
+        "DONE",
+        Some(&format!(
+            "status={status_line} peer={peer_id} respBytes={}",
+            resp_plaintext.len()
+        )),
+    );
     Ok(local.merge_with(&remote, now_ms()))
 }
 
@@ -799,10 +1698,12 @@ pub fn run_daemon(data_dir: &Path) {
     let listener = match TcpListener::bind(("0.0.0.0", DEFAULT_SYNC_PORT)) {
         Ok(l) => l,
         Err(e) => {
+            log_api_listening("ERROR", Some(&format!("port={DEFAULT_SYNC_PORT} err={e}")));
             eprintln!("ram-notes daemon: failed to bind {DEFAULT_SYNC_PORT}: {e}");
             std::process::exit(1);
         }
     };
+    log_api_listening("START", Some(&format!("port={DEFAULT_SYNC_PORT}")));
 
     let wallpaper = WallpaperController::start(data_dir.to_path_buf());
 
@@ -815,17 +1716,76 @@ pub fn run_daemon(data_dir: &Path) {
             return;
         };
         let mut last_ver = query_data_version(&conn);
-        let mut last_disk_fp = disk_md_fingerprint(&watch_dir);
+        let mut last_disk_fp = disk_md_fingerprint_conn(&conn, &watch_dir);
         let mut seen_remote_seq = seq_watch.load(Ordering::Acquire);
         let mut pending_push = false;
-        let mut next_retry = Instant::now();
-        let mut fail_streak = 0u32;
+        let mut last_blocked_subnet_host: Option<String> = None;
+
+        let initial_peer = get_meta_conn(&conn, "last_sync_peer").unwrap_or_default();
+        let initial_host = parse_peer_host_port(&initial_peer).map(|(h, _)| h);
+        let mut matching_lan_active = initial_host
+            .as_deref()
+            .map(is_peer_in_active_lan_subnet)
+            .unwrap_or(false);
+        let mut attempt_sync_now = matching_lan_active;
+        log_gate(&format!(
+            "Connection gate initialized (state={}, matchingLan={matching_lan_active})",
+            global_gate().current_state().as_str()
+        ));
+
+        let wake = daemon_wake_signal();
         loop {
-            std::thread::sleep(Duration::from_millis(500));
-            let cur_disk_fp = disk_md_fingerprint(&watch_dir);
+            let (unlocked_ev, network_ev, revoked_ev, wake_catchup, inbound_ev) = {
+                if let Ok(mut guard) = wake.state.lock() {
+                    let has_pending_signal = guard.catchup_requested
+                        || guard.unlocked_event
+                        || guard.network_event
+                        || guard.revoked_event
+                        || guard.inbound_sync_event;
+                    if !attempt_sync_now && !has_pending_signal {
+                        let (g, _) = wake
+                            .cv
+                            .wait_timeout(guard, Duration::from_millis(500))
+                            .unwrap_or_else(|e| e.into_inner());
+                        guard = g;
+                    }
+                    let res = (
+                        guard.unlocked_event,
+                        guard.network_event,
+                        guard.revoked_event,
+                        guard.catchup_requested,
+                        guard.inbound_sync_event,
+                    );
+                    guard.unlocked_event = false;
+                    guard.network_event = false;
+                    guard.revoked_event = false;
+                    guard.catchup_requested = false;
+                    guard.inbound_sync_event = false;
+                    res
+                } else {
+                    std::thread::sleep(Duration::from_millis(500));
+                    (false, false, false, false, false)
+                }
+            };
+
+            if revoked_ev {
+                pending_push = false;
+                attempt_sync_now = false;
+                last_blocked_subnet_host = None;
+                matching_lan_active = false;
+            }
+            if inbound_ev {
+                pending_push = false;
+            }
+            if unlocked_ev || wake_catchup {
+                attempt_sync_now = true;
+                last_blocked_subnet_host = None;
+            }
+
+            let cur_disk_fp = disk_md_fingerprint_conn(&conn, &watch_dir);
             if cur_disk_fp != last_disk_fp {
                 let _ = load_state(&watch_dir);
-                last_disk_fp = disk_md_fingerprint(&watch_dir);
+                last_disk_fp = disk_md_fingerprint_conn(&conn, &watch_dir);
             }
             let ver = query_data_version(&conn);
             let cur_remote_seq = seq_watch.load(Ordering::Acquire);
@@ -837,35 +1797,103 @@ pub fn run_daemon(data_dir: &Path) {
                     seen_remote_seq = cur_remote_seq;
                 } else {
                     pending_push = true;
-                    next_retry = Instant::now();
-                    fail_streak = 0;
+                    attempt_sync_now = true;
                 }
             }
-            if pending_push && Instant::now() >= next_retry {
-                if let Some(peer) = get_meta(&watch_dir, "last_sync_peer").filter(|p| !p.trim().is_empty()) {
-                    let local = load_state(&watch_dir);
-                    match sync_with_peer(&watch_dir, &peer, &local) {
-                        Ok(merged) => {
-                            pending_push = false;
-                            fail_streak = 0;
-                            if !merged.same_sync_content(&local) {
-                                let new_seq = seq_watch.fetch_add(1, Ordering::AcqRel) + 1;
-                                seen_remote_seq = new_seq;
-                                let _ = save_state(&watch_dir, &merged);
-                                last_disk_fp = disk_md_fingerprint(&watch_dir);
-                                wp_watch.request_refresh(true);
-                            }
+
+            let peer = get_meta_conn(&conn, "last_sync_peer")
+                .map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty());
+            let parsed_peer = peer.as_deref().and_then(parse_peer_host_port);
+
+            if network_ev {
+                if let Some((ref host, _)) = parsed_peer {
+                    let now_matching = is_peer_in_active_lan_subnet(host);
+                    if now_matching {
+                        let edge = !matching_lan_active;
+                        matching_lan_active = true;
+                        last_blocked_subnet_host = None;
+                        if edge && global_gate().on_matching_network_connected() {
+                            log_gate(
+                                "Matching Wi-Fi/Hotspot connected -> scheduling immediate health/sync check",
+                            );
+                            attempt_sync_now = true;
                         }
-                        Err(_) => {
-                            fail_streak = (fail_streak + 1).min(5);
-                            let delay_secs = (2u64 << fail_streak).min(60);
-                            next_retry = Instant::now() + Duration::from_secs(delay_secs);
-                        }
+                    } else if matching_lan_active {
+                        matching_lan_active = false;
+                        global_gate().on_matching_network_lost();
+                        log_gate(&format!(
+                            "Matching Wi-Fi/Hotspot lost -> gate={}",
+                            global_gate().current_state().as_str()
+                        ));
                     }
                 } else {
-                    pending_push = false;
+                    matching_lan_active = false;
                 }
             }
+
+            if attempt_sync_now {
+                attempt_sync_now = false;
+                let Some(peer_str) = peer else {
+                    pending_push = false;
+                    global_gate().on_peer_revoked();
+                    continue;
+                };
+                let Some((host, port)) = parsed_peer else {
+                    pending_push = false;
+                    global_gate().on_peer_revoked();
+                    continue;
+                };
+                if list_trusted_peers(&watch_dir).is_empty() {
+                    pending_push = false;
+                    global_gate().on_peer_revoked();
+                    continue;
+                }
+
+                let subnet_matches = is_peer_in_active_lan_subnet(&host);
+                matching_lan_active = subnet_matches;
+                if !subnet_matches {
+                    if last_blocked_subnet_host.as_deref() != Some(host.as_str()) {
+                        log_gate(&format!(
+                            "Auto-sync blocked: no active Wi-Fi/Hotspot subnet matches {host}"
+                        ));
+                        last_blocked_subnet_host = Some(host);
+                    }
+                    let _ = global_gate().ensure_ready_for_auto_sync("", 0, false);
+                    continue;
+                }
+                last_blocked_subnet_host = None;
+
+                let prev_state = global_gate().current_state();
+                if !global_gate().ensure_ready_for_auto_sync(&host, port, true) {
+                    if prev_state != SyncGateState::SleepingUntilUnlock {
+                        log_gate(&format!(
+                            "Auto-sync blocked by gate (state={})",
+                            global_gate().current_state().as_str()
+                        ));
+                    }
+                    continue;
+                }
+
+                let local = load_state(&watch_dir);
+                match sync_with_peer(&watch_dir, &peer_str, &local) {
+                    Ok(merged) => {
+                        pending_push = false;
+                        if !merged.same_sync_content(&local) {
+                            let new_seq = seq_watch.fetch_add(1, Ordering::AcqRel) + 1;
+                            seen_remote_seq = new_seq;
+                            let _ = save_state(&watch_dir, &merged);
+                            last_disk_fp = disk_md_fingerprint_conn(&conn, &watch_dir);
+                            wp_watch.request_refresh(true);
+                        }
+                    }
+                    Err(_) => {
+                        // sync_with_peer already moved global_gate() to SleepingUntilUnlock;
+                        // pending_push stays true so next unlock/reconnect pushes automatically.
+                    }
+                }
+            }
+            let _ = pending_push;
         }
     });
 
@@ -873,6 +1901,18 @@ pub fn run_daemon(data_dir: &Path) {
     for incoming in listener.incoming() {
         let Ok(mut stream) = incoming else { continue };
         let Some(slot) = try_acquire_conn_slot(&active_conns) else {
+            let remote = stream
+                .peer_addr()
+                .map(|a| a.ip().to_string())
+                .unwrap_or_else(|_| "unknown".to_string());
+            log_api_receiving(
+                "ANY",
+                "*",
+                &format!("{}:{DEFAULT_SYNC_PORT}", detect_local_ip()),
+                &remote,
+                "503 Service Unavailable",
+                Some("busy"),
+            );
             write_http_json(
                 &mut stream,
                 "503 Service Unavailable",
@@ -894,6 +1934,7 @@ pub fn run_daemon(data_dir: &Path) {
             });
         });
     }
+    log_api_listening("STOP", Some(&format!("port={DEFAULT_SYNC_PORT}")));
 }
 
 pub const DAEMON_SERVICE: &str = "ram-notesd.service";
@@ -1270,6 +2311,97 @@ mod tests {
             assert_eq!(task.sub_notes_visible_updated_at_ms, ts + 600);
         }
 
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn subnet_matcher_parses_ip_output_and_filters_containers() {
+        let sample = "\
+1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever preferred_lft forever
+2: wlo1    inet 192.168.1.20/24 brd 192.168.1.255 scope global dynamic wlo1\\       valid_lft 86146sec preferred_lft 86146sec
+3: podman0    inet 10.88.0.1/16 brd 10.88.255.255 scope global podman0\\       valid_lft forever preferred_lft forever
+4: usb0    inet 192.168.42.10/24 brd 192.168.42.255 scope global usb0\\       valid_lft forever preferred_lft forever
+5: tun0    inet 10.0.0.2/24 scope global tun0\\       valid_lft forever preferred_lft forever
+";
+        let subnets = parse_ip_addr_output(sample);
+        assert_eq!(
+            subnets,
+            vec![
+                LocalIpv4Subnet {
+                    ip: "192.168.1.20".into(),
+                    prefix_len: 24,
+                },
+                LocalIpv4Subnet {
+                    ip: "192.168.42.10".into(),
+                    prefix_len: 24,
+                },
+            ]
+        );
+        assert!(matches_any_subnet("192.168.1.55", &subnets));
+        assert!(matches_any_subnet("192.168.42.129", &subnets));
+        assert!(!matches_any_subnet("10.88.0.5", &subnets));
+        assert!(!matches_any_subnet("10.0.0.1", &subnets));
+        assert!(!matches_any_subnet("192.168.2.5", &subnets));
+        assert!(is_loopback_host("127.0.0.1"));
+        assert!(!is_allowed_lan_interface_name("podman0"));
+        assert!(!is_allowed_lan_interface_name("docker0"));
+        assert!(is_allowed_lan_interface_name("wlo1"));
+        assert!(is_allowed_lan_interface_name("enp0s3"));
+    }
+
+    #[test]
+    fn sync_connection_gate_sleeps_until_unlock_or_network_reconnect() {
+        use std::sync::atomic::AtomicBool;
+        let probes = AtomicUsize::new(0);
+        let server_alive = AtomicBool::new(false);
+        let gate = SyncConnectionGate::new(|_, _| {
+            probes.fetch_add(1, Ordering::SeqCst);
+            server_alive.load(Ordering::SeqCst)
+        });
+
+        // Mismatched subnet -> 0 probes
+        assert!(!gate.ensure_ready_for_auto_sync("192.168.1.2", 47474, false));
+        assert_eq!(probes.load(Ordering::SeqCst), 0);
+        assert_eq!(gate.current_state(), SyncGateState::NeedsHealthCheck);
+
+        // Matched subnet, server offline -> 1 probe, then SLEEPING_UNTIL_UNLOCK
+        assert!(!gate.ensure_ready_for_auto_sync("192.168.1.2", 47474, true));
+        assert_eq!(probes.load(Ordering::SeqCst), 1);
+        assert_eq!(gate.current_state(), SyncGateState::SleepingUntilUnlock);
+
+        // Repeated calls while sleeping -> 0 probes
+        assert!(!gate.ensure_ready_for_auto_sync("192.168.1.2", 47474, true));
+        assert!(!gate.ensure_ready_for_auto_sync("192.168.1.2", 47474, true));
+        assert_eq!(probes.load(Ordering::SeqCst), 1);
+
+        // Unlock wakes gate -> probes once; server live -> ALIVE
+        server_alive.store(true, Ordering::SeqCst);
+        assert!(gate.on_device_unlocked());
+        assert!(gate.ensure_ready_for_auto_sync("192.168.1.2", 47474, true));
+        assert_eq!(probes.load(Ordering::SeqCst), 2);
+        assert_eq!(gate.current_state(), SyncGateState::Alive);
+
+        // Mid-session sync fail -> sleeps until matching network reconnect
+        gate.on_sync_failed();
+        assert_eq!(gate.current_state(), SyncGateState::SleepingUntilUnlock);
+        assert!(gate.on_matching_network_connected());
+        assert!(gate.ensure_ready_for_auto_sync("192.168.1.2", 47474, true));
+        assert_eq!(probes.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn health_endpoint_probe_succeeds_against_local_server() {
+        let base = std::env::temp_dir().join(format!("ram_notes_health_{}", now_ms()));
+        let _ = std::fs::remove_dir_all(&base);
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let handle = start_sync_server(port, base.clone(), Arc::new(|| {})).unwrap();
+        std::thread::sleep(Duration::from_millis(40));
+
+        assert!(check_health_once("127.0.0.1", port));
+        handle.stop();
         let _ = std::fs::remove_dir_all(&base);
     }
 }

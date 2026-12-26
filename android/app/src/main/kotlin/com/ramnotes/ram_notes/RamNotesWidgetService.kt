@@ -94,7 +94,7 @@ private class TaskBucketRemoteViewsFactory(
     private fun buildMainTaskView(task: TaskNote, nowMs: Long): RemoteViews {
         val views = RemoteViews(context.packageName, R.layout.widget_task_item)
         val level = task.deadlineColorLevel(nowMs)
-        val useLightText = task.usesLightTextOnCard(nowMs)
+        val useDarkText = task.usesDarkTextOnCard(nowMs)
 
         views.setInt(
             R.id.widget_item_root,
@@ -102,18 +102,23 @@ private class TaskBucketRemoteViewsFactory(
             RamNotesWidgetService.BLUE_BG_DRAWABLES[level]
         )
 
-        val primaryColor = context.getColor(
-            if (useLightText) R.color.widget_on_blue_primary else R.color.widget_text_primary
+        val titleColor = context.getColor(
+            when {
+                task.isImportant && useDarkText -> R.color.important_text_on_white
+                task.isImportant -> R.color.important_text
+                useDarkText -> R.color.widget_on_white_primary
+                else -> R.color.widget_text_primary
+            }
         )
         val secondaryColor = context.getColor(
-            if (useLightText) R.color.widget_on_blue_secondary else R.color.widget_text_secondary
+            if (useDarkText) R.color.widget_on_white_secondary else R.color.widget_text_secondary
         )
         val timeColor = context.getColor(
-            if (useLightText) R.color.widget_on_blue_primary else R.color.widget_accent
+            if (useDarkText) R.color.widget_on_white_accent else R.color.widget_accent
         )
 
         views.setTextViewText(R.id.widget_item_title, task.title)
-        views.setTextColor(R.id.widget_item_title, primaryColor)
+        views.setTextColor(R.id.widget_item_title, titleColor)
 
         views.setTextViewText(R.id.widget_item_take_time, task.formattedTakeTime())
         views.setTextColor(R.id.widget_item_take_time, timeColor)
@@ -126,9 +131,9 @@ private class TaskBucketRemoteViewsFactory(
         views.setImageViewResource(
             R.id.widget_item_md,
             when {
-                task.hasMarkdown && useLightText -> R.drawable.ic_markdown_linked_white
+                task.hasMarkdown && useDarkText -> R.drawable.ic_markdown_linked_on_white
                 task.hasMarkdown -> R.drawable.ic_markdown_linked
-                useLightText -> R.drawable.ic_markdown_white
+                useDarkText -> R.drawable.ic_markdown_on_white
                 else -> R.drawable.ic_markdown
             }
         )
@@ -143,9 +148,9 @@ private class TaskBucketRemoteViewsFactory(
         views.setImageViewResource(
             R.id.widget_item_pin,
             when {
-                task.isPinned && useLightText -> R.drawable.ic_pin_on_white
+                task.isPinned && useDarkText -> R.drawable.ic_pin_on_on_white
                 task.isPinned -> R.drawable.ic_pin_on
-                useLightText -> R.drawable.ic_pin_off_white
+                useDarkText -> R.drawable.ic_pin_off_on_white
                 else -> R.drawable.ic_pin_off
             }
         )
@@ -167,17 +172,12 @@ private class TaskBucketRemoteViewsFactory(
         }
         views.setOnClickFillInIntent(R.id.widget_item_text_tap, editFillIn)
 
-        views.setViewVisibility(
-            R.id.widget_item_important_dot,
-            if (task.isImportant) View.VISIBLE else View.GONE
-        )
-
         if (task.hasSubNotes) {
             views.setViewVisibility(R.id.widget_item_toggle_subnotes, View.VISIBLE)
             val iconRes = when {
-                task.isSubNotesVisible && useLightText -> R.drawable.ic_hide_notes_white
+                task.isSubNotesVisible && useDarkText -> R.drawable.ic_hide_notes_on_white
                 task.isSubNotesVisible -> R.drawable.ic_hide_notes
-                useLightText -> R.drawable.ic_show_notes_white
+                useDarkText -> R.drawable.ic_show_notes_on_white
                 else -> R.drawable.ic_show_notes
             }
             views.setImageViewResource(R.id.widget_item_toggle_subnotes, iconRes)
@@ -208,7 +208,7 @@ private class TaskBucketRemoteViewsFactory(
             views.setViewVisibility(R.id.widget_item_done, View.VISIBLE)
             views.setImageViewResource(
                 R.id.widget_item_done,
-                if (useLightText) R.drawable.ic_done_white else R.drawable.ic_done_dark
+                if (useDarkText) R.drawable.ic_done_on_white else R.drawable.ic_done_dark
             )
             val doneFillIn = Intent().apply {
                 putExtra(RamNotesWidgetProvider.EXTRA_SUB_ACTION, RamNotesWidgetProvider.SUB_ACTION_DELETE_TASK)
@@ -224,9 +224,9 @@ private class TaskBucketRemoteViewsFactory(
     private fun buildSubTaskView(parent: TaskNote, subTask: SubTask, nowMs: Long): RemoteViews {
         val views = RemoteViews(context.packageName, R.layout.widget_subtask_item)
         val level = parent.deadlineColorLevel(nowMs)
-        val useLightText = parent.usesLightTextOnCard(nowMs)
+        val useDarkText = parent.usesDarkTextOnCard(nowMs)
 
-        // Subtask has no independent deadline; its blue intensity depends on the main task.
+        // Subtask has no independent deadline; its white intensity depends on the main task.
         views.setInt(
             R.id.widget_subtask_row,
             "setBackgroundResource",
@@ -234,26 +234,26 @@ private class TaskBucketRemoteViewsFactory(
         )
 
         val checkboxRes = when {
-            subTask.done && useLightText -> R.drawable.ic_checkbox_on_white
+            subTask.done && useDarkText -> R.drawable.ic_checkbox_on_on_white
             subTask.done -> R.drawable.ic_checkbox_on
-            useLightText -> R.drawable.ic_checkbox_off_white
+            useDarkText -> R.drawable.ic_checkbox_off_on_white
             else -> R.drawable.ic_checkbox_off
         }
         views.setImageViewResource(R.id.widget_subtask_checkbox, checkboxRes)
 
         val titleColor = context.getColor(
             when {
-                subTask.done && useLightText -> R.color.widget_checked_on_blue
+                subTask.done && useDarkText -> R.color.widget_checked_on_white
                 subTask.done -> R.color.widget_checked_dim
-                useLightText -> R.color.widget_on_blue_primary
+                useDarkText -> R.color.widget_on_white_primary
                 else -> R.color.widget_text_primary
             }
         )
         val timeColor = context.getColor(
             when {
-                subTask.done && useLightText -> R.color.widget_checked_on_blue
+                subTask.done && useDarkText -> R.color.widget_checked_on_white
                 subTask.done -> R.color.widget_checked_dim
-                useLightText -> R.color.widget_on_blue_secondary
+                useDarkText -> R.color.widget_on_white_accent
                 else -> R.color.widget_accent
             }
         )
@@ -285,9 +285,9 @@ private class TaskBucketRemoteViewsFactory(
         views.setImageViewResource(
             R.id.widget_subtask_md,
             when {
-                subTask.hasMarkdown && useLightText -> R.drawable.ic_markdown_linked_white
+                subTask.hasMarkdown && useDarkText -> R.drawable.ic_markdown_linked_on_white
                 subTask.hasMarkdown -> R.drawable.ic_markdown_linked
-                useLightText -> R.drawable.ic_markdown_white
+                useDarkText -> R.drawable.ic_markdown_on_white
                 else -> R.drawable.ic_markdown
             }
         )
@@ -302,7 +302,7 @@ private class TaskBucketRemoteViewsFactory(
         views.setViewVisibility(R.id.widget_subtask_edit, View.VISIBLE)
         views.setImageViewResource(
             R.id.widget_subtask_edit,
-            if (useLightText) R.drawable.ic_edit_white else R.drawable.ic_edit
+            if (useDarkText) R.drawable.ic_edit_on_white else R.drawable.ic_edit
         )
         val editSubTaskFillIn = Intent().apply {
             putExtra(RamNotesWidgetProvider.EXTRA_SUB_ACTION, RamNotesWidgetProvider.SUB_ACTION_EDIT_TASK)

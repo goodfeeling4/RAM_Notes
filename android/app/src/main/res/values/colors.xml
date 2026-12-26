@@ -2,6 +2,7 @@
 <resources>
     <!-- Widget / Card colors (Identical Paper palette) -->
     <color name="widget_bg">#F5FFFFFF</color>
+    <color name="bucket_card_bg">#E2E8F0</color>
     <color name="widget_surface">#E9EEF5</color>
     <color name="widget_border">#CBD5E1</color>
     <color name="widget_text_primary">#0F172A</color>
@@ -11,10 +12,29 @@
     <color name="widget_accent_soft">#DBEAFE</color>
     <color name="widget_teal">#0D9488</color>
     <color name="widget_amber">#D97706</color>
+    <color name="important_text">#B91C1C</color>
+    <color name="important_text_on_white">#B91C1C</color>
+    <color name="restore_accent">#047857</color>
+    <color name="restore_accent_on_white">#047857</color>
+    <color name="widget_on_white_primary">#0F172A</color>
+    <color name="widget_on_white_secondary">#475569</color>
+    <color name="widget_on_white_accent">#1D4ED8</color>
     <color name="widget_on_blue_primary">#FFFFFF</color>
     <color name="widget_on_blue_secondary">#DBEAFE</color>
     <color name="widget_checked_dim">#70475569</color>
+    <color name="widget_checked_on_white">#70475569</color>
     <color name="widget_checked_on_blue">#78FFFFFF</color>
+    <color name="deadline_stroke_00">#1F0F172A</color>
+    <color name="deadline_stroke_01">#210F172A</color>
+    <color name="deadline_stroke_02">#260F172A</color>
+    <color name="deadline_stroke_03">#290F172A</color>
+    <color name="deadline_stroke_04">#2E0F172A</color>
+    <color name="deadline_stroke_05">#300F172A</color>
+    <color name="deadline_stroke_06">#330F172A</color>
+    <color name="deadline_stroke_07">#380F172A</color>
+    <color name="deadline_stroke_08">#3B0F172A</color>
+    <color name="deadline_stroke_09">#400F172A</color>
+    <color name="deadline_stroke_10">#420F172A</color>
 
     <!-- Light App Palette (Refined Paper Blue theme) -->
     <color name="bg_screen">#F5F6F8</color>

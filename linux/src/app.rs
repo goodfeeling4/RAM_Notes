@@ -6,8 +6,9 @@ use crate::icons::{
 use crate::markdown_editor::{open_markdown_editor, MarkdownTarget};
 use crate::models::{new_id, now_ms, sort_subtasks_in_place, HotState, TaskBucket, ThemePreference};
 use crate::storage::{
-    clear_trusted_peers, default_data_dir, disk_md_fingerprint, get_meta, list_trusted_peers,
-    load_state, open_db, query_data_version, revoke_trusted_peer, save_state, set_meta,
+    clear_trusted_peers, default_data_dir, disk_md_fingerprint, disk_md_fingerprint_conn,
+    get_meta, list_trusted_peers, load_state, open_db, query_data_version, revoke_trusted_peer,
+    save_state, set_meta,
 };
 use crate::style::build_css;
 use crate::timer_window::{create_timer_window, TimerWindowHandle};
@@ -21,6 +22,10 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 
+struct ActiveBucketDrag {
+    bucket_id: String,
+}
+
 struct AppCtx {
     state: Rc<RefCell<HotState>>,
     data_dir: PathBuf,
@@ -28,13 +33,12 @@ struct AppCtx {
     content_stack: Stack,
     buckets_scroll: ScrolledWindow,
     buckets_row: GtkBox,
+    rendered_bucket_cards: Rc<RefCell<Vec<(String, GtkBox)>>>,
+    active_drag_bucket: Rc<RefCell<Option<ActiveBucketDrag>>>,
     last_rendered_bucket_count: Rc<Cell<usize>>,
     pending_scroll_bucket_idx: Rc<Cell<Option<usize>>>,
     history_scroll: ScrolledWindow,
     history_row: GtkBox,
-    history_empty_lbl: Label,
-    unlinked_md_list: GtkBox,
-    unlinked_md_count_lbl: Label,
     css_provider: CssProvider,
     main_window: ApplicationWindow,
     history_btn: Button,
@@ -145,6 +149,11 @@ pub fn run(start_timer_only: bool) {
         buckets_row.set_halign(Align::Center);
         buckets_scroll.set_child(Some(&buckets_row));
 
+        let rendered_bucket_cards: Rc<RefCell<Vec<(String, GtkBox)>>> =
+            Rc::new(RefCell::new(Vec::new()));
+        let active_drag_bucket: Rc<RefCell<Option<ActiveBucketDrag>>> =
+            Rc::new(RefCell::new(None));
+
         // Edge auto-scroll during bucket drag-and-drop
         {
             let drop_motion = gtk4::DropControllerMotion::new();
@@ -176,46 +185,13 @@ pub fn run(start_timer_only: bool) {
         let banner = GtkBox::new(Orientation::Horizontal, 8);
         banner.add_css_class("history-banner");
         let banner_lbl = Label::new(Some(
-            "30-Day Deleted History · Unlinked .md files on top, deleted tasks by bucket below. Auto-purged after 30 days.",
+            "30-Day Deleted History · Unlinked .md files on the left, deleted task buckets beside it. Auto-purged after 30 days.",
         ));
         banner_lbl.add_css_class("muted-label");
         banner_lbl.set_hexpand(true);
         banner_lbl.set_halign(Align::Start);
         banner.append(&banner_lbl);
         history_page.append(&banner);
-
-        // Permanent, non-removable Unlinked .md Files bucket on top of other history buckets
-        let unlinked_md_card = GtkBox::new(Orientation::Vertical, 8);
-        unlinked_md_card.add_css_class("unlinked-md-bucket-card");
-        unlinked_md_card.set_hexpand(true);
-
-        let unlinked_header = GtkBox::new(Orientation::Horizontal, 8);
-        unlinked_header.set_halign(Align::Center);
-        unlinked_header.set_valign(Align::Center);
-        let unlinked_title = Label::new(Some("Unlinked .md Files"));
-        unlinked_title.add_css_class("unlinked-md-bucket-title");
-        let unlinked_md_count_lbl = Label::new(Some("0"));
-        unlinked_md_count_lbl.add_css_class("unlinked-md-badge");
-        unlinked_header.append(&unlinked_title);
-        unlinked_header.append(&unlinked_md_count_lbl);
-        unlinked_md_card.append(&unlinked_header);
-
-        let unlinked_scroll = ScrolledWindow::builder()
-            .hscrollbar_policy(PolicyType::Never)
-            .vscrollbar_policy(PolicyType::Automatic)
-            .propagate_natural_height(true)
-            .min_content_height(56)
-            .max_content_height(210)
-            .build();
-        let unlinked_md_list = GtkBox::new(Orientation::Vertical, 6);
-        unlinked_scroll.set_child(Some(&unlinked_md_list));
-        unlinked_md_card.append(&unlinked_scroll);
-        history_page.append(&unlinked_md_card);
-
-        let history_empty_lbl = Label::new(Some("No deleted tasks in the last 30 days."));
-        history_empty_lbl.add_css_class("muted-label");
-        history_empty_lbl.set_vexpand(true);
-        history_page.append(&history_empty_lbl);
 
         let history_scroll = ScrolledWindow::builder()
             .hscrollbar_policy(PolicyType::Automatic)
@@ -262,19 +238,129 @@ pub fn run(start_timer_only: bool) {
             content_stack,
             buckets_scroll,
             buckets_row,
+            rendered_bucket_cards,
+            active_drag_bucket,
             last_rendered_bucket_count: Rc::new(Cell::new(0)),
             pending_scroll_bucket_idx,
             history_scroll,
             history_row,
-            history_empty_lbl,
-            unlinked_md_list,
-            unlinked_md_count_lbl,
             css_provider,
             main_window: main_window.clone(),
             history_btn: history_btn.clone(),
             theme_btn: theme_btn.clone(),
             timer_handle,
         });
+
+        // Gap-free live bucket drag-and-drop reordering across the entire buckets viewport.
+        // Uses glib::Bytes + Capture phase so child Entry/Button/ScrolledWindow widgets never steal drops.
+        {
+            let move_dragged_bucket_to_x = |ctx_ref: &Rc<AppCtx>, src_b_id: &str, x: f64| {
+                let mut cards = ctx_ref.rendered_bucket_cards.borrow_mut();
+                let Some(from_idx) = cards.iter().position(|(id, _)| id == src_b_id) else {
+                    return;
+                };
+                let mut bounds_list = Vec::with_capacity(cards.len());
+                for (_, card) in cards.iter() {
+                    let Some(b) = card.compute_bounds(&ctx_ref.buckets_scroll) else {
+                        return;
+                    };
+                    bounds_list.push((b.x() as f64, b.width() as f64));
+                }
+                // Wait one frame if GTK4 hasn't laid out the previous live swap yet.
+                if !bounds_list
+                    .windows(2)
+                    .all(|p| p[0].0 + p[0].1 * 0.5 <= p[1].0 + p[1].1 * 0.5)
+                {
+                    return;
+                }
+                let target_idx = compute_bucket_drag_target_index(&bounds_list, from_idx, x);
+                if target_idx != from_idx {
+                    let moved = cards.remove(from_idx);
+                    let moved_card = moved.1.clone();
+                    cards.insert(target_idx, moved);
+                    let anchor = if target_idx > 0 {
+                        Some(cards[target_idx - 1].1.clone())
+                    } else {
+                        None
+                    };
+                    ctx_ref
+                        .buckets_row
+                        .reorder_child_after(&moved_card, anchor.as_ref());
+                }
+            };
+
+            let drop_target = gtk4::DropTarget::new(
+                gtk4::glib::Bytes::static_type(),
+                gtk4::gdk::DragAction::MOVE,
+            );
+            drop_target.set_propagation_phase(gtk4::PropagationPhase::Capture);
+            {
+                let ctx_m = ctx.clone();
+                drop_target.connect_motion(move |_, x, _| {
+                    let src_id = {
+                        let drag_guard = ctx_m.active_drag_bucket.borrow();
+                        let Some(ref active) = *drag_guard else {
+                            return gtk4::gdk::DragAction::MOVE;
+                        };
+                        active.bucket_id.clone()
+                    };
+                    move_dragged_bucket_to_x(&ctx_m, &src_id, x);
+                    gtk4::gdk::DragAction::MOVE
+                });
+            }
+            {
+                let ctx_d = ctx.clone();
+                drop_target.connect_drop(move |_, value, x, _| {
+                    let Ok(bytes) = value.get::<gtk4::glib::Bytes>() else {
+                        return false;
+                    };
+                    let Ok(src_id) = std::str::from_utf8(bytes.as_ref()) else {
+                        return false;
+                    };
+                    if !src_id.starts_with("bucket:") {
+                        return false;
+                    }
+                    let src_b_id = &src_id["bucket:".len()..];
+
+                    move_dragged_bucket_to_x(&ctx_d, src_b_id, x);
+                    let final_ids: Vec<String> = {
+                        let cards = ctx_d.rendered_bucket_cards.borrow();
+                        for (id, card) in cards.iter() {
+                            if id == src_b_id {
+                                card.remove_css_class("bucket-card-dragging");
+                            }
+                        }
+                        cards.iter().map(|(id, _)| id.clone()).collect()
+                    };
+                    *ctx_d.active_drag_bucket.borrow_mut() = None;
+
+                    let changed = {
+                        let mut st = ctx_d.state.borrow_mut();
+                        let current_ids: Vec<String> =
+                            st.buckets.iter().map(|b| b.id.clone()).collect();
+                        if final_ids.len() == current_ids.len() && final_ids != current_ids {
+                            if st.reorder_buckets(&final_ids, now_ms()) {
+                                let _ = save_state(&ctx_d.data_dir, &st);
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    };
+
+                    if changed {
+                        let ctx_idle = ctx_d.clone();
+                        gtk4::glib::idle_add_local_once(move || {
+                            render(&ctx_idle);
+                        });
+                    }
+                    true
+                });
+            }
+            ctx.buckets_scroll.add_controller(drop_target);
+        }
 
         render(&ctx);
 
@@ -371,12 +457,18 @@ pub fn run(start_timer_only: bool) {
             let last_ver = Rc::new(RefCell::new(
                 watch_conn.as_ref().map(query_data_version).unwrap_or(0),
             ));
-            let last_disk_fp = Rc::new(RefCell::new(disk_md_fingerprint(&ctx.data_dir)));
+            let last_disk_fp = Rc::new(RefCell::new(match &watch_conn {
+                Some(c) => disk_md_fingerprint_conn(c, &ctx.data_dir),
+                None => disk_md_fingerprint(&ctx.data_dir),
+            }));
             gtk4::glib::timeout_add_local(std::time::Duration::from_millis(400), move || {
                 if win_weak.upgrade().is_none() {
                     return gtk4::glib::ControlFlow::Break;
                 }
-                let cur_disk_fp = disk_md_fingerprint(&ctx.data_dir);
+                let cur_disk_fp = match &watch_conn {
+                    Some(c) => disk_md_fingerprint_conn(c, &ctx.data_dir),
+                    None => disk_md_fingerprint(&ctx.data_dir),
+                };
                 let disk_changed = cur_disk_fp != *last_disk_fp.borrow();
                 if let Some(conn) = &watch_conn {
                     let ver = query_data_version(conn);
@@ -384,7 +476,7 @@ pub fn run(start_timer_only: bool) {
                     if ver != *prev || disk_changed {
                         let reloaded = load_state(&ctx.data_dir);
                         *prev = query_data_version(conn);
-                        *last_disk_fp.borrow_mut() = disk_md_fingerprint(&ctx.data_dir);
+                        *last_disk_fp.borrow_mut() = disk_md_fingerprint_conn(conn, &ctx.data_dir);
                         crate::tbar::sync_tbar_process(&ctx.data_dir, &reloaded.timer);
                         let (theme_changed, ui_changed) = {
                             let cur = ctx.state.borrow();
@@ -411,7 +503,7 @@ pub fn run(start_timer_only: bool) {
                             };
                             update_icon_only_button(&ctx.theme_btn, icon_name, theme_tip);
                         }
-                        if ui_changed {
+                        if ui_changed && ctx.active_drag_bucket.borrow().is_none() {
                             render(&ctx);
                         }
                     }
@@ -426,7 +518,7 @@ pub fn run(start_timer_only: bool) {
                             || cur.unlinked_md_history != reloaded.unlinked_md_history
                     };
                     *ctx.state.borrow_mut() = reloaded;
-                    if ui_changed {
+                    if ui_changed && ctx.active_drag_bucket.borrow().is_none() {
                         render(&ctx);
                     }
                 }
@@ -520,6 +612,7 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
     let prev_bucket_count = ctx.last_rendered_bucket_count.get();
     ctx.last_rendered_bucket_count.set(bucket_count);
 
+    ctx.rendered_bucket_cards.borrow_mut().clear();
     while let Some(child) = ctx.buckets_row.first_child() {
         ctx.buckets_row.remove(&child);
     }
@@ -529,83 +622,9 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
         card.add_css_class("bucket-card");
         card.set_size_request(370, -1);
         card.set_vexpand(true);
-
-        // Allow dropping another bucket onto this card (left half = before, right half = after)
-        if bucket_count > 1 {
-            let drop_target =
-                gtk4::DropTarget::new(String::static_type(), gtk4::gdk::DragAction::MOVE);
-            {
-                let card_c = card.clone();
-                drop_target.connect_motion(move |_, x, _| {
-                    let w = card_c.width() as f64;
-                    card_c.remove_css_class("bucket-drop-left");
-                    card_c.remove_css_class("bucket-drop-right");
-                    if x < w * 0.5 {
-                        card_c.add_css_class("bucket-drop-left");
-                    } else {
-                        card_c.add_css_class("bucket-drop-right");
-                    }
-                    gtk4::gdk::DragAction::MOVE
-                });
-            }
-            {
-                let card_c = card.clone();
-                drop_target.connect_leave(move |_| {
-                    card_c.remove_css_class("bucket-drop-left");
-                    card_c.remove_css_class("bucket-drop-right");
-                });
-            }
-            {
-                let card_c = card.clone();
-                let target_b_id = bucket.id.clone();
-                let ctx_c = ctx.clone();
-                drop_target.connect_drop(move |_, value, x, _| {
-                    card_c.remove_css_class("bucket-drop-left");
-                    card_c.remove_css_class("bucket-drop-right");
-                    let Ok(src_b_id) = value.get::<String>() else {
-                        return false;
-                    };
-                    if src_b_id == target_b_id {
-                        return false;
-                    }
-                    let drop_after = x >= (card_c.width() as f64) * 0.5;
-                    let new_idx = {
-                        let mut st = ctx_c.state.borrow_mut();
-                        let mut ids: Vec<String> =
-                            st.buckets.iter().map(|b| b.id.clone()).collect();
-                        if let Some(from_idx) = ids.iter().position(|id| id == &src_b_id) {
-                            ids.remove(from_idx);
-                            if let Some(target_idx) = ids.iter().position(|id| id == &target_b_id) {
-                                let insert_idx =
-                                    if drop_after { target_idx + 1 } else { target_idx };
-                                ids.insert(insert_idx, src_b_id.clone());
-                                let current_ids: Vec<String> =
-                                    st.buckets.iter().map(|b| b.id.clone()).collect();
-                                if ids != current_ids {
-                                    st.reorder_buckets(&ids, now_ms());
-                                    let _ = save_state(&ctx_c.data_dir, &st);
-                                    Some(insert_idx)
-                                } else {
-                                    None
-                                }
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        }
-                    };
-                    if let Some(idx) = new_idx {
-                        ctx_c.pending_scroll_bucket_idx.set(Some(idx));
-                        render(&ctx_c);
-                        true
-                    } else {
-                        false
-                    }
-                });
-            }
-            card.add_controller(drop_target);
-        }
+        ctx.rendered_bucket_cards
+            .borrow_mut()
+            .push((bucket.id.clone(), card.clone()));
 
         // Top row: drag handle + optional delete on left, centered click-to-rename title, + Add task on right
         let top_row = CenterBox::new();
@@ -631,21 +650,37 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
             {
                 let b_id = bucket.id.clone();
                 drag_src.connect_prepare(move |_, _, _| {
-                    Some(gtk4::gdk::ContentProvider::for_value(&b_id.to_value()))
+                    let payload = format!("bucket:{b_id}");
+                    let bytes = gtk4::glib::Bytes::from_owned(payload.into_bytes());
+                    Some(gtk4::gdk::ContentProvider::for_value(&bytes.to_value()))
                 });
             }
             {
+                let b_id = bucket.id.clone();
                 let card_c = card.clone();
+                let top_row_c = top_row.clone();
+                let ctx_c = ctx.clone();
                 drag_src.connect_drag_begin(move |src, _| {
+                    *ctx_c.active_drag_bucket.borrow_mut() = Some(ActiveBucketDrag {
+                        bucket_id: b_id.clone(),
+                    });
                     card_c.add_css_class("bucket-card-dragging");
-                    let paintable = gtk4::WidgetPaintable::new(Some(&card_c));
-                    src.set_icon(Some(&paintable), 24, 24);
+                    let paintable = gtk4::WidgetPaintable::new(Some(&top_row_c));
+                    src.set_icon(Some(&paintable), 24, 16);
                 });
             }
             {
                 let card_c = card.clone();
-                drag_src.connect_drag_end(move |_, _, _| {
+                let ctx_c = ctx.clone();
+                drag_src.connect_drag_end(move |_, _, delete_data| {
                     card_c.remove_css_class("bucket-card-dragging");
+                    let was_active = ctx_c.active_drag_bucket.borrow_mut().take().is_some();
+                    if was_active && !delete_data {
+                        let ctx_idle = ctx_c.clone();
+                        gtk4::glib::idle_add_local_once(move || {
+                            render(&ctx_idle);
+                        });
+                    }
                 });
             }
             drag_handle.add_controller(drag_src);
@@ -803,7 +838,14 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
             list_box.append(&empty);
         } else {
             for task in ordered {
-                let task_card = build_task_card(ctx, &bucket.id, &task, current_ms);
+                let task_card = build_task_card(
+                    ctx,
+                    &task,
+                    TaskCardMode::Active {
+                        bucket_id: bucket.id.clone(),
+                    },
+                    current_ms,
+                );
                 list_box.append(&task_card);
             }
         }
@@ -835,36 +877,52 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
     }
 }
 
+enum TaskCardMode {
+    Active {
+        bucket_id: String,
+    },
+    History {
+        deleted_at_ms: i64,
+        deleted_meta: String,
+    },
+}
+
 fn build_task_card(
     ctx: &Rc<AppCtx>,
-    bucket_id: &str,
     task: &crate::models::TaskNote,
+    mode: TaskCardMode,
     current_ms: i64,
 ) -> gtk4::Widget {
     let level = task.deadline_color_level(current_ms);
     let card = GtkBox::new(Orientation::Vertical, 6);
     card.add_css_class("task-card");
     card.add_css_class(&format!("deadline-level-{level}"));
-    if task.uses_light_text(current_ms) {
-        card.add_css_class("deadline-light-text");
+    if task.uses_dark_text(current_ms) {
+        card.add_css_class("deadline-dark-text");
     }
 
     // Full-width title row so long notes use the entire card width cleanly
     let title_lbl = Label::new(Some(&task.title));
     title_lbl.add_css_class("task-title");
+    if task.is_important {
+        title_lbl.add_css_class("important-text");
+    }
     title_lbl.set_hexpand(true);
     title_lbl.set_halign(Align::Fill);
     title_lbl.set_xalign(0.0);
     title_lbl.set_wrap(true);
     title_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
-    if task.is_important {
-        title_lbl.set_margin_end(10);
-    }
     card.append(&title_lbl);
 
-    // Compact footer row: deadline on left, duration pill + action icons on right
+    // Compact footer row: deadline/deleted meta on left, duration pill + action icons on right
     let footer_row = GtkBox::new(Orientation::Horizontal, 6);
-    let deadline_lbl = Label::new(Some(&task.formatted_deadline(current_ms)));
+    let meta_text = match &mode {
+        TaskCardMode::Active { .. } => task.formatted_deadline(current_ms),
+        TaskCardMode::History { deleted_meta, .. } => {
+            format!("{} · {deleted_meta}", task.formatted_deadline(current_ms))
+        }
+    };
+    let deadline_lbl = Label::new(Some(&meta_text));
     deadline_lbl.add_css_class("task-meta");
     deadline_lbl.set_hexpand(true);
     deadline_lbl.set_halign(Align::Start);
@@ -889,113 +947,47 @@ fn build_task_card(
         };
         let toggle_btn = fixed_icon_button(toggle_icon, 16, 28, "Show/hide sub-notes");
         toggle_btn.add_css_class("icon-btn");
-        let b_id = bucket_id.to_string();
         let t_id = task.id.clone();
         let ctx_c = ctx.clone();
-        toggle_btn.connect_clicked(move |_| {
-            {
-                let mut st = ctx_c.state.borrow_mut();
-                let ts = now_ms();
-                let mut changed = false;
-                if let Some(b) = st.buckets.iter_mut().find(|b| b.id == b_id) {
-                    if let Some(t) = b.tasks.iter_mut().find(|t| t.id == t_id) {
-                        t.is_sub_notes_visible = !t.is_sub_notes_visible;
-                        t.sub_notes_visible_updated_at_ms = ts;
-                        t.updated_at_ms = t.updated_at_ms.max(ts);
-                        b.updated_at_ms = b.updated_at_ms.max(ts);
-                        changed = true;
-                    }
-                }
-                if changed {
-                    st.deleted_buckets.retain(|db| db.id != b_id);
-                    let _ = save_state(&ctx_c.data_dir, &st);
-                }
-            }
-            render(&ctx_c);
-        });
-        actions_box.append(&toggle_btn);
-    }
-
-    let edit_btn = fixed_icon_button("ram-edit-symbolic", 16, 28, "Edit task");
-    edit_btn.add_css_class("icon-btn");
-    {
-        let b_id = bucket_id.to_string();
-        let task_clone = task.clone();
-        let ctx_c = ctx.clone();
-        edit_btn.connect_clicked(move |_| {
-            let parent_win: Window = ctx_c.main_window.clone().upcast();
-            let buckets_snap = ctx_c.state.borrow().buckets.clone();
-            let ctx_save = ctx_c.clone();
-            let b_id_save = b_id.clone();
-            let t_id_save = task_clone.id.clone();
-            open_task_editor(
-                &parent_win,
-                &buckets_snap,
-                &b_id,
-                Some(task_clone.clone()),
-                None,
-                Rc::new(move |target_bucket_id, updated| {
+        match &mode {
+            TaskCardMode::Active { bucket_id } => {
+                let b_id = bucket_id.clone();
+                toggle_btn.connect_clicked(move |_| {
                     {
-                        let mut st = ctx_save.state.borrow_mut();
-                        let ts = now_ms().max(updated.updated_at_ms);
-                        st.deleted_buckets.retain(|db| db.id != target_bucket_id);
-                        if target_bucket_id == b_id_save {
-                            if let Some(b) = st.buckets.iter_mut().find(|b| b.id == b_id_save) {
+                        let mut st = ctx_c.state.borrow_mut();
+                        let ts = now_ms();
+                        let mut changed = false;
+                        if let Some(b) = st.buckets.iter_mut().find(|b| b.id == b_id) {
+                            if let Some(t) = b.tasks.iter_mut().find(|t| t.id == t_id) {
+                                t.is_sub_notes_visible = !t.is_sub_notes_visible;
+                                t.sub_notes_visible_updated_at_ms = ts;
+                                t.updated_at_ms = t.updated_at_ms.max(ts);
                                 b.updated_at_ms = b.updated_at_ms.max(ts);
-                                if let Some(t) = b.tasks.iter_mut().find(|t| t.id == t_id_save) {
-                                    *t = updated;
-                                }
-                            }
-                        } else {
-                            if let Some(old_b) = st.buckets.iter_mut().find(|b| b.id == b_id_save) {
-                                old_b.tasks.retain(|t| t.id != t_id_save);
-                            }
-                            if let Some(new_b) =
-                                st.buckets.iter_mut().find(|b| b.id == target_bucket_id)
-                            {
-                                new_b.updated_at_ms = new_b.updated_at_ms.max(ts);
-                                new_b.tasks.push(updated);
+                                changed = true;
                             }
                         }
-                        let _ = save_state(&ctx_save.data_dir, &st);
+                        if changed {
+                            st.deleted_buckets.retain(|db| db.id != b_id);
+                            let _ = save_state(&ctx_c.data_dir, &st);
+                        }
                     }
-                    render(&ctx_save);
-                }),
-            );
-        });
-    }
-
-    let pin_btn = fixed_icon_button(
-        if task.is_pinned {
-            "ram-pin-on-symbolic"
-        } else {
-            "ram-pin-off-symbolic"
-        },
-        16,
-        28,
-        if task.is_pinned {
-            "Unpin task"
-        } else {
-            "Pin task (never deletable)"
-        },
-    );
-    pin_btn.add_css_class(if task.is_pinned {
-        "pin-btn-active"
-    } else {
-        "icon-btn"
-    });
-    {
-        let b_id = bucket_id.to_string();
-        let t_id = task.id.clone();
-        let ctx_c = ctx.clone();
-        pin_btn.connect_clicked(move |_| {
-            {
-                let mut st = ctx_c.state.borrow_mut();
-                st.toggle_task_pinned(&b_id, &t_id, now_ms());
-                let _ = save_state(&ctx_c.data_dir, &st);
+                    render(&ctx_c);
+                });
             }
-            render(&ctx_c);
-        });
+            TaskCardMode::History { deleted_at_ms, .. } => {
+                let del_at = *deleted_at_ms;
+                toggle_btn.connect_clicked(move |_| {
+                    {
+                        let mut st = ctx_c.state.borrow_mut();
+                        if st.toggle_deleted_task_sub_notes(&t_id, del_at, now_ms()) {
+                            let _ = save_state(&ctx_c.data_dir, &st);
+                        }
+                    }
+                    render(&ctx_c);
+                });
+            }
+        }
+        actions_box.append(&toggle_btn);
     }
 
     let md_btn = fixed_icon_button(
@@ -1018,82 +1010,295 @@ fn build_task_card(
         "md-btn"
     });
     {
-        let b_id = bucket_id.to_string();
         let t_clone = task.clone();
         let ctx_c = ctx.clone();
-        md_btn.connect_clicked(move |_| {
-            let parent_win: Window = ctx_c.main_window.clone().upcast();
-            let data_dir = ctx_c.data_dir.clone();
-            let fresh_state = load_state(&data_dir);
-            let theme = fresh_state.theme;
-            let fresh_task = fresh_state
-                .buckets
-                .iter()
-                .flat_map(|b| b.tasks.iter())
-                .find(|t| t.id == t_clone.id)
-                .cloned()
-                .unwrap_or_else(|| t_clone.clone());
-            *ctx_c.state.borrow_mut() = fresh_state;
-            let ctx_save = ctx_c.clone();
-            let b_id_save = b_id.clone();
-            let t_id_save = fresh_task.id.clone();
-            let target = MarkdownTarget {
-                owner_id: fresh_task.id.clone(),
-                owner_title: fresh_task.title.clone(),
-                is_subtask: false,
-                parent_task_title: None,
-                file_name: fresh_task.md_file_name.clone(),
-                content: fresh_task.md_content.clone(),
-            };
-            open_markdown_editor(
-                &parent_win,
-                data_dir,
-                theme,
-                target,
-                Rc::new(move |file_name, content| {
+        match &mode {
+            TaskCardMode::Active { bucket_id } => {
+                let b_id = bucket_id.clone();
+                md_btn.connect_clicked(move |_| {
+                    let parent_win: Window = ctx_c.main_window.clone().upcast();
+                    let data_dir = ctx_c.data_dir.clone();
+                    let fresh_state = load_state(&data_dir);
+                    let theme = fresh_state.theme;
+                    let fresh_task = fresh_state
+                        .buckets
+                        .iter()
+                        .flat_map(|b| b.tasks.iter())
+                        .find(|t| t.id == t_clone.id)
+                        .cloned()
+                        .unwrap_or_else(|| t_clone.clone());
+                    *ctx_c.state.borrow_mut() = fresh_state;
+                    let ctx_save = ctx_c.clone();
+                    let b_id_save = b_id.clone();
+                    let t_id_save = fresh_task.id.clone();
+                    let target = MarkdownTarget {
+                        owner_id: fresh_task.id.clone(),
+                        owner_title: fresh_task.title.clone(),
+                        is_subtask: false,
+                        parent_task_title: None,
+                        file_name: fresh_task.md_file_name.clone(),
+                        content: fresh_task.md_content.clone(),
+                    };
+                    open_markdown_editor(
+                        &parent_win,
+                        data_dir,
+                        theme,
+                        target,
+                        Rc::new(move |file_name, content| {
+                            {
+                                let mut st = ctx_save.state.borrow_mut();
+                                st.update_task_markdown(
+                                    &b_id_save,
+                                    &t_id_save,
+                                    file_name,
+                                    content,
+                                    now_ms(),
+                                );
+                                let _ = save_state(&ctx_save.data_dir, &st);
+                            }
+                            render(&ctx_save);
+                        }),
+                    );
+                });
+            }
+            TaskCardMode::History { deleted_at_ms, .. } => {
+                let del_at = *deleted_at_ms;
+                md_btn.connect_clicked(move |_| {
+                    let parent_win: Window = ctx_c.main_window.clone().upcast();
+                    let data_dir = ctx_c.data_dir.clone();
+                    let fresh_state = load_state(&data_dir);
+                    let theme = fresh_state.theme;
+                    let fresh_task = fresh_state
+                        .deleted_history
+                        .iter()
+                        .find(|d| d.task.id == t_clone.id && d.deleted_at_ms == del_at)
+                        .map(|d| d.task.clone())
+                        .unwrap_or_else(|| t_clone.clone());
+                    *ctx_c.state.borrow_mut() = fresh_state;
+                    let ctx_save = ctx_c.clone();
+                    let t_id_save = fresh_task.id.clone();
+                    let target = MarkdownTarget {
+                        owner_id: fresh_task.id.clone(),
+                        owner_title: fresh_task.title.clone(),
+                        is_subtask: false,
+                        parent_task_title: None,
+                        file_name: fresh_task.md_file_name.clone(),
+                        content: fresh_task.md_content.clone(),
+                    };
+                    open_markdown_editor(
+                        &parent_win,
+                        data_dir,
+                        theme,
+                        target,
+                        Rc::new(move |file_name, content| {
+                            {
+                                let mut st = ctx_save.state.borrow_mut();
+                                st.update_deleted_task_markdown(
+                                    &t_id_save,
+                                    del_at,
+                                    file_name,
+                                    content,
+                                    now_ms(),
+                                );
+                                let _ = save_state(&ctx_save.data_dir, &st);
+                            }
+                            render(&ctx_save);
+                        }),
+                    );
+                });
+            }
+        }
+    }
+
+    let pin_tooltip = match &mode {
+        TaskCardMode::Active { .. } => {
+            if task.is_pinned {
+                "Unpin task"
+            } else {
+                "Pin task (never deletable)"
+            }
+        }
+        TaskCardMode::History { .. } => {
+            if task.is_pinned {
+                "Unpin task"
+            } else {
+                "Pin task (no auto-delete)"
+            }
+        }
+    };
+    let pin_btn = fixed_icon_button(
+        if task.is_pinned {
+            "ram-pin-on-symbolic"
+        } else {
+            "ram-pin-off-symbolic"
+        },
+        16,
+        28,
+        pin_tooltip,
+    );
+    pin_btn.add_css_class(if task.is_pinned {
+        "pin-btn-active"
+    } else {
+        "icon-btn"
+    });
+    {
+        let t_id = task.id.clone();
+        let ctx_c = ctx.clone();
+        match &mode {
+            TaskCardMode::Active { bucket_id } => {
+                let b_id = bucket_id.clone();
+                pin_btn.connect_clicked(move |_| {
                     {
-                        let mut st = ctx_save.state.borrow_mut();
-                        st.update_task_markdown(
-                            &b_id_save,
-                            &t_id_save,
-                            file_name,
-                            content,
-                            now_ms(),
-                        );
-                        let _ = save_state(&ctx_save.data_dir, &st);
+                        let mut st = ctx_c.state.borrow_mut();
+                        st.toggle_task_pinned(&b_id, &t_id, now_ms());
+                        let _ = save_state(&ctx_c.data_dir, &st);
                     }
-                    render(&ctx_save);
-                }),
-            );
-        });
+                    render(&ctx_c);
+                });
+            }
+            TaskCardMode::History { deleted_at_ms, .. } => {
+                let del_at = *deleted_at_ms;
+                pin_btn.connect_clicked(move |_| {
+                    {
+                        let mut st = ctx_c.state.borrow_mut();
+                        st.toggle_deleted_task_pinned(&t_id, del_at, now_ms());
+                        let _ = save_state(&ctx_c.data_dir, &st);
+                    }
+                    render(&ctx_c);
+                });
+            }
+        }
     }
 
     actions_box.append(&md_btn);
     actions_box.append(&pin_btn);
-    actions_box.append(&edit_btn);
-    if !task.is_pinned {
-        let del_btn = fixed_icon_button(
-            "ram-delete-symbolic",
-            16,
-            28,
-            "Delete (moves to 30-day history)",
-        );
-        del_btn.add_css_class("icon-btn");
-        {
-            let b_id = bucket_id.to_string();
-            let t_id = task.id.clone();
-            let ctx_c = ctx.clone();
-            del_btn.connect_clicked(move |_| {
+
+    match &mode {
+        TaskCardMode::Active { bucket_id } => {
+            let edit_btn = fixed_icon_button("ram-edit-symbolic", 16, 28, "Edit task");
+            edit_btn.add_css_class("icon-btn");
+            {
+                let b_id = bucket_id.clone();
+                let task_clone = task.clone();
+                let ctx_c = ctx.clone();
+                edit_btn.connect_clicked(move |_| {
+                    let parent_win: Window = ctx_c.main_window.clone().upcast();
+                    let buckets_snap = ctx_c.state.borrow().buckets.clone();
+                    let ctx_save = ctx_c.clone();
+                    let b_id_save = b_id.clone();
+                    let t_id_save = task_clone.id.clone();
+                    open_task_editor(
+                        &parent_win,
+                        &buckets_snap,
+                        &b_id,
+                        Some(task_clone.clone()),
+                        None,
+                        Rc::new(move |target_bucket_id, updated| {
+                            {
+                                let mut st = ctx_save.state.borrow_mut();
+                                let ts = now_ms().max(updated.updated_at_ms);
+                                st.deleted_buckets.retain(|db| db.id != target_bucket_id);
+                                if target_bucket_id == b_id_save {
+                                    if let Some(b) =
+                                        st.buckets.iter_mut().find(|b| b.id == b_id_save)
+                                    {
+                                        b.updated_at_ms = b.updated_at_ms.max(ts);
+                                        if let Some(t) =
+                                            b.tasks.iter_mut().find(|t| t.id == t_id_save)
+                                        {
+                                            *t = updated;
+                                        }
+                                    }
+                                } else {
+                                    if let Some(old_b) =
+                                        st.buckets.iter_mut().find(|b| b.id == b_id_save)
+                                    {
+                                        old_b.tasks.retain(|t| t.id != t_id_save);
+                                    }
+                                    if let Some(new_b) =
+                                        st.buckets.iter_mut().find(|b| b.id == target_bucket_id)
+                                    {
+                                        new_b.updated_at_ms = new_b.updated_at_ms.max(ts);
+                                        new_b.tasks.push(updated);
+                                    }
+                                }
+                                let _ = save_state(&ctx_save.data_dir, &st);
+                            }
+                            render(&ctx_save);
+                        }),
+                    );
+                });
+            }
+            actions_box.append(&edit_btn);
+
+            if !task.is_pinned {
+                let del_btn = fixed_icon_button(
+                    "ram-delete-symbolic",
+                    16,
+                    28,
+                    "Delete (moves to 30-day history)",
+                );
+                del_btn.add_css_class("icon-btn");
                 {
-                    let mut st = ctx_c.state.borrow_mut();
-                    st.delete_task(&b_id, &t_id, now_ms());
-                    let _ = save_state(&ctx_c.data_dir, &st);
+                    let b_id = bucket_id.clone();
+                    let t_id = task.id.clone();
+                    let ctx_c = ctx.clone();
+                    del_btn.connect_clicked(move |_| {
+                        {
+                            let mut st = ctx_c.state.borrow_mut();
+                            st.delete_task(&b_id, &t_id, now_ms());
+                            let _ = save_state(&ctx_c.data_dir, &st);
+                        }
+                        render(&ctx_c);
+                    });
                 }
-                render(&ctx_c);
-            });
+                actions_box.append(&del_btn);
+            }
         }
-        actions_box.append(&del_btn);
+        TaskCardMode::History { deleted_at_ms, .. } => {
+            let del_at = *deleted_at_ms;
+            let restore_btn = fixed_icon_button(
+                "ram-restore-symbolic",
+                16,
+                28,
+                "Restore task back to bucket",
+            );
+            restore_btn.add_css_class("restore-icon-btn");
+            {
+                let t_id = task.id.clone();
+                let ctx_c = ctx.clone();
+                restore_btn.connect_clicked(move |_| {
+                    {
+                        let mut st = ctx_c.state.borrow_mut();
+                        st.restore_deleted_task(&t_id, del_at, now_ms());
+                        let _ = save_state(&ctx_c.data_dir, &st);
+                    }
+                    render(&ctx_c);
+                });
+            }
+            actions_box.append(&restore_btn);
+
+            if !task.is_pinned {
+                let purge_btn =
+                    fixed_icon_button("ram-delete-symbolic", 16, 28, "Delete permanently");
+                purge_btn.add_css_class("danger-icon-btn");
+                {
+                    let t_id = task.id.clone();
+                    let ctx_c = ctx.clone();
+                    purge_btn.connect_clicked(move |_| {
+                        {
+                            let mut st = ctx_c.state.borrow_mut();
+                            st.permanently_delete_history(&t_id, del_at, now_ms());
+                            let _ = save_state(&ctx_c.data_dir, &st);
+                        }
+                        render(&ctx_c);
+                    });
+                }
+                actions_box.append(&purge_btn);
+            }
+        }
     }
+
     footer_row.append(&deadline_lbl);
     footer_row.append(&actions_box);
     card.append(&footer_row);
@@ -1134,81 +1339,56 @@ fn build_task_card(
             sub_time_badge.add_css_class("time-badge");
             sub_time_badge.set_valign(Align::Center);
 
-            let b_id = bucket_id.to_string();
-            let t_id = task.id.clone();
-            let s_id = sub.id.clone();
-            let ctx_c = ctx.clone();
-            chk.connect_toggled(move |c| {
-                let checked = c.is_active();
-                {
-                    let mut st = ctx_c.state.borrow_mut();
-                    let ts = now_ms();
-                    st.deleted_buckets.retain(|db| db.id != b_id);
-                    if let Some(b) = st.buckets.iter_mut().find(|b| b.id == b_id) {
-                        b.updated_at_ms = b.updated_at_ms.max(ts);
-                        if let Some(t) = b.tasks.iter_mut().find(|t| t.id == t_id) {
-                            t.updated_at_ms = t.updated_at_ms.max(ts);
-                            if let Some(s) = t.subtasks.iter_mut().find(|s| s.id == s_id) {
-                                s.done = checked;
-                                s.done_updated_at_ms = ts;
-                                s.updated_at_ms = s.updated_at_ms.max(ts);
-                            }
-                            sort_subtasks_in_place(&mut t.subtasks);
-                        }
-                    }
-                    let _ = save_state(&ctx_c.data_dir, &st);
-                }
-                render(&ctx_c);
-            });
-
-            let edit_sub_btn = fixed_icon_button("ram-edit-symbolic", 15, 26, "Edit subtask");
-            edit_sub_btn.add_css_class("icon-btn");
             {
-                let b_id = bucket_id.to_string();
-                let task_clone = task.clone();
-                let sub_id = sub.id.clone();
+                let t_id = task.id.clone();
+                let s_id = sub.id.clone();
                 let ctx_c = ctx.clone();
-                edit_sub_btn.connect_clicked(move |_| {
-                    let parent_win: Window = ctx_c.main_window.clone().upcast();
-                    let buckets_snap = ctx_c.state.borrow().buckets.clone();
-                    let ctx_save = ctx_c.clone();
-                    let b_id_save = b_id.clone();
-                    let t_id_save = task_clone.id.clone();
-                    open_task_editor(
-                        &parent_win,
-                        &buckets_snap,
-                        &b_id,
-                        Some(task_clone.clone()),
-                        Some(sub_id.clone()),
-                        Rc::new(move |target_bucket_id, updated| {
+                match &mode {
+                    TaskCardMode::Active { bucket_id } => {
+                        let b_id = bucket_id.clone();
+                        chk.connect_toggled(move |c| {
+                            let checked = c.is_active();
                             {
-                                let mut st = ctx_save.state.borrow_mut();
-                                let ts = now_ms().max(updated.updated_at_ms);
-                                st.deleted_buckets.retain(|db| db.id != target_bucket_id);
-                                if target_bucket_id == b_id_save {
-                                    if let Some(b) = st.buckets.iter_mut().find(|b| b.id == b_id_save) {
-                                        b.updated_at_ms = b.updated_at_ms.max(ts);
-                                        if let Some(t) = b.tasks.iter_mut().find(|t| t.id == t_id_save) {
-                                            *t = updated;
+                                let mut st = ctx_c.state.borrow_mut();
+                                let ts = now_ms();
+                                st.deleted_buckets.retain(|db| db.id != b_id);
+                                if let Some(b) = st.buckets.iter_mut().find(|b| b.id == b_id) {
+                                    b.updated_at_ms = b.updated_at_ms.max(ts);
+                                    if let Some(t) = b.tasks.iter_mut().find(|t| t.id == t_id) {
+                                        t.updated_at_ms = t.updated_at_ms.max(ts);
+                                        if let Some(s) = t.subtasks.iter_mut().find(|s| s.id == s_id) {
+                                            s.done = checked;
+                                            s.done_updated_at_ms = ts;
+                                            s.updated_at_ms = s.updated_at_ms.max(ts);
                                         }
-                                    }
-                                } else {
-                                    if let Some(old_b) = st.buckets.iter_mut().find(|b| b.id == b_id_save) {
-                                        old_b.tasks.retain(|t| t.id != t_id_save);
-                                    }
-                                    if let Some(new_b) =
-                                        st.buckets.iter_mut().find(|b| b.id == target_bucket_id)
-                                    {
-                                        new_b.updated_at_ms = new_b.updated_at_ms.max(ts);
-                                        new_b.tasks.push(updated);
+                                        sort_subtasks_in_place(&mut t.subtasks);
                                     }
                                 }
-                                let _ = save_state(&ctx_save.data_dir, &st);
+                                let _ = save_state(&ctx_c.data_dir, &st);
                             }
-                            render(&ctx_save);
-                        }),
-                    );
-                });
+                            render(&ctx_c);
+                        });
+                    }
+                    TaskCardMode::History { deleted_at_ms, .. } => {
+                        let del_at = *deleted_at_ms;
+                        chk.connect_toggled(move |c| {
+                            let checked = c.is_active();
+                            {
+                                let mut st = ctx_c.state.borrow_mut();
+                                if st.toggle_deleted_subtask_done(
+                                    &t_id,
+                                    del_at,
+                                    &s_id,
+                                    checked,
+                                    now_ms(),
+                                ) {
+                                    let _ = save_state(&ctx_c.data_dir, &st);
+                                }
+                            }
+                            render(&ctx_c);
+                        });
+                    }
+                }
             }
 
             let md_sub_btn = fixed_icon_button(
@@ -1231,94 +1411,188 @@ fn build_task_card(
                 "md-btn"
             });
             {
-                let b_id = bucket_id.to_string();
                 let t_id = task.id.clone();
                 let t_title = task.title.clone();
                 let sub_clone = sub.clone();
                 let ctx_c = ctx.clone();
-                md_sub_btn.connect_clicked(move |_| {
+                match &mode {
+                    TaskCardMode::Active { bucket_id } => {
+                        let b_id = bucket_id.clone();
+                        md_sub_btn.connect_clicked(move |_| {
+                            let parent_win: Window = ctx_c.main_window.clone().upcast();
+                            let data_dir = ctx_c.data_dir.clone();
+                            let fresh_state = load_state(&data_dir);
+                            let theme = fresh_state.theme;
+                            let fresh_sub = fresh_state
+                                .buckets
+                                .iter()
+                                .flat_map(|b| b.tasks.iter())
+                                .find(|t| t.id == t_id)
+                                .and_then(|t| t.subtasks.iter().find(|s| s.id == sub_clone.id))
+                                .cloned()
+                                .unwrap_or_else(|| sub_clone.clone());
+                            *ctx_c.state.borrow_mut() = fresh_state;
+                            let ctx_save = ctx_c.clone();
+                            let b_id_save = b_id.clone();
+                            let t_id_save = t_id.clone();
+                            let s_id_save = fresh_sub.id.clone();
+                            let target = MarkdownTarget {
+                                owner_id: fresh_sub.id.clone(),
+                                owner_title: fresh_sub.title.clone(),
+                                is_subtask: true,
+                                parent_task_title: Some(t_title.clone()),
+                                file_name: fresh_sub.md_file_name.clone(),
+                                content: fresh_sub.md_content.clone(),
+                            };
+                            open_markdown_editor(
+                                &parent_win,
+                                data_dir,
+                                theme,
+                                target,
+                                Rc::new(move |file_name, content| {
+                                    {
+                                        let mut st = ctx_save.state.borrow_mut();
+                                        st.update_subtask_markdown(
+                                            &b_id_save,
+                                            &t_id_save,
+                                            &s_id_save,
+                                            file_name,
+                                            content,
+                                            now_ms(),
+                                        );
+                                        let _ = save_state(&ctx_save.data_dir, &st);
+                                    }
+                                    render(&ctx_save);
+                                }),
+                            );
+                        });
+                    }
+                    TaskCardMode::History { deleted_at_ms, .. } => {
+                        let del_at = *deleted_at_ms;
+                        md_sub_btn.connect_clicked(move |_| {
+                            let parent_win: Window = ctx_c.main_window.clone().upcast();
+                            let data_dir = ctx_c.data_dir.clone();
+                            let fresh_state = load_state(&data_dir);
+                            let theme = fresh_state.theme;
+                            let fresh_sub = fresh_state
+                                .deleted_history
+                                .iter()
+                                .find(|d| d.task.id == t_id && d.deleted_at_ms == del_at)
+                                .and_then(|d| {
+                                    d.task.subtasks.iter().find(|s| s.id == sub_clone.id)
+                                })
+                                .cloned()
+                                .unwrap_or_else(|| sub_clone.clone());
+                            *ctx_c.state.borrow_mut() = fresh_state;
+                            let ctx_save = ctx_c.clone();
+                            let t_id_save = t_id.clone();
+                            let s_id_save = fresh_sub.id.clone();
+                            let target = MarkdownTarget {
+                                owner_id: fresh_sub.id.clone(),
+                                owner_title: fresh_sub.title.clone(),
+                                is_subtask: true,
+                                parent_task_title: Some(t_title.clone()),
+                                file_name: fresh_sub.md_file_name.clone(),
+                                content: fresh_sub.md_content.clone(),
+                            };
+                            open_markdown_editor(
+                                &parent_win,
+                                data_dir,
+                                theme,
+                                target,
+                                Rc::new(move |file_name, content| {
+                                    {
+                                        let mut st = ctx_save.state.borrow_mut();
+                                        st.update_deleted_subtask_markdown(
+                                            &t_id_save,
+                                            del_at,
+                                            &s_id_save,
+                                            file_name,
+                                            content,
+                                            now_ms(),
+                                        );
+                                        let _ = save_state(&ctx_save.data_dir, &st);
+                                    }
+                                    render(&ctx_save);
+                                }),
+                            );
+                        });
+                    }
+                }
+            }
+
+            row.append(&chk);
+            row.append(&sub_time_badge);
+            row.append(&md_sub_btn);
+
+            if let TaskCardMode::Active { bucket_id } = &mode {
+                let edit_sub_btn =
+                    fixed_icon_button("ram-edit-symbolic", 15, 26, "Edit subtask");
+                edit_sub_btn.add_css_class("icon-btn");
+                let b_id = bucket_id.clone();
+                let task_clone = task.clone();
+                let sub_id = sub.id.clone();
+                let ctx_c = ctx.clone();
+                edit_sub_btn.connect_clicked(move |_| {
                     let parent_win: Window = ctx_c.main_window.clone().upcast();
-                    let data_dir = ctx_c.data_dir.clone();
-                    let fresh_state = load_state(&data_dir);
-                    let theme = fresh_state.theme;
-                    let fresh_sub = fresh_state
-                        .buckets
-                        .iter()
-                        .flat_map(|b| b.tasks.iter())
-                        .find(|t| t.id == t_id)
-                        .and_then(|t| t.subtasks.iter().find(|s| s.id == sub_clone.id))
-                        .cloned()
-                        .unwrap_or_else(|| sub_clone.clone());
-                    *ctx_c.state.borrow_mut() = fresh_state;
+                    let buckets_snap = ctx_c.state.borrow().buckets.clone();
                     let ctx_save = ctx_c.clone();
                     let b_id_save = b_id.clone();
-                    let t_id_save = t_id.clone();
-                    let s_id_save = fresh_sub.id.clone();
-                    let target = MarkdownTarget {
-                        owner_id: fresh_sub.id.clone(),
-                        owner_title: fresh_sub.title.clone(),
-                        is_subtask: true,
-                        parent_task_title: Some(t_title.clone()),
-                        file_name: fresh_sub.md_file_name.clone(),
-                        content: fresh_sub.md_content.clone(),
-                    };
-                    open_markdown_editor(
+                    let t_id_save = task_clone.id.clone();
+                    open_task_editor(
                         &parent_win,
-                        data_dir,
-                        theme,
-                        target,
-                        Rc::new(move |file_name, content| {
+                        &buckets_snap,
+                        &b_id,
+                        Some(task_clone.clone()),
+                        Some(sub_id.clone()),
+                        Rc::new(move |target_bucket_id, updated| {
                             {
                                 let mut st = ctx_save.state.borrow_mut();
-                                st.update_subtask_markdown(
-                                    &b_id_save,
-                                    &t_id_save,
-                                    &s_id_save,
-                                    file_name,
-                                    content,
-                                    now_ms(),
-                                );
+                                let ts = now_ms().max(updated.updated_at_ms);
+                                st.deleted_buckets.retain(|db| db.id != target_bucket_id);
+                                if target_bucket_id == b_id_save {
+                                    if let Some(b) =
+                                        st.buckets.iter_mut().find(|b| b.id == b_id_save)
+                                    {
+                                        b.updated_at_ms = b.updated_at_ms.max(ts);
+                                        if let Some(t) =
+                                            b.tasks.iter_mut().find(|t| t.id == t_id_save)
+                                        {
+                                            *t = updated;
+                                        }
+                                    }
+                                } else {
+                                    if let Some(old_b) =
+                                        st.buckets.iter_mut().find(|b| b.id == b_id_save)
+                                    {
+                                        old_b.tasks.retain(|t| t.id != t_id_save);
+                                    }
+                                    if let Some(new_b) =
+                                        st.buckets.iter_mut().find(|b| b.id == target_bucket_id)
+                                    {
+                                        new_b.updated_at_ms = new_b.updated_at_ms.max(ts);
+                                        new_b.tasks.push(updated);
+                                    }
+                                }
                                 let _ = save_state(&ctx_save.data_dir, &st);
                             }
                             render(&ctx_save);
                         }),
                     );
                 });
+                row.append(&edit_sub_btn);
             }
 
-            row.append(&chk);
-            row.append(&sub_time_badge);
-            row.append(&md_sub_btn);
-            row.append(&edit_sub_btn);
             sub_box.append(&row);
         }
 
         card.append(&sub_box);
     }
 
-    if task.is_important {
-        let overlay = gtk4::Overlay::new();
-        overlay.set_child(Some(&card));
-        let dot = GtkBox::new(Orientation::Horizontal, 0);
-        dot.add_css_class("important-dot");
-        dot.set_size_request(8, 8);
-        dot.set_halign(Align::End);
-        dot.set_valign(Align::Start);
-        dot.set_margin_top(6);
-        dot.set_margin_end(6);
-        dot.set_can_target(false);
-        overlay.add_overlay(&dot);
-        overlay.upcast()
-    } else {
-        card.upcast()
-    }
+    card.upcast()
 }
 
-fn render_unlinked_md_bucket(ctx: &Rc<AppCtx>, current_ms: i64) {
-    while let Some(child) = ctx.unlinked_md_list.first_child() {
-        ctx.unlinked_md_list.remove(&child);
-    }
-
+fn build_unlinked_md_bucket(ctx: &Rc<AppCtx>, current_ms: i64) -> GtkBox {
     let entries: Vec<crate::models::UnlinkedMdEntry> = {
         let st = ctx.state.borrow();
         st.active_unlinked_md_history(current_ms)
@@ -1327,151 +1601,184 @@ fn render_unlinked_md_bucket(ctx: &Rc<AppCtx>, current_ms: i64) {
             .collect()
     };
 
-    ctx.unlinked_md_count_lbl
-        .set_text(&entries.len().to_string());
+    let card = GtkBox::new(Orientation::Vertical, 10);
+    card.add_css_class("unlinked-md-bucket-card");
+    card.set_size_request(370, -1);
+    card.set_vexpand(true);
+
+    let header = GtkBox::new(Orientation::Horizontal, 8);
+    header.set_halign(Align::Center);
+    header.set_valign(Align::Center);
+    let title = Label::new(Some("Unlinked .md Files"));
+    title.add_css_class("unlinked-md-bucket-title");
+    let count_lbl = Label::new(Some(&entries.len().to_string()));
+    count_lbl.add_css_class("unlinked-md-badge");
+    header.append(&title);
+    header.append(&count_lbl);
+    card.append(&header);
+
+    let list_scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(PolicyType::Never)
+        .vscrollbar_policy(PolicyType::Automatic)
+        .vexpand(true)
+        .build();
+    let list_box = GtkBox::new(Orientation::Vertical, 8);
 
     if entries.is_empty() {
         let empty = Label::new(Some("No unlinked .md files."));
         empty.add_css_class("muted-label");
         empty.set_halign(Align::Center);
-        empty.set_margin_top(10);
-        empty.set_margin_bottom(10);
-        ctx.unlinked_md_list.append(&empty);
-        return;
-    }
+        empty.set_margin_top(24);
+        list_box.append(&empty);
+    } else {
+        for entry in entries {
+            let item = GtkBox::new(Orientation::Vertical, 6);
+            item.add_css_class("unlinked-md-item-card");
 
-    for entry in entries {
-        let item = GtkBox::new(Orientation::Horizontal, 8);
-        item.add_css_class("unlinked-md-item-card");
+            let name_lbl = Label::new(Some(&entry.file_name));
+            name_lbl.add_css_class("task-title");
+            name_lbl.set_hexpand(true);
+            name_lbl.set_halign(Align::Fill);
+            name_lbl.set_xalign(0.0);
+            name_lbl.set_wrap(true);
+            name_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+            item.append(&name_lbl);
 
-        let text_col = GtkBox::new(Orientation::Vertical, 2);
-        text_col.set_hexpand(true);
-        text_col.set_valign(Align::Center);
+            let footer = GtkBox::new(Orientation::Horizontal, 6);
+            let meta_text = format!(
+                "{} · {}",
+                entry.formatted_unlinked_meta(current_ms),
+                entry.source_label()
+            );
+            let meta_lbl = Label::new(Some(&meta_text));
+            meta_lbl.add_css_class("task-meta");
+            meta_lbl.add_css_class("muted-label");
+            meta_lbl.set_hexpand(true);
+            meta_lbl.set_halign(Align::Start);
+            meta_lbl.set_xalign(0.0);
+            meta_lbl.set_valign(Align::Center);
+            meta_lbl.set_wrap(true);
+            meta_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
 
-        let name_lbl = Label::new(Some(&entry.file_name));
-        name_lbl.add_css_class("task-title");
-        name_lbl.set_halign(Align::Start);
-        name_lbl.set_xalign(0.0);
-        name_lbl.set_wrap(true);
-        name_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+            let actions_box = GtkBox::new(Orientation::Horizontal, 4);
+            actions_box.set_valign(Align::Center);
 
-        let meta_text = format!(
-            "{} · {}",
-            entry.formatted_unlinked_meta(current_ms),
-            entry.source_label()
-        );
-        let meta_lbl = Label::new(Some(&meta_text));
-        meta_lbl.add_css_class("task-meta");
-        meta_lbl.add_css_class("muted-label");
-        meta_lbl.set_halign(Align::Start);
-        meta_lbl.set_xalign(0.0);
-        meta_lbl.set_wrap(true);
-        meta_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
-
-        text_col.append(&name_lbl);
-        text_col.append(&meta_lbl);
-
-        let actions_box = GtkBox::new(Orientation::Horizontal, 4);
-        actions_box.set_valign(Align::Center);
-
-        let pin_btn = fixed_icon_button(
-            if entry.is_pinned {
-                "ram-pin-on-symbolic"
+            let pin_btn = fixed_icon_button(
+                if entry.is_pinned {
+                    "ram-pin-on-symbolic"
+                } else {
+                    "ram-pin-off-symbolic"
+                },
+                16,
+                28,
+                if entry.is_pinned {
+                    "Unpin .md file"
+                } else {
+                    "Pin .md file (no auto-delete)"
+                },
+            );
+            pin_btn.add_css_class(if entry.is_pinned {
+                "pin-btn-active"
             } else {
-                "ram-pin-off-symbolic"
-            },
-            16,
-            28,
-            if entry.is_pinned {
-                "Unpin .md file"
-            } else {
-                "Pin .md file (no auto-delete)"
-            },
-        );
-        pin_btn.add_css_class(if entry.is_pinned {
-            "pin-btn-active"
-        } else {
-            "icon-btn"
-        });
-        {
-            let id = entry.id.clone();
-            let ctx_c = ctx.clone();
-            pin_btn.connect_clicked(move |_| {
-                {
-                    let mut st = ctx_c.state.borrow_mut();
-                    st.toggle_unlinked_md_pinned(&id, now_ms());
-                    let _ = save_state(&ctx_c.data_dir, &st);
-                }
-                render(&ctx_c);
+                "icon-btn"
             });
-        }
-
-        let restore_btn = fixed_icon_button(
-            "ram-restore-symbolic",
-            16,
-            28,
-            "Restore .md file back to task",
-        );
-        restore_btn.add_css_class("icon-btn");
-        {
-            let id = entry.id.clone();
-            let ctx_c = ctx.clone();
-            restore_btn.connect_clicked(move |_| {
-                {
-                    let mut st = ctx_c.state.borrow_mut();
-                    st.restore_unlinked_md(&id, now_ms());
-                    let _ = save_state(&ctx_c.data_dir, &st);
-                }
-                render(&ctx_c);
-            });
-        }
-
-        actions_box.append(&pin_btn);
-        actions_box.append(&restore_btn);
-
-        if !entry.is_pinned {
-            let purge_btn =
-                fixed_icon_button("ram-delete-symbolic", 16, 28, "Delete permanently");
-            purge_btn.add_css_class("danger-icon-btn");
             {
                 let id = entry.id.clone();
                 let ctx_c = ctx.clone();
-                purge_btn.connect_clicked(move |_| {
+                pin_btn.connect_clicked(move |_| {
                     {
                         let mut st = ctx_c.state.borrow_mut();
-                        st.permanently_delete_unlinked_md(&id, now_ms());
+                        st.toggle_unlinked_md_pinned(&id, now_ms());
                         let _ = save_state(&ctx_c.data_dir, &st);
                     }
                     render(&ctx_c);
                 });
             }
-            actions_box.append(&purge_btn);
-        }
 
-        item.append(&text_col);
-        item.append(&actions_box);
-        ctx.unlinked_md_list.append(&item);
+            let restore_btn = fixed_icon_button(
+                "ram-restore-symbolic",
+                16,
+                28,
+                "Restore .md file back to task",
+            );
+            restore_btn.add_css_class("restore-icon-btn");
+            {
+                let id = entry.id.clone();
+                let ctx_c = ctx.clone();
+                restore_btn.connect_clicked(move |_| {
+                    {
+                        let mut st = ctx_c.state.borrow_mut();
+                        st.restore_unlinked_md(&id, now_ms());
+                        let _ = save_state(&ctx_c.data_dir, &st);
+                    }
+                    render(&ctx_c);
+                });
+            }
+
+            actions_box.append(&pin_btn);
+            actions_box.append(&restore_btn);
+
+            if !entry.is_pinned {
+                let purge_btn =
+                    fixed_icon_button("ram-delete-symbolic", 16, 28, "Delete permanently");
+                purge_btn.add_css_class("danger-icon-btn");
+                {
+                    let id = entry.id.clone();
+                    let ctx_c = ctx.clone();
+                    purge_btn.connect_clicked(move |_| {
+                        {
+                            let mut st = ctx_c.state.borrow_mut();
+                            st.permanently_delete_unlinked_md(&id, now_ms());
+                            let _ = save_state(&ctx_c.data_dir, &st);
+                        }
+                        render(&ctx_c);
+                    });
+                }
+                actions_box.append(&purge_btn);
+            }
+
+            footer.append(&meta_lbl);
+            footer.append(&actions_box);
+            item.append(&footer);
+            list_box.append(&item);
+        }
     }
+
+    list_scroll.set_child(Some(&list_box));
+    card.append(&list_scroll);
+    card
 }
 
 fn render_history_view(ctx: &Rc<AppCtx>) {
     let current_ms = now_ms();
-    render_unlinked_md_bucket(ctx, current_ms);
-    let st = ctx.state.borrow();
-    let groups = st.deleted_grouped_by_bucket();
+    let groups: Vec<(String, String, Vec<crate::models::DeletedTaskEntry>)> = {
+        let st = ctx.state.borrow();
+        st.deleted_grouped_by_bucket()
+            .into_iter()
+            .map(|(id, name, entries)| {
+                (id, name, entries.into_iter().cloned().collect())
+            })
+            .collect()
+    };
 
     while let Some(child) = ctx.history_row.first_child() {
         ctx.history_row.remove(&child);
     }
+    ctx.history_scroll.set_visible(true);
+
+    // Leftmost vertical bucket: persistent Unlinked .md Files history
+    let unlinked_card = build_unlinked_md_bucket(ctx, current_ms);
+    ctx.history_row.append(&unlinked_card);
 
     if groups.is_empty() {
-        ctx.history_empty_lbl.set_visible(true);
-        ctx.history_scroll.set_visible(false);
+        let empty = Label::new(Some("No deleted tasks in the last 30 days."));
+        empty.add_css_class("muted-label");
+        empty.set_valign(Align::Center);
+        empty.set_margin_start(16);
+        empty.set_margin_end(16);
+        ctx.history_row.append(&empty);
         return;
     }
-
-    ctx.history_empty_lbl.set_visible(false);
-    ctx.history_scroll.set_visible(true);
 
     for (_b_id, b_name, entries) in groups {
         let card = GtkBox::new(Orientation::Vertical, 10);
@@ -1494,118 +1801,17 @@ fn render_history_view(ctx: &Rc<AppCtx>) {
         let list_box = GtkBox::new(Orientation::Vertical, 8);
 
         for entry in entries {
-            let item = GtkBox::new(Orientation::Vertical, 6);
-            item.add_css_class("task-card");
-            item.add_css_class("deadline-level-0");
-
-            let title_lbl = Label::new(Some(&entry.task.title));
-            title_lbl.add_css_class("task-title");
-            title_lbl.set_hexpand(true);
-            title_lbl.set_halign(Align::Fill);
-            title_lbl.set_xalign(0.0);
-            title_lbl.set_wrap(true);
-            title_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
-            item.append(&title_lbl);
-
-            let footer = GtkBox::new(Orientation::Horizontal, 6);
-            let meta = Label::new(Some(&entry.formatted_deleted_meta(current_ms)));
-            meta.add_css_class("task-meta");
-            meta.add_css_class("muted-label");
-            meta.set_hexpand(true);
-            meta.set_halign(Align::Start);
-            meta.set_xalign(0.0);
-            meta.set_valign(Align::Center);
-            meta.set_wrap(true);
-            meta.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
-
-            let actions_box = GtkBox::new(Orientation::Horizontal, 4);
-            actions_box.set_valign(Align::Center);
-
-            let badge = Label::new(Some(&entry.task.formatted_take_time()));
-            badge.add_css_class("time-badge");
-            badge.set_valign(Align::Center);
-
-            let pin_btn = fixed_icon_button(
-                if entry.task.is_pinned {
-                    "ram-pin-on-symbolic"
-                } else {
-                    "ram-pin-off-symbolic"
+            let deleted_meta = entry.formatted_deleted_meta(current_ms);
+            let task_card = build_task_card(
+                ctx,
+                &entry.task,
+                TaskCardMode::History {
+                    deleted_at_ms: entry.deleted_at_ms,
+                    deleted_meta,
                 },
-                16,
-                28,
-                if entry.task.is_pinned {
-                    "Unpin task"
-                } else {
-                    "Pin task (no auto-delete)"
-                },
+                current_ms,
             );
-            pin_btn.add_css_class(if entry.task.is_pinned {
-                "pin-btn-active"
-            } else {
-                "icon-btn"
-            });
-            {
-                let t_id = entry.task.id.clone();
-                let del_at = entry.deleted_at_ms;
-                let ctx_c = ctx.clone();
-                pin_btn.connect_clicked(move |_| {
-                    {
-                        let mut st = ctx_c.state.borrow_mut();
-                        st.toggle_deleted_task_pinned(&t_id, del_at, now_ms());
-                        let _ = save_state(&ctx_c.data_dir, &st);
-                    }
-                    render(&ctx_c);
-                });
-            }
-
-            let restore_btn = fixed_icon_button(
-                "ram-restore-symbolic",
-                16,
-                28,
-                "Restore task back to bucket",
-            );
-            restore_btn.add_css_class("icon-btn");
-            {
-                let t_id = entry.task.id.clone();
-                let del_at = entry.deleted_at_ms;
-                let ctx_c = ctx.clone();
-                restore_btn.connect_clicked(move |_| {
-                    {
-                        let mut st = ctx_c.state.borrow_mut();
-                        st.restore_deleted_task(&t_id, del_at, now_ms());
-                        let _ = save_state(&ctx_c.data_dir, &st);
-                    }
-                    render(&ctx_c);
-                });
-            }
-
-            actions_box.append(&badge);
-            actions_box.append(&pin_btn);
-            actions_box.append(&restore_btn);
-            if !entry.task.is_pinned {
-                let purge_btn =
-                    fixed_icon_button("ram-delete-symbolic", 16, 28, "Delete permanently");
-                purge_btn.add_css_class("danger-icon-btn");
-                {
-                    let t_id = entry.task.id.clone();
-                    let del_at = entry.deleted_at_ms;
-                    let ctx_c = ctx.clone();
-                    purge_btn.connect_clicked(move |_| {
-                        {
-                            let mut st = ctx_c.state.borrow_mut();
-                            st.permanently_delete_history(&t_id, del_at, now_ms());
-                            let _ = save_state(&ctx_c.data_dir, &st);
-                        }
-                        render(&ctx_c);
-                    });
-                }
-                actions_box.append(&purge_btn);
-            }
-
-            footer.append(&meta);
-            footer.append(&actions_box);
-            item.append(&footer);
-            list_box.append(&item);
+            list_box.append(&task_card);
         }
 
         list_scroll.set_child(Some(&list_box));
@@ -1804,9 +2010,11 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
 
     let peer_row = GtkBox::new(Orientation::Horizontal, 8);
     let peer_entry = Entry::new();
+    peer_entry.set_placeholder_text(Some(&format!("e.g. 192.168.43.1:{port}")));
     let saved_peer = get_meta(&ctx.data_dir, "last_sync_peer")
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| format!("192.168.43.1:{port}"));
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_default();
     peer_entry.set_text(&saved_peer);
     peer_entry.set_hexpand(true);
 
@@ -1849,9 +2057,12 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
                 match rx.try_recv() {
                     Ok(Ok(merged)) => {
                         set_meta(&ctx_done.data_dir, "last_sync_peer", &addr_c);
-                        let _ = save_state(&ctx_done.data_dir, &merged);
-                        *ctx_done.state.borrow_mut() = merged;
-                        render(&ctx_done);
+                        let local_cur = ctx_done.state.borrow().clone();
+                        if !merged.same_sync_content(&local_cur) {
+                            let _ = save_state(&ctx_done.data_dir, &merged);
+                            *ctx_done.state.borrow_mut() = merged;
+                            render(&ctx_done);
+                        }
                         status_c.set_text("Synced and merged successfully!");
                         btn_c.set_sensitive(true);
                         gtk4::glib::ControlFlow::Break
@@ -1909,8 +2120,12 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
             let d_id = peer.device_id.clone();
             let dir_r = ctx.data_dir.clone();
             let row_ref = p_row.clone();
+            let peer_entry_r = peer_entry.clone();
             revoke_btn.connect_clicked(move |_| {
-                revoke_trusted_peer(&dir_r, &d_id);
+                if revoke_trusted_peer(&dir_r, &d_id) {
+                    peer_entry_r.set_text("");
+                }
+                crate::sync::notify_daemon_peer_revoked();
                 row_ref.set_visible(false);
             });
             p_row.append(&p_lbl);
@@ -1925,12 +2140,15 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
         let ctx_r = ctx.clone();
         let win_r = win.clone();
         let status_r = status_lbl.clone();
+        let peer_entry_r = peer_entry.clone();
         regen_btn.connect_clicked(move |_| {
             if let Err(e) = crate::crypto::DeviceIdentity::regenerate(&ctx_r.data_dir) {
                 status_r.set_text(&e);
                 return;
             }
             clear_trusted_peers(&ctx_r.data_dir);
+            peer_entry_r.set_text("");
+            crate::sync::notify_daemon_peer_revoked();
             if crate::sync::is_systemd_daemon_active() {
                 let _ = crate::sync::restart_systemd_daemon();
             }
@@ -1999,4 +2217,62 @@ fn build_qr_widget(payload: &str, caption: &str) -> GtkBox {
     container.append(&hint);
 
     container
+}
+
+/// Computes the target bucket index during horizontal drag using `(x, width)` card bounds
+/// with directional hysteresis (`30%` entry moving right, `70%` entry moving left).
+fn compute_bucket_drag_target_index(
+    bounds_list: &[(f64, f64)],
+    from_idx: usize,
+    pointer_x: f64,
+) -> usize {
+    if from_idx >= bounds_list.len() {
+        return from_idx;
+    }
+    let mut target_idx = from_idx;
+    for (i, &(bx, bw)) in bounds_list.iter().enumerate().skip(from_idx + 1) {
+        if pointer_x > bx + bw * 0.30 {
+            target_idx = i;
+        } else {
+            break;
+        }
+    }
+    if target_idx == from_idx {
+        for (i, &(bx, bw)) in bounds_list[..from_idx].iter().enumerate().rev() {
+            if pointer_x < bx + bw * 0.70 {
+                target_idx = i;
+            } else {
+                break;
+            }
+        }
+    }
+    target_idx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_bucket_drag_target_index;
+
+    #[test]
+    fn bucket_drag_target_moves_across_multiple_cards_both_directions() {
+        // 4 buckets of width 370 with 12px spacing
+        let bounds = vec![
+            (0.0, 370.0),
+            (382.0, 370.0),
+            (764.0, 370.0),
+            (1146.0, 370.0),
+        ];
+
+        // Dragging bucket 0 left-to-right can cross 1, 2, or all 3 buckets
+        assert_eq!(compute_bucket_drag_target_index(&bounds, 0, 200.0), 0);
+        assert_eq!(compute_bucket_drag_target_index(&bounds, 0, 520.0), 1);
+        assert_eq!(compute_bucket_drag_target_index(&bounds, 0, 900.0), 2);
+        assert_eq!(compute_bucket_drag_target_index(&bounds, 0, 1300.0), 3);
+
+        // Dragging bucket 3 right-to-left can cross 1, 2, or all 3 buckets
+        assert_eq!(compute_bucket_drag_target_index(&bounds, 3, 1300.0), 3);
+        assert_eq!(compute_bucket_drag_target_index(&bounds, 3, 900.0), 2);
+        assert_eq!(compute_bucket_drag_target_index(&bounds, 3, 500.0), 1);
+        assert_eq!(compute_bucket_drag_target_index(&bounds, 3, 120.0), 0);
+    }
 }

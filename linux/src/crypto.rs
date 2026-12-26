@@ -13,11 +13,20 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 pub const KEY_FILE: &str = "device_key.pkcs8";
 pub const MAX_CLOCK_SKEW_MS: i64 = 30_000;
+
+fn identity_cache() -> &'static Mutex<HashMap<PathBuf, DeviceIdentity>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, DeviceIdentity>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cache_key_for_dir(data_dir: &Path) -> PathBuf {
+    fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf())
+}
 
 #[derive(Clone)]
 pub struct DeviceIdentity {
@@ -28,6 +37,13 @@ pub struct DeviceIdentity {
 
 impl DeviceIdentity {
     pub fn load_or_create(data_dir: &Path) -> Result<Self, String> {
+        let cache_key = cache_key_for_dir(data_dir);
+        if let Ok(cache) = identity_cache().lock() {
+            if let Some(cached) = cache.get(&cache_key) {
+                return Ok(cached.clone());
+            }
+        }
+
         let _ = fs::create_dir_all(data_dir);
         let key_path = data_dir.join(KEY_FILE);
         let signing_key = if key_path.exists() {
@@ -50,14 +66,24 @@ impl DeviceIdentity {
             .to_vec();
         let device_id = compute_device_id(&spki);
 
-        Ok(Self {
+        let id = Self {
             device_id,
             public_key_spki: spki,
             signing_key,
-        })
+        };
+        if let Ok(mut cache) = identity_cache().lock() {
+            cache.insert(cache_key_for_dir(data_dir), id.clone());
+            cache.insert(cache_key, id.clone());
+        }
+        Ok(id)
     }
 
     pub fn regenerate(data_dir: &Path) -> Result<Self, String> {
+        let cache_key = cache_key_for_dir(data_dir);
+        if let Ok(mut cache) = identity_cache().lock() {
+            cache.remove(&cache_key);
+            cache.remove(data_dir);
+        }
         let key_path = data_dir.join(KEY_FILE);
         let _ = fs::remove_file(&key_path);
         Self::load_or_create(data_dir)

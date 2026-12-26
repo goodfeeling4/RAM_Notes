@@ -204,7 +204,6 @@ class DeletedHistoryActivity : Activity() {
         val secondaryColor = getColor(R.color.widget_text_secondary)
         val badgeColor = getColor(R.color.unlinked_badge_fg)
 
-        row.findViewById<View>(R.id.widget_item_important_dot).visibility = View.GONE
         row.findViewById<View>(R.id.widget_item_toggle_subnotes).visibility = View.GONE
         row.findViewById<View>(R.id.widget_item_md).visibility = View.GONE
         row.findViewById<View>(R.id.widget_item_subnotes).visibility = View.GONE
@@ -248,7 +247,7 @@ class DeletedHistoryActivity : Activity() {
         }
 
         restoreBtn.setImageResource(R.drawable.ic_restore)
-        restoreBtn.setColorFilter(primaryColor)
+        restoreBtn.setColorFilter(getColor(R.color.restore_accent))
         restoreBtn.contentDescription = "Restore .md file"
         restoreBtn.setOnClickListener {
             restoreUnlinkedMd(entry)
@@ -404,17 +403,22 @@ class DeletedHistoryActivity : Activity() {
         row.layoutParams = lp
 
         val level = task.deadlineColorLevel(nowMs)
-        val useLightText = task.usesLightTextOnCard(nowMs)
+        val useDarkText = task.usesDarkTextOnCard(nowMs)
         row.setBackgroundResource(RamNotesWidgetService.BLUE_BG_DRAWABLES[level])
 
-        val primaryColor = getColor(
-            if (useLightText) R.color.widget_on_blue_primary else R.color.widget_text_primary
+        val titleColor = getColor(
+            when {
+                task.isImportant && useDarkText -> R.color.important_text_on_white
+                task.isImportant -> R.color.important_text
+                useDarkText -> R.color.widget_on_white_primary
+                else -> R.color.widget_text_primary
+            }
         )
         val secondaryColor = getColor(
-            if (useLightText) R.color.widget_on_blue_secondary else R.color.widget_text_secondary
+            if (useDarkText) R.color.widget_on_white_secondary else R.color.widget_text_secondary
         )
         val timeColor = getColor(
-            if (useLightText) R.color.widget_on_blue_primary else R.color.widget_accent
+            if (useDarkText) R.color.widget_on_white_accent else R.color.widget_accent
         )
 
         val textTapArea = row.findViewById<View>(R.id.widget_item_text_tap)
@@ -427,12 +431,9 @@ class DeletedHistoryActivity : Activity() {
         val editBtn = row.findViewById<ImageView>(R.id.widget_item_edit)
         val restoreBtn = row.findViewById<ImageView>(R.id.widget_item_done)
         val subnotesView = row.findViewById<TextView>(R.id.widget_item_subnotes)
-        val importantDot = row.findViewById<ImageView>(R.id.widget_item_important_dot)
-
-        importantDot.visibility = if (task.isImportant) View.VISIBLE else View.GONE
 
         titleView.text = task.title
-        titleView.setTextColor(primaryColor)
+        titleView.setTextColor(titleColor)
 
         takeTimeView.text = task.formattedTakeTime()
         takeTimeView.setTextColor(timeColor)
@@ -444,9 +445,9 @@ class DeletedHistoryActivity : Activity() {
             toggleBtn.visibility = View.VISIBLE
             toggleBtn.setImageResource(
                 when {
-                    task.isSubNotesVisible && useLightText -> R.drawable.ic_hide_notes_white
+                    task.isSubNotesVisible && useDarkText -> R.drawable.ic_hide_notes_on_white
                     task.isSubNotesVisible -> R.drawable.ic_hide_notes
-                    useLightText -> R.drawable.ic_show_notes_white
+                    useDarkText -> R.drawable.ic_show_notes_on_white
                     else -> R.drawable.ic_show_notes
                 }
             )
@@ -470,9 +471,9 @@ class DeletedHistoryActivity : Activity() {
         pinBtn.visibility = View.VISIBLE
         pinBtn.setImageResource(
             when {
-                task.isPinned && useLightText -> R.drawable.ic_pin_on_white
+                task.isPinned && useDarkText -> R.drawable.ic_pin_on_on_white
                 task.isPinned -> R.drawable.ic_pin_on
-                useLightText -> R.drawable.ic_pin_off_white
+                useDarkText -> R.drawable.ic_pin_off_on_white
                 else -> R.drawable.ic_pin_off
             }
         )
@@ -496,7 +497,9 @@ class DeletedHistoryActivity : Activity() {
         }
 
         restoreBtn.setImageResource(R.drawable.ic_restore)
-        restoreBtn.setColorFilter(primaryColor)
+        restoreBtn.setColorFilter(
+            getColor(if (useDarkText) R.color.restore_accent_on_white else R.color.restore_accent)
+        )
         restoreBtn.contentDescription = "Restore task"
         restoreBtn.setOnClickListener {
             restoreTask(group, entry)
@@ -526,7 +529,7 @@ class DeletedHistoryActivity : Activity() {
         row.layoutParams = lp
 
         val level = parentTask.deadlineColorLevel(nowMs)
-        val useLightText = parentTask.usesLightTextOnCard(nowMs)
+        val useDarkText = parentTask.usesDarkTextOnCard(nowMs)
         row.setBackgroundResource(RamNotesWidgetService.BLUE_BG_DRAWABLES[level])
 
         val checkbox = row.findViewById<ImageView>(R.id.widget_subtask_checkbox)
@@ -536,26 +539,26 @@ class DeletedHistoryActivity : Activity() {
         row.findViewById<View>(R.id.widget_subtask_edit).visibility = View.GONE
 
         val checkboxRes = when {
-            subTask.done && useLightText -> R.drawable.ic_checkbox_on_white
+            subTask.done && useDarkText -> R.drawable.ic_checkbox_on_on_white
             subTask.done -> R.drawable.ic_checkbox_on
-            useLightText -> R.drawable.ic_checkbox_off_white
+            useDarkText -> R.drawable.ic_checkbox_off_on_white
             else -> R.drawable.ic_checkbox_off
         }
         checkbox.setImageResource(checkboxRes)
 
         val titleColor = getColor(
             when {
-                subTask.done && useLightText -> R.color.widget_checked_on_blue
+                subTask.done && useDarkText -> R.color.widget_checked_on_white
                 subTask.done -> R.color.widget_checked_dim
-                useLightText -> R.color.widget_on_blue_primary
+                useDarkText -> R.color.widget_on_white_primary
                 else -> R.color.widget_text_primary
             }
         )
         val timeColor = getColor(
             when {
-                subTask.done && useLightText -> R.color.widget_checked_on_blue
+                subTask.done && useDarkText -> R.color.widget_checked_on_white
                 subTask.done -> R.color.widget_checked_dim
-                useLightText -> R.color.widget_on_blue_secondary
+                useDarkText -> R.color.widget_on_white_accent
                 else -> R.color.widget_accent
             }
         )
