@@ -600,6 +600,7 @@ class MarkdownEditorActivity : Activity() {
     private fun setEditorSoftWrap(enabled: Boolean) {
         softWrapEnabled = enabled
         editorInput.setHorizontallyScrolling(!enabled)
+        editorInput.setLineSpacing(0f, if (enabled) 1.35f else 1.0f)
         wrapToggleBtn?.text = if (enabled) "Wrap: On" else "Wrap: Off"
     }
 

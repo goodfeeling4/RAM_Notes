@@ -317,13 +317,16 @@ object MarkdownEngine {
     color: $text;
     padding: 0;
     font-size: 12.5px;
-    line-height: 1.42;
+    line-height: 1.15;
     white-space: pre;
     word-wrap: normal;
     overflow-wrap: normal;
     word-break: normal;
     font-variant-ligatures: none;
     font-feature-settings: "liga" 0, "calt" 0;
+  }
+  .md-code-card pre code.language-diagram {
+    line-height: 1.08;
   }
   .md-mono-cell {
     display: inline-block;
@@ -504,6 +507,7 @@ function mdHighlightCodeBlocks() {
     var langMatch = (block.className || '').match(/language-([^\s]+)/);
     var lang = langMatch ? langMatch[1].toLowerCase() : '';
     if (plainLangs.has(lang) || /[\u2500-\u257F]/.test(src)) {
+      if (/[\u2500-\u257F]/.test(src)) block.style.lineHeight = '1.08';
       mdNormalizeMonoCells(block);
       return;
     }
