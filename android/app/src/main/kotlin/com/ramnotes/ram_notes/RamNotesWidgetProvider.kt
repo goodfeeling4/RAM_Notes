@@ -33,7 +33,9 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
         for (appWidgetId in appWidgetIds) {
             updateSingleWidget(context, appWidgetManager, appWidgetId, state)
         }
-        notifyListDataChanged(appWidgetManager, appWidgetIds)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            notifyListDataChanged(appWidgetManager, appWidgetIds)
+        }
     }
 
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
@@ -161,10 +163,16 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
             val ids = manager.getAppWidgetIds(component)
             if (ids.isNotEmpty()) {
                 val state = RamNotesRepository.getInstance(context).loadState()
-                for (id in ids) {
-                    partiallyUpdateWidgetHeader(context, manager, id, state)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    for (id in ids) {
+                        updateSingleWidget(context, manager, id, state)
+                    }
+                } else {
+                    for (id in ids) {
+                        partiallyUpdateWidgetHeader(context, manager, id, state)
+                    }
+                    notifyListDataChanged(manager, ids)
                 }
-                notifyListDataChanged(manager, ids)
             }
         }
 
@@ -175,7 +183,9 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
             for (id in appWidgetIds) {
                 updateSingleWidget(context, manager, id, state)
             }
-            notifyListDataChanged(manager, appWidgetIds)
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                notifyListDataChanged(manager, appWidgetIds)
+            }
         }
 
         private fun buildOpenAppPendingIntent(
@@ -277,11 +287,26 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
                 buildQuickAddPendingIntent(context, appWidgetId, bucket.id)
             )
 
-            val serviceIntent = Intent(context, RamNotesWidgetService::class.java).apply {
-                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
-                data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val nowMs = System.currentTimeMillis()
+                val rows = WidgetTaskRowBuilder.buildRows(bucket)
+                val itemsBuilder = RemoteViews.RemoteCollectionItems.Builder()
+                    .setHasStableIds(false)
+                    .setViewTypeCount(2)
+                for (row in rows) {
+                    itemsBuilder.addItem(
+                        WidgetTaskRowBuilder.rowId(row),
+                        WidgetTaskRowBuilder.buildRowView(context, bucket.id, row, nowMs)
+                    )
+                }
+                views.setRemoteAdapter(R.id.widget_notes_list, itemsBuilder.build())
+            } else {
+                val serviceIntent = Intent(context, RamNotesWidgetService::class.java).apply {
+                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+                    data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
+                }
+                bindRemoteAdapter(views, serviceIntent)
             }
-            bindRemoteAdapter(views, serviceIntent)
             views.setEmptyView(R.id.widget_notes_list, R.id.widget_empty_view)
 
             val listClickTemplateIntent = Intent(context, RamNotesWidgetProvider::class.java).apply {

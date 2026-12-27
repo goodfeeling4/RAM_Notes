@@ -9,6 +9,7 @@ import android.widget.RemoteViews
 import android.widget.RemoteViewsService
 import com.ramnotes.ram_notes.data.RamNotesRepository
 import com.ramnotes.ram_notes.data.SubTask
+import com.ramnotes.ram_notes.data.TaskBucket
 import com.ramnotes.ram_notes.data.TaskNote
 
 class RamNotesWidgetService : RemoteViewsService() {
@@ -37,61 +38,56 @@ class RamNotesWidgetService : RemoteViewsService() {
     }
 }
 
-private sealed class WidgetBucketRow {
+internal sealed class WidgetBucketRow {
     data class MainTaskRow(val task: TaskNote) : WidgetBucketRow()
     data class SubTaskRow(val parent: TaskNote, val subTask: SubTask) : WidgetBucketRow()
 }
 
-private class TaskBucketRemoteViewsFactory(
-    private val context: Context,
-    private val appWidgetId: Int
-) : RemoteViewsService.RemoteViewsFactory {
+/**
+ * Shared builder for home-screen widget task and subtask rows used by both
+ * [RamNotesWidgetProvider] (`RemoteCollectionItems` on API 31+) and [RamNotesWidgetService] (API 26..30).
+ */
+internal object WidgetTaskRowBuilder {
 
-    private var currentBucketId: String = ""
-    private var rows: List<WidgetBucketRow> = emptyList()
-
-    override fun onCreate() {
-        reloadRows()
-    }
-
-    override fun onDataSetChanged() {
-        reloadRows()
-    }
-
-    private fun reloadRows() {
-        val state = RamNotesRepository.getInstance(context).loadState()
-        val bucket = state.bucketForWidget(appWidgetId)
-        currentBucketId = bucket.id
-        val nextRows = mutableListOf<WidgetBucketRow>()
+    fun buildRows(bucket: TaskBucket): List<WidgetBucketRow> {
+        val rows = mutableListOf<WidgetBucketRow>()
         for (task in bucket.orderedTasks) {
-            nextRows.add(WidgetBucketRow.MainTaskRow(task))
+            rows.add(WidgetBucketRow.MainTaskRow(task))
             if (task.isSubNotesVisible) {
                 for (sub in task.orderedSubTasks) {
-                    nextRows.add(WidgetBucketRow.SubTaskRow(task, sub))
+                    rows.add(WidgetBucketRow.SubTaskRow(task, sub))
                 }
             }
         }
-        rows = nextRows
+        return rows
     }
 
-    override fun onDestroy() {
-        rows = emptyList()
-    }
-
-    override fun getCount(): Int = rows.size
-
-    override fun getViewAt(position: Int): RemoteViews {
-        if (position !in rows.indices) {
-            return RemoteViews(context.packageName, R.layout.widget_task_item)
-        }
-        val nowMs = System.currentTimeMillis()
-        return when (val row = rows[position]) {
-            is WidgetBucketRow.MainTaskRow -> buildMainTaskView(row.task, nowMs)
-            is WidgetBucketRow.SubTaskRow -> buildSubTaskView(row.parent, row.subTask, nowMs)
+    fun rowId(row: WidgetBucketRow): Long {
+        return when (row) {
+            is WidgetBucketRow.MainTaskRow -> row.task.id.hashCode().toLong()
+            is WidgetBucketRow.SubTaskRow ->
+                ("${row.parent.id}::${row.subTask.id}").hashCode().toLong() or (1L shl 32)
         }
     }
 
-    private fun buildMainTaskView(task: TaskNote, nowMs: Long): RemoteViews {
+    fun buildRowView(
+        context: Context,
+        bucketId: String,
+        row: WidgetBucketRow,
+        nowMs: Long
+    ): RemoteViews {
+        return when (row) {
+            is WidgetBucketRow.MainTaskRow -> buildMainTaskView(context, bucketId, row.task, nowMs)
+            is WidgetBucketRow.SubTaskRow -> buildSubTaskView(context, bucketId, row.parent, row.subTask, nowMs)
+        }
+    }
+
+    private fun buildMainTaskView(
+        context: Context,
+        currentBucketId: String,
+        task: TaskNote,
+        nowMs: Long
+    ): RemoteViews {
         val views = RemoteViews(context.packageName, R.layout.widget_task_item)
         val level = task.deadlineColorLevel(nowMs)
         val useDarkText = task.usesDarkTextOnCard(nowMs)
@@ -221,7 +217,13 @@ private class TaskBucketRemoteViewsFactory(
         return views
     }
 
-    private fun buildSubTaskView(parent: TaskNote, subTask: SubTask, nowMs: Long): RemoteViews {
+    private fun buildSubTaskView(
+        context: Context,
+        currentBucketId: String,
+        parent: TaskNote,
+        subTask: SubTask,
+        nowMs: Long
+    ): RemoteViews {
         val views = RemoteViews(context.packageName, R.layout.widget_subtask_item)
         val level = parent.deadlineColorLevel(nowMs)
         val useDarkText = parent.usesDarkTextOnCard(nowMs)
@@ -314,6 +316,48 @@ private class TaskBucketRemoteViewsFactory(
 
         return views
     }
+}
+
+private class TaskBucketRemoteViewsFactory(
+    private val context: Context,
+    private val appWidgetId: Int
+) : RemoteViewsService.RemoteViewsFactory {
+
+    private var currentBucketId: String = ""
+    private var rows: List<WidgetBucketRow> = emptyList()
+
+    override fun onCreate() {
+        reloadRows()
+    }
+
+    override fun onDataSetChanged() {
+        reloadRows()
+    }
+
+    private fun reloadRows() {
+        val state = RamNotesRepository.getInstance(context).loadState()
+        val bucket = state.bucketForWidget(appWidgetId)
+        currentBucketId = bucket.id
+        rows = WidgetTaskRowBuilder.buildRows(bucket)
+    }
+
+    override fun onDestroy() {
+        rows = emptyList()
+    }
+
+    override fun getCount(): Int = rows.size
+
+    override fun getViewAt(position: Int): RemoteViews {
+        if (position !in rows.indices) {
+            return RemoteViews(context.packageName, R.layout.widget_task_item)
+        }
+        return WidgetTaskRowBuilder.buildRowView(
+            context = context,
+            bucketId = currentBucketId,
+            row = rows[position],
+            nowMs = System.currentTimeMillis()
+        )
+    }
 
     override fun getLoadingView(): RemoteViews? = null
 
@@ -321,11 +365,10 @@ private class TaskBucketRemoteViewsFactory(
 
     override fun getItemId(position: Int): Long {
         if (position !in rows.indices) return position.toLong()
-        return when (val row = rows[position]) {
-            is WidgetBucketRow.MainTaskRow -> row.task.id.hashCode().toLong()
-            is WidgetBucketRow.SubTaskRow -> ("${row.parent.id}::${row.subTask.id}").hashCode().toLong() or (1L shl 32)
-        }
+        return WidgetTaskRowBuilder.rowId(rows[position])
     }
 
-    override fun hasStableIds(): Boolean = true
+    // Returning false prevents ListView/RemoteViewsAdapter from reusing stale item views
+    // when pin or sub-notes visibility changes on an existing task.
+    override fun hasStableIds(): Boolean = false
 }
