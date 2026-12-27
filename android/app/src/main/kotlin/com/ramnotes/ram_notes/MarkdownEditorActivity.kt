@@ -26,6 +26,7 @@ import android.view.View
 import android.view.WindowInsets
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.EditText
@@ -72,6 +73,8 @@ class MarkdownEditorActivity : Activity() {
     private lateinit var statusSaved: TextView
 
     private var currentMode: ViewMode = ViewMode.EDIT
+    private var softWrapEnabled: Boolean = true
+    private var wrapToggleBtn: TextView? = null
     private var isDirty: Boolean = false
     private var suppressWatcher: Boolean = false
     private var lastSavedFileName: String = ""
@@ -152,6 +155,9 @@ class MarkdownEditorActivity : Activity() {
         }
 
         bindViews()
+        runCatching {
+            editorInput.typeface = Typeface.createFromAsset(assets, "fonts/DejaVuSansMono.ttf")
+        }
         setupWebView()
         buildToolbar()
         wireControls()
@@ -171,6 +177,9 @@ class MarkdownEditorActivity : Activity() {
         filenameInput.setText(initialFileName)
         editorInput.setText(initialContent)
         suppressWatcher = false
+
+        val hasBoxDiagrams = initialContent.any { it in '\u2500'..'\u257F' }
+        setEditorSoftWrap(!hasBoxDiagrams)
 
         applyEditorSyntaxSpans(editorInput.text)
         updateStats()
@@ -284,6 +293,27 @@ class MarkdownEditorActivity : Activity() {
         }
         previewWebView.addJavascriptInterface(MdJsBridge(), "MdBridge")
         previewWebView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                val url = request?.url?.toString().orEmpty()
+                if (url == "https://appassets.androidplatform.net/assets/fonts/DejaVuSansMono.ttf") {
+                    return runCatching {
+                        val stream = assets.open("fonts/DejaVuSansMono.ttf")
+                        WebResourceResponse(
+                            "font/ttf",
+                            null,
+                            200,
+                            "OK",
+                            mapOf("Access-Control-Allow-Origin" to "*"),
+                            stream
+                        )
+                    }.getOrNull()
+                }
+                return super.shouldInterceptRequest(view, request)
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
                 previewShellLoaded = true
             }
@@ -546,6 +576,31 @@ class MarkdownEditorActivity : Activity() {
         addTool("←") { unindentCurrentLine() }
         addTool("Undo", R.drawable.ic_undo) { performUndo() }
         addTool("Redo", R.drawable.ic_redo) { performRedo() }
+
+        val wrapBtn = TextView(this).apply {
+            text = if (softWrapEnabled) "Wrap: On" else "Wrap: Off"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            gravity = android.view.Gravity.CENTER
+            minWidth = (42 * dp).toInt()
+            minHeight = (38 * dp).toInt()
+            setTextColor(getColor(R.color.text_primary))
+            setBackgroundResource(R.drawable.bg_pill_muted)
+            setPadding((11 * dp).toInt(), (7 * dp).toInt(), (11 * dp).toInt(), (7 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = (6 * dp).toInt() }
+            setOnClickListener { setEditorSoftWrap(!softWrapEnabled) }
+        }
+        wrapToggleBtn = wrapBtn
+        toolbarContainer.addView(wrapBtn)
+    }
+
+    private fun setEditorSoftWrap(enabled: Boolean) {
+        softWrapEnabled = enabled
+        editorInput.setHorizontallyScrolling(!enabled)
+        wrapToggleBtn?.text = if (enabled) "Wrap: On" else "Wrap: Off"
     }
 
     private fun wrapSelection(prefix: String, suffix: String, placeholder: String) {

@@ -113,4 +113,30 @@ class MarkdownEngineTest {
         assertEquals(MarkdownHeading(2, "Setup", "setup", 1), headings[1])
         assertEquals(MarkdownHeading(3, "Setup", "setup-1", 2), headings[2])
     }
+
+    @Test
+    fun renderFullHtml_preservesUnfencedAndFencedBoxDrawingDiagrams() {
+        val diagram = """
+            Architecture:
+
+            ┌───────────────────────┐
+            │   apps/web (React)    │
+            └───────────┬───────────┘
+                        │ HTTPS
+                        ▼
+            ┌───────────────────────┐
+            │   apps/api (Hono)     │──▶ Redis
+            └───────────────────────┘
+        """.trimIndent()
+
+        val html = MarkdownEngine.renderFullHtml(diagram, isDark = false, bridgeToken = "tok")
+        assertTrue(html.contains("md-code-card"))
+        assertTrue(html.contains("language-diagram"))
+        assertTrue(html.contains("white-space: pre;"))
+        assertTrue(html.contains("overflow-wrap: normal;"))
+        assertTrue(html.contains("md-mono-cell"))
+        assertTrue(html.contains("mdNormalizeMonoCells"))
+        assertTrue(html.contains("┌───────────────────────┐"))
+        assertTrue(html.contains("apps/api (Hono)"))
+    }
 }

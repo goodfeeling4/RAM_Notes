@@ -93,6 +93,8 @@ object MarkdownEngine {
     private val REGEX_CHECKBOX = Regex("""<input\s+type="checkbox"([^>]*)>""")
     private val REGEX_CODE_BLOCK =
         Regex("""<pre><code(?:\s+class="language-([^"]*)")?>([\s\S]*?)</code></pre>""")
+    private val REGEX_BOX_DRAWING = Regex("""[\u2500-\u257F]""")
+    private val REGEX_DIAGRAM_HINT = Regex("""[\u2500-\u257F▼▲▶◀▽△▷◁]""")
 
     fun slugify(text: String): String {
         val sb = StringBuilder()
@@ -187,7 +189,8 @@ object MarkdownEngine {
             return "<p class=\"md-empty\">Empty Markdown document. Switch to <b>Edit</b> or <b>Split</b> to start writing, or tap <b>Import</b>.</p>"
         }
 
-        val (preProcessed, mathPlaceholders) = protectMathBlocks(markdown)
+        val normalizedMd = protectBoxDrawingDiagrams(markdown)
+        val (preProcessed, mathPlaceholders) = protectMathBlocks(normalizedMd)
         val doc = previewParser.parse(preProcessed)
 
         val frontmatterHtml = buildFrontmatterHtml(doc)
@@ -227,6 +230,12 @@ object MarkdownEngine {
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
 <style>
+  @font-face {
+    font-family: "RamNotesMono";
+    src: url("https://appassets.androidplatform.net/assets/fonts/DejaVuSansMono.ttf") format("truetype");
+    font-weight: normal;
+    font-style: normal;
+  }
   :root { color-scheme: ${if (isDark) "dark" else "light"}; }
   * { box-sizing: border-box; }
   body {
@@ -252,12 +261,14 @@ object MarkdownEngine {
   p { margin: 0.6em 0; }
   a { color: $accent; text-decoration: underline; }
   code {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-family: "RamNotesMono", "Roboto Mono", "Noto Sans Mono", "Droid Sans Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     font-size: 0.88em;
     background: $codeBg;
     color: $inlineCodeFg;
     padding: 2px 5px;
     border-radius: 5px;
+    font-variant-ligatures: none;
+    font-feature-settings: "liga" 0, "calt" 0;
   }
   .md-code-card {
     margin: 12px 0;
@@ -291,14 +302,37 @@ object MarkdownEngine {
     margin: 0;
     padding: 12px;
     overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
     background: $card;
+    white-space: pre;
+    word-wrap: normal;
+    overflow-wrap: normal;
+    word-break: normal;
+    tab-size: 4;
   }
   .md-code-card pre code {
+    display: inline-block;
+    min-width: 100%;
     background: transparent;
     color: $text;
     padding: 0;
-    font-size: 13px;
-    line-height: 1.5;
+    font-size: 12.5px;
+    line-height: 1.42;
+    white-space: pre;
+    word-wrap: normal;
+    overflow-wrap: normal;
+    word-break: normal;
+    font-variant-ligatures: none;
+    font-feature-settings: "liga" 0, "calt" 0;
+  }
+  .md-mono-cell {
+    display: inline-block;
+    width: 1ch;
+    text-align: center;
+    font-size: 0.86em;
+    line-height: 1;
+    vertical-align: baseline;
+    overflow: hidden;
   }
   blockquote {
     margin: 10px 0;
@@ -436,10 +470,43 @@ object MarkdownEngine {
 <body>
 $body
 <script>
+function mdNormalizeMonoCells(block) {
+  var walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT, null);
+  var nodes = [];
+  var n;
+  while ((n = walker.nextNode())) {
+    if (/[▼▲▶◀▽△▷◁◆◇●○■□]/.test(n.nodeValue)) nodes.push(n);
+  }
+  nodes.forEach(function(textNode) {
+    var val = textNode.nodeValue;
+    var frag = document.createDocumentFragment();
+    var last = 0;
+    for (var i = 0; i < val.length; i++) {
+      var ch = val[i];
+      if ('▼▲▶◀▽△▷◁◆◇●○■□'.indexOf(ch) !== -1) {
+        if (i > last) frag.appendChild(document.createTextNode(val.slice(last, i)));
+        var span = document.createElement('span');
+        span.className = 'md-mono-cell';
+        span.textContent = ch;
+        frag.appendChild(span);
+        last = i + 1;
+      }
+    }
+    if (last < val.length) frag.appendChild(document.createTextNode(val.slice(last)));
+    textNode.parentNode.replaceChild(frag, textNode);
+  });
+}
 function mdHighlightCodeBlocks() {
   var kws = new Set(["fn","let","mut","pub","struct","enum","impl","trait","for","while","loop","if","else","match","return","use","mod","crate","where","async","await","fun","val","var","class","object","interface","data","sealed","override","def","import","from","as","with","try","except","finally","lambda","yield","function","const","export","default","switch","case","break","continue","new","SELECT","FROM","WHERE","INSERT","INTO","VALUES","UPDATE","SET","DELETE","CREATE","TABLE","ALTER","JOIN","ON","ORDER","BY","GROUP","true","false","null","None","Some","Ok","Err","self","Self","this","super"]);
+  var plainLangs = new Set(["", "code", "text", "txt", "plain", "ascii", "diagram", "mermaid"]);
   document.querySelectorAll('.md-code-card pre code').forEach(function(block) {
     var src = block.textContent || '';
+    var langMatch = (block.className || '').match(/language-([^\s]+)/);
+    var lang = langMatch ? langMatch[1].toLowerCase() : '';
+    if (plainLangs.has(lang) || /[\u2500-\u257F]/.test(src)) {
+      mdNormalizeMonoCells(block);
+      return;
+    }
     var parts = [];
     var i = 0;
     function esc(s) { return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
@@ -488,6 +555,7 @@ function mdHighlightCodeBlocks() {
       parts.push(esc(src.slice(plainStart, i)));
     }
     block.innerHTML = parts.join('');
+    mdNormalizeMonoCells(block);
   });
 }
 mdHighlightCodeBlocks();
@@ -524,6 +592,74 @@ function mdScrollToAnchor(slug) {
             "<div><b>${escapeHtml(k)}:</b> ${escapeHtml(vals.joinToString(", "))}</div>"
         }
         return "<div class=\"md-frontmatter\"><div class=\"md-frontmatter-title\">Frontmatter</div>$rows</div>"
+    }
+
+    /**
+     * Wraps unfenced contiguous Unicode box-drawing ASCII diagrams in a fenced `diagram`
+     * code block for preview rendering so CommonMark does not collapse spaces or wrap lines.
+     */
+    private fun protectBoxDrawingDiagrams(markdown: String): String {
+        val lines = markdown.split("\n")
+        val out = ArrayList<String>(lines.size + 8)
+        var i = 0
+        var inFence = false
+        var fenceMarker = ""
+
+        while (i < lines.size) {
+            val line = lines[i]
+            val trimmed = line.trimStart()
+            if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+                val markerChar = trimmed[0]
+                var len = 0
+                while (len < trimmed.length && trimmed[len] == markerChar) len++
+                val marker = trimmed.substring(0, len)
+                if (!inFence) {
+                    inFence = true
+                    fenceMarker = marker
+                } else if (trimmed.startsWith(fenceMarker) && trimmed.substring(fenceMarker.length).isBlank()) {
+                    inFence = false
+                    fenceMarker = ""
+                }
+                out.add(line)
+                i++
+                continue
+            }
+
+            if (inFence) {
+                out.add(line)
+                i++
+                continue
+            }
+
+            if (REGEX_DIAGRAM_HINT.containsMatchIn(line)) {
+                var j = i
+                var boxLineCount = 0
+                while (j < lines.size) {
+                    val cur = lines[j]
+                    val curTrimmed = cur.trimStart()
+                    if (cur.isBlank() || curTrimmed.startsWith("```") || curTrimmed.startsWith("~~~")) {
+                        break
+                    }
+                    if (REGEX_BOX_DRAWING.containsMatchIn(cur)) {
+                        boxLineCount++
+                    }
+                    j++
+                }
+                if (boxLineCount >= 2 && j - i >= 2) {
+                    out.add("````diagram")
+                    for (k in i until j) {
+                        out.add(lines[k])
+                    }
+                    out.add("````")
+                    i = j
+                    continue
+                }
+            }
+
+            out.add(line)
+            i++
+        }
+        return out.joinToString("\n")
     }
 
     private fun protectMathBlocks(markdown: String): Pair<String, List<Pair<Boolean, String>>> {
