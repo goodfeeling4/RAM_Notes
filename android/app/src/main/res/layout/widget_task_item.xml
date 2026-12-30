@@ -39,6 +39,7 @@
                 android:textStyle="bold" />
 
             <LinearLayout
+                android:id="@+id/widget_item_meta_row"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
@@ -49,6 +50,7 @@
                     android:id="@+id/widget_item_take_time"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:layout_marginEnd="6dp"
                     android:text="25m"
                     android:textColor="@color/widget_accent"
                     android:textSize="11sp"
@@ -58,7 +60,6 @@
                     android:id="@+id/widget_item_deadline"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="6dp"
                     android:layout_weight="1"
                     android:ellipsize="end"
                     android:maxLines="1"

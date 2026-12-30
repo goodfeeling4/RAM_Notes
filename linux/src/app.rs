@@ -1134,25 +1134,23 @@ fn build_task_card(
     let meta_text = match &mode {
         TaskCardMode::Active { .. } => task.formatted_deadline(current_ms),
         TaskCardMode::History { deleted_meta, .. } => {
-            format!("{} · {deleted_meta}", task.formatted_deadline(current_ms))
+            if task.has_deadline() {
+                format!("{} · {deleted_meta}", task.formatted_deadline(current_ms))
+            } else {
+                deleted_meta.clone()
+            }
         }
     };
-    let deadline_lbl = Label::new(Some(&meta_text));
-    deadline_lbl.add_css_class("task-meta");
-    deadline_lbl.set_hexpand(true);
-    deadline_lbl.set_halign(Align::Start);
-    deadline_lbl.set_xalign(0.0);
-    deadline_lbl.set_valign(Align::Center);
-    deadline_lbl.set_wrap(true);
-    deadline_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
 
     let actions_box = GtkBox::new(Orientation::Horizontal, 4);
     actions_box.set_valign(Align::Center);
 
-    let time_badge = Label::new(Some(&task.formatted_take_time()));
-    time_badge.add_css_class("time-badge");
-    time_badge.set_valign(Align::Center);
-    actions_box.append(&time_badge);
+    if task.has_take_time() {
+        let time_badge = Label::new(Some(&task.formatted_take_time()));
+        time_badge.add_css_class("time-badge");
+        time_badge.set_valign(Align::Center);
+        actions_box.append(&time_badge);
+    }
 
     if task.has_sub_notes() {
         let toggle_icon = if task.is_sub_notes_visible {
@@ -1513,7 +1511,21 @@ fn build_task_card(
         }
     }
 
-    footer_row.append(&deadline_lbl);
+    if meta_text.is_empty() {
+        let spacer = GtkBox::new(Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+        footer_row.append(&spacer);
+    } else {
+        let deadline_lbl = Label::new(Some(&meta_text));
+        deadline_lbl.add_css_class("task-meta");
+        deadline_lbl.set_hexpand(true);
+        deadline_lbl.set_halign(Align::Start);
+        deadline_lbl.set_xalign(0.0);
+        deadline_lbl.set_valign(Align::Center);
+        deadline_lbl.set_wrap(true);
+        deadline_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+        footer_row.append(&deadline_lbl);
+    }
     footer_row.append(&actions_box);
     card.append(&footer_row);
 
@@ -1736,7 +1748,9 @@ fn build_task_card(
             }
 
             row.append(&chk);
-            row.append(&sub_time_badge);
+            if sub.has_take_time() {
+                row.append(&sub_time_badge);
+            }
             row.append(&md_sub_btn);
 
             if let TaskCardMode::Active { bucket_id } = &mode {

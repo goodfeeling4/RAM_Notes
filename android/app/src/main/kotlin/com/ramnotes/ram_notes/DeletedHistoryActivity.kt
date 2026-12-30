@@ -437,10 +437,19 @@ class DeletedHistoryActivity : Activity() {
         titleView.text = task.title
         titleView.setTextColor(titleColor)
 
-        takeTimeView.text = task.formattedTakeTime()
-        takeTimeView.setTextColor(timeColor)
+        if (task.hasTakeTime) {
+            takeTimeView.visibility = View.VISIBLE
+            takeTimeView.text = task.formattedTakeTime()
+            takeTimeView.setTextColor(timeColor)
+        } else {
+            takeTimeView.visibility = View.GONE
+        }
 
-        deadlineView.text = "· ${entry.formattedDeletedMeta(nowMs)}"
+        deadlineView.text = if (task.hasTakeTime) {
+            "· ${entry.formattedDeletedMeta(nowMs)}"
+        } else {
+            entry.formattedDeletedMeta(nowMs)
+        }
         deadlineView.setTextColor(secondaryColor)
 
         if (task.hasSubNotes) {
@@ -573,8 +582,13 @@ class DeletedHistoryActivity : Activity() {
             Paint.ANTI_ALIAS_FLAG
         }
 
-        timeView.text = subTask.formattedTakeTime()
-        timeView.setTextColor(timeColor)
+        if (subTask.hasTakeTime) {
+            timeView.visibility = View.VISIBLE
+            timeView.text = subTask.formattedTakeTime()
+            timeView.setTextColor(timeColor)
+        } else {
+            timeView.visibility = View.GONE
+        }
 
         return row
     }
@@ -616,8 +630,12 @@ class DeletedHistoryActivity : Activity() {
         val task = entry.task
         val details = buildString {
             append("Bucket: ${group.bucketName}\n")
-            append("Duration: ${task.formattedTakeTime()}\n")
-            append("${task.formattedDeadline(nowMs)}\n")
+            if (task.hasTakeTime) {
+                append("Duration: ${task.formattedTakeTime()}\n")
+            }
+            if (task.hasDeadline) {
+                append("${task.formattedDeadline(nowMs)}\n")
+            }
             append(entry.formattedDeletedMeta(nowMs))
             if (task.description.isNotBlank()) {
                 append("\n\n${task.description}")

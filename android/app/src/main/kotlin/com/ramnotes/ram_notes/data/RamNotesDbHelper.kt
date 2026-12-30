@@ -40,9 +40,9 @@ class RamNotesDbHelper(context: Context) :
                 bucket_id TEXT NOT NULL,
                 title TEXT NOT NULL,
                 description TEXT NOT NULL DEFAULT '',
-                take_time_minutes INTEGER NOT NULL DEFAULT 25,
+                take_time_minutes INTEGER NOT NULL DEFAULT 0,
                 manual_take_time INTEGER NOT NULL DEFAULT 0,
-                deadline_at_ms INTEGER NOT NULL,
+                deadline_at_ms INTEGER NOT NULL DEFAULT 0,
                 created_at_ms INTEGER NOT NULL,
                 updated_at_ms INTEGER NOT NULL,
                 title_updated_at_ms INTEGER NOT NULL DEFAULT 0,
@@ -68,7 +68,7 @@ class RamNotesDbHelper(context: Context) :
                 id TEXT PRIMARY KEY,
                 task_id TEXT NOT NULL,
                 title TEXT NOT NULL,
-                take_time_minutes INTEGER NOT NULL DEFAULT 10,
+                take_time_minutes INTEGER NOT NULL DEFAULT 0,
                 done INTEGER NOT NULL DEFAULT 0,
                 created_at_ms INTEGER NOT NULL DEFAULT 0,
                 updated_at_ms INTEGER NOT NULL DEFAULT 0,
@@ -405,7 +405,7 @@ class RamNotesDbHelper(context: Context) :
                 val sub = SubTask(
                     id = c.getString(0),
                     title = c.getString(2),
-                    takeTimeMinutes = c.getInt(3).coerceAtLeast(1),
+                    takeTimeMinutes = c.getInt(3).coerceAtLeast(0),
                     done = c.getInt(4) != 0,
                     createdAtMs = c.getLong(5),
                     updatedAtMs = c.getLong(6),
@@ -451,7 +451,7 @@ class RamNotesDbHelper(context: Context) :
                     id = id,
                     title = c.getString(2),
                     description = c.getString(3),
-                    takeTimeMinutes = c.getInt(4).coerceAtLeast(1),
+                    takeTimeMinutes = c.getInt(4).coerceAtLeast(0),
                     manualTakeTime = c.getInt(5) != 0,
                     deadlineAtMs = c.getLong(6),
                     createdAtMs = c.getLong(7),
@@ -615,13 +615,7 @@ class RamNotesDbHelper(context: Context) :
                 db.insertOrThrow("buckets", null, bCv)
 
                 for (t in b.tasks) {
-                    val manual = if (t.manualTakeTime) {
-                        1
-                    } else if (t.subtasks.isEmpty()) {
-                        if (t.takeTimeMinutes != TaskNote.DEFAULT_TAKE_TIME_MINUTES) 1 else 0
-                    } else {
-                        if (t.takeTimeMinutes > t.totalSubTasksMinutes) 1 else 0
-                    }
+                    val manual = if (t.manualTakeTime) 1 else 0
                     val tCv = ContentValues().apply {
                         put("id", t.id)
                         put("bucket_id", b.id)

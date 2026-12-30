@@ -203,7 +203,7 @@ data class RunwayTimerState(
 data class SubTask(
     val id: String,
     val title: String,
-    val takeTimeMinutes: Int = DEFAULT_TAKE_TIME_MINUTES,
+    val takeTimeMinutes: Int = 0,
     val done: Boolean = false,
     val createdAtMs: Long = 0L,
     val updatedAtMs: Long = 0L,
@@ -214,10 +214,13 @@ data class SubTask(
     val mdContent: String = "",
     val mdUpdatedAtMs: Long = 0L
 ) {
+    val hasTakeTime: Boolean
+        get() = takeTimeMinutes > 0
+
     val hasMarkdown: Boolean
         get() = mdContent.trim().isNotEmpty() || mdFileName.trim().isNotEmpty()
 
-    fun formattedTakeTime(): String = formatMinutesLabel(takeTimeMinutes)
+    fun formattedTakeTime(): String = if (takeTimeMinutes <= 0) "" else formatMinutesLabel(takeTimeMinutes)
 
     fun effectiveTitleTs(): Long = pickFieldTs(titleUpdatedAtMs, updatedAtMs, createdAtMs)
 
@@ -248,9 +251,9 @@ data class SubTask(
         val aTimeTs = effectiveTakeTimeTs()
         val bTimeTs = other.effectiveTakeTimeTs()
         val (mergedTime, mergedTimeTs) = if (aTimeTs > bTimeTs || (aTimeTs == bTimeTs && takeTimeMinutes >= other.takeTimeMinutes)) {
-            takeTimeMinutes.coerceAtLeast(1) to aTimeTs
+            takeTimeMinutes.coerceAtLeast(0) to aTimeTs
         } else {
-            other.takeTimeMinutes.coerceAtLeast(1) to bTimeTs
+            other.takeTimeMinutes.coerceAtLeast(0) to bTimeTs
         }
 
         val aDoneTs = effectiveDoneTs()
@@ -309,7 +312,7 @@ data class SubTask(
         fun fromJson(json: JSONObject): SubTask = SubTask(
             id = json.optString("id", ""),
             title = json.optString("title", ""),
-            takeTimeMinutes = json.optInt("takeTimeMinutes", DEFAULT_TAKE_TIME_MINUTES).coerceAtLeast(1),
+            takeTimeMinutes = json.optInt("takeTimeMinutes", 0).coerceAtLeast(0),
             done = json.optBoolean("done", false),
             createdAtMs = json.optLong("createdAtMs", 0L),
             updatedAtMs = json.optLong("updatedAtMs", 0L),
@@ -345,9 +348,9 @@ data class TaskNote(
     val id: String,
     val title: String,
     val description: String = "",
-    val takeTimeMinutes: Int = DEFAULT_TAKE_TIME_MINUTES,
+    val takeTimeMinutes: Int = 0,
     val manualTakeTime: Boolean = false,
-    val deadlineAtMs: Long,
+    val deadlineAtMs: Long = 0L,
     val createdAtMs: Long,
     val updatedAtMs: Long,
     val titleUpdatedAtMs: Long = 0L,
@@ -367,6 +370,12 @@ data class TaskNote(
     val subtasks: List<SubTask> = emptyList(),
     val deletedSubtasks: List<DeletedSubTaskTombstone> = emptyList()
 ) {
+    val hasTakeTime: Boolean
+        get() = takeTimeMinutes > 0
+
+    val hasDeadline: Boolean
+        get() = deadlineAtMs > 0L
+
     val hasMarkdown: Boolean
         get() = mdContent.trim().isNotEmpty() || mdFileName.trim().isNotEmpty()
 
@@ -377,24 +386,25 @@ data class TaskNote(
         get() = subtasks.sumOf { it.takeTimeMinutes }
 
     /**
-     * Subtasks sorted with unchecked items first (ordered by time required ascending)
-     * and checked items moved to the bottom (also ordered by time required ascending).
+     * Subtasks sorted with unchecked items first (ordered by time required ascending, unset last)
+     * and checked items moved to the bottom (also ordered by time required ascending, unset last).
      */
     val orderedSubTasks: List<SubTask>
         get() = subtasks.sortedWith(
             compareBy<SubTask>(
                 { it.done },
-                { it.takeTimeMinutes },
+                { if (it.takeTimeMinutes <= 0) Int.MAX_VALUE else it.takeTimeMinutes },
                 { it.createdAtMs },
                 { it.title.lowercase() }
             )
         )
 
-    fun formattedTakeTime(): String = formatMinutesLabel(takeTimeMinutes)
+    fun formattedTakeTime(): String = if (takeTimeMinutes <= 0) "" else formatMinutesLabel(takeTimeMinutes)
 
-    fun isOverdue(nowMs: Long): Boolean = deadlineAtMs <= nowMs
+    fun isOverdue(nowMs: Long): Boolean = deadlineAtMs > 0L && deadlineAtMs <= nowMs
 
     fun formattedDeadline(nowMs: Long): String {
+        if (deadlineAtMs <= 0L) return ""
         val formatted = DEADLINE_FMT.get()!!.format(Date(deadlineAtMs))
         return if (isOverdue(nowMs)) {
             formatted
@@ -404,9 +414,10 @@ data class TaskNote(
     }
 
     /**
-     * Returns 0.0 (far from deadline -> clear background) to 1.0 (at/past deadline -> full white).
+     * Returns 0.0 (no deadline or far from deadline -> clear background) to 1.0 (at/past deadline -> full white).
      */
     fun deadlineUrgency(nowMs: Long): Float {
+        if (deadlineAtMs <= 0L) return 0.0f
         val remainingMs = deadlineAtMs - nowMs
         if (remainingMs <= 0L) return 1.0f
         val ratio = (remainingMs.toDouble() / DEADLINE_HORIZON_MS.toDouble()).coerceIn(0.0, 1.0)
@@ -479,15 +490,6 @@ data class TaskNote(
         return maxTs
     }
 
-    fun enforceTimeConstraints(): TaskNote {
-        val sum = totalSubTasksMinutes
-        return if (!manualTakeTime && sum > takeTimeMinutes) {
-            copy(takeTimeMinutes = sum.coerceAtLeast(1))
-        } else {
-            this
-        }
-    }
-
     fun mergeFieldsWith(other: TaskNote, nowMs: Long): TaskNote {
         val aTitleTs = effectiveTitleTs()
         val bTitleTs = other.effectiveTitleTs()
@@ -510,9 +512,9 @@ data class TaskNote(
         val timeTieWin = takeTimeMinutes > other.takeTimeMinutes ||
             (takeTimeMinutes == other.takeTimeMinutes && (manualTakeTime || !other.manualTakeTime))
         val (mergedTime, mergedManual, mergedTimeTs) = if (aTimeTs > bTimeTs || (aTimeTs == bTimeTs && timeTieWin)) {
-            Triple(takeTimeMinutes.coerceAtLeast(1), manualTakeTime, aTimeTs)
+            Triple(takeTimeMinutes.coerceAtLeast(0), manualTakeTime, aTimeTs)
         } else {
-            Triple(other.takeTimeMinutes.coerceAtLeast(1), other.manualTakeTime, bTimeTs)
+            Triple(other.takeTimeMinutes.coerceAtLeast(0), other.manualTakeTime, bTimeTs)
         }
 
         val aDlTs = effectiveDeadlineTs()
@@ -641,7 +643,7 @@ data class TaskNote(
             mdUpdatedAtMs = mergedMdTs,
             subtasks = mergedSubtasks,
             deletedSubtasks = mergedDelSubtasks
-        ).enforceTimeConstraints()
+        )
     }
 
     fun toJson(): JSONObject {
@@ -713,7 +715,7 @@ data class TaskNote(
                 id = json.optString("id", ""),
                 title = json.optString("title", ""),
                 description = json.optString("description", ""),
-                takeTimeMinutes = json.optInt("takeTimeMinutes", DEFAULT_TAKE_TIME_MINUTES).coerceAtLeast(1),
+                takeTimeMinutes = json.optInt("takeTimeMinutes", 0).coerceAtLeast(0),
                 manualTakeTime = json.optBoolean("manualTakeTime", false),
                 deadlineAtMs = json.optLong("deadlineAtMs", 0L),
                 createdAtMs = json.optLong("createdAtMs", 0L),
@@ -752,14 +754,14 @@ data class TaskBucket(
     fun effectiveNameTs(): Long = pickFieldTs(nameUpdatedAtMs, updatedAtMs, createdAtMs)
 
     /**
-     * Ordered bucket of tasks sorted by assigned task take-time ascending, then deadline, then creation.
+     * Ordered bucket of tasks sorted by assigned task take-time ascending (unset last), then deadline (unset last), then creation.
      */
     val orderedTasks: List<TaskNote>
         get() = tasks.sortedWith(
             compareBy<TaskNote>(
                 { !it.isPinned },
-                { it.takeTimeMinutes },
-                { it.deadlineAtMs },
+                { if (it.takeTimeMinutes <= 0) Int.MAX_VALUE else it.takeTimeMinutes },
+                { if (it.deadlineAtMs <= 0L) Long.MAX_VALUE else it.deadlineAtMs },
                 { it.createdAtMs }
             )
         )

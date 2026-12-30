@@ -65,6 +65,7 @@ internal object BucketTaskRowBinder {
 
         val textTapArea = row.findViewById<View>(R.id.widget_item_text_tap)
         val titleView = row.findViewById<TextView>(R.id.widget_item_title)
+        val metaRow = row.findViewById<View>(R.id.widget_item_meta_row)
         val takeTimeView = row.findViewById<TextView>(R.id.widget_item_take_time)
         val deadlineView = row.findViewById<TextView>(R.id.widget_item_deadline)
         val toggleBtn = row.findViewById<ImageView>(R.id.widget_item_toggle_subnotes)
@@ -77,11 +78,27 @@ internal object BucketTaskRowBinder {
         titleView.text = task.title
         titleView.setTextColor(titleColor)
 
-        takeTimeView.text = task.formattedTakeTime()
-        takeTimeView.setTextColor(timeColor)
+        if (task.hasTakeTime) {
+            takeTimeView.visibility = View.VISIBLE
+            takeTimeView.text = task.formattedTakeTime()
+            takeTimeView.setTextColor(timeColor)
+        } else {
+            takeTimeView.visibility = View.GONE
+        }
 
-        deadlineView.text = "· ${task.formattedDeadline(nowMs)}"
-        deadlineView.setTextColor(secondaryColor)
+        if (task.hasDeadline) {
+            deadlineView.visibility = View.VISIBLE
+            deadlineView.text = if (task.hasTakeTime) {
+                "· ${task.formattedDeadline(nowMs)}"
+            } else {
+                task.formattedDeadline(nowMs)
+            }
+            deadlineView.setTextColor(secondaryColor)
+        } else {
+            deadlineView.visibility = View.GONE
+        }
+
+        metaRow.visibility = if (task.hasTakeTime || task.hasDeadline) View.VISIBLE else View.GONE
 
         if (task.hasSubNotes) {
             toggleBtn.visibility = View.VISIBLE
@@ -223,8 +240,13 @@ internal object BucketTaskRowBinder {
             Paint.ANTI_ALIAS_FLAG
         }
 
-        timeView.text = subTask.formattedTakeTime()
-        timeView.setTextColor(timeColor)
+        if (subTask.hasTakeTime) {
+            timeView.visibility = View.VISIBLE
+            timeView.text = subTask.formattedTakeTime()
+            timeView.setTextColor(timeColor)
+        } else {
+            timeView.visibility = View.GONE
+        }
 
         toggleTap.setOnClickListener { callbacks.onToggleSubTaskDone(parentTask, subTask) }
 

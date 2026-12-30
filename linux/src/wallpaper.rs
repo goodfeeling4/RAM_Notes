@@ -635,13 +635,24 @@ fn measure_task_row(
         None
     };
 
-    let meta_sample = match &sub_summary {
-        Some(s) => format!("{take_time_label} · {deadline_label} · {s}"),
-        None => format!("{take_time_label} · {deadline_label}"),
+    let mut meta_parts: Vec<&str> = Vec::new();
+    if !take_time_label.is_empty() {
+        meta_parts.push(&take_time_label);
+    }
+    if !deadline_label.is_empty() {
+        meta_parts.push(&deadline_label);
+    }
+    if let Some(s) = &sub_summary {
+        meta_parts.push(s.as_str());
+    }
+    let meta_sample = meta_parts.join(" · ");
+    let meta_h = if meta_sample.is_empty() {
+        0
+    } else {
+        measure_text(cr, &meta_sample, inner_w, m.meta_px, false, false).1
     };
-    let (_, meta_h) = measure_text(cr, &meta_sample, inner_w, m.meta_px, false, false);
 
-    let mut total_h = m.row_pad_y + title_h + 3 + meta_h + m.row_pad_y;
+    let mut total_h = m.row_pad_y + title_h + if meta_h > 0 { 3 + meta_h } else { 0 } + m.row_pad_y;
 
     let mut desc_h = 0;
     let mut visible_subtasks = Vec::new();
@@ -663,7 +674,11 @@ fn measure_task_row(
         visible_subtasks = task.ordered_subtasks();
         for sub in &visible_subtasks {
             let box_char = if sub.done { "☑" } else { "☐" };
-            let line = format!("{box_char} {} ({})", sub.title, sub.formatted_take_time());
+            let line = if sub.has_take_time() {
+                format!("{box_char} {} ({})", sub.title, sub.formatted_take_time())
+            } else {
+                format!("{box_char} {}", sub.title)
+            };
             let (_, sh) = measure_text(cr, &line, inner_w, m.sub_px, false, false);
             subtasks_h.push(sh);
             total_h += 4 + sh;
@@ -948,62 +963,88 @@ fn draw_card(
             title_color,
             false,
         );
-        cy += row.title_h + 3;
+        cy += row.title_h;
 
-        // Take-time + deadline (+ optional collapsed sub summary)
-        let meta_color = if row.is_overdue {
-            if uses_dark_text {
-                (0.761, 0.255, 0.047, 0.95) // #C2410C
+        if row.meta_h > 0 {
+            cy += 3;
+            // Take-time + deadline (+ optional collapsed sub summary)
+            let meta_color = if row.is_overdue {
+                if uses_dark_text {
+                    (0.761, 0.255, 0.047, 0.95) // #C2410C
+                } else {
+                    (1.0, 0.54, 0.50, 0.95)
+                }
+            } else if uses_dark_text {
+                (0.278, 0.333, 0.412, 0.92) // #475569
             } else {
-                (1.0, 0.54, 0.50, 0.95)
+                (0.718, 0.765, 0.812, 0.88)
+            };
+            let mut rest_parts: Vec<&str> = Vec::new();
+            if !row.deadline_label.is_empty() {
+                rest_parts.push(&row.deadline_label);
             }
-        } else if uses_dark_text {
-            (0.278, 0.333, 0.412, 0.92) // #475569
-        } else {
-            (0.718, 0.765, 0.812, 0.88)
-        };
-        let (time_w, _) = measure_text(
-            cr,
-            &row.take_time_label,
-            inner_w,
-            m.meta_px,
-            true,
-            false,
-        );
-        let time_color = if uses_dark_text {
-            (0.114, 0.306, 0.847, 0.98) // #1D4ED8
-        } else {
-            (0.561, 0.816, 1.0, 0.98) // #8fd0ff
-        };
-        draw_text(
-            cr,
-            &row.take_time_label,
-            content_x,
-            cy as f64,
-            inner_w,
-            m.meta_px,
-            true,
-            false,
-            time_color,
-            false,
-        );
-        let rest_meta = match &row.sub_summary {
-            Some(s) => format!(" · {} · {s}", row.deadline_label),
-            None => format!(" · {}", row.deadline_label),
-        };
-        draw_text(
-            cr,
-            &rest_meta,
-            content_x + time_w as f64,
-            cy as f64,
-            (inner_w - time_w).max(40),
-            m.meta_px,
-            false,
-            false,
-            meta_color,
-            false,
-        );
-        cy += row.meta_h;
+            if let Some(s) = &row.sub_summary {
+                rest_parts.push(s.as_str());
+            }
+            let rest_joined = rest_parts.join(" · ");
+
+            if !row.take_time_label.is_empty() {
+                let (time_w, _) = measure_text(
+                    cr,
+                    &row.take_time_label,
+                    inner_w,
+                    m.meta_px,
+                    true,
+                    false,
+                );
+                let time_color = if uses_dark_text {
+                    (0.114, 0.306, 0.847, 0.98) // #1D4ED8
+                } else {
+                    (0.561, 0.816, 1.0, 0.98) // #8fd0ff
+                };
+                draw_text(
+                    cr,
+                    &row.take_time_label,
+                    content_x,
+                    cy as f64,
+                    inner_w,
+                    m.meta_px,
+                    true,
+                    false,
+                    time_color,
+                    false,
+                );
+                if !rest_joined.is_empty() {
+                    let rest_meta = format!(" · {rest_joined}");
+                    draw_text(
+                        cr,
+                        &rest_meta,
+                        content_x + time_w as f64,
+                        cy as f64,
+                        (inner_w - time_w).max(40),
+                        m.meta_px,
+                        false,
+                        false,
+                        meta_color,
+                        false,
+                    );
+                }
+            } else if !rest_joined.is_empty() {
+                draw_text(
+                    cr,
+                    &rest_joined,
+                    content_x,
+                    cy as f64,
+                    inner_w,
+                    m.meta_px,
+                    false,
+                    false,
+                    meta_color,
+                    false,
+                );
+            }
+            cy += row.meta_h;
+        }
 
         if row.task.is_sub_notes_visible {
             if row.desc_h > 0 {
@@ -1030,7 +1071,11 @@ fn draw_card(
             for (sub, sh) in row.visible_subtasks.iter().zip(row.subtasks_h.iter()) {
                 cy += 4;
                 let box_char = if sub.done { "☑" } else { "☐" };
-                let line = format!("{box_char} {} ({})", sub.title, sub.formatted_take_time());
+                let line = if sub.has_take_time() {
+                    format!("{box_char} {} ({})", sub.title, sub.formatted_take_time())
+                } else {
+                    format!("{box_char} {}", sub.title)
+                };
                 let sub_rgba = if uses_dark_text {
                     if sub.done {
                         (0.392, 0.455, 0.545, 0.78)

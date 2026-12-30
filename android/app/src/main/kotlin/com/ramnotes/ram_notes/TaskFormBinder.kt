@@ -65,6 +65,7 @@ class TaskFormBinder(
     private val takeTimeSpinner: Spinner = rootView.findViewById(R.id.task_take_time_spinner)
     private val dateBtn: TextView = rootView.findViewById(R.id.btn_pick_deadline_date)
     private val timeBtn: TextView = rootView.findViewById(R.id.btn_pick_deadline_time)
+    private val clearDeadlineBtn: View? = rootView.findViewById(R.id.btn_clear_deadline)
     private val pickerContainer: View = rootView.findViewById(R.id.deadline_picker_container)
     private val datePicker: DatePicker = rootView.findViewById(R.id.deadline_date_picker)
     private val timePicker: TimePicker = rootView.findViewById(R.id.deadline_time_picker)
@@ -77,10 +78,12 @@ class TaskFormBinder(
     private val subtasksDraft = mutableListOf<SubTask>()
     private var editingSubtask: SubTask? = null
     private var mainTimeOptions: List<Int>
-    private var subtaskTimeOptions: List<Int> = TIME_OPTIONS
+    private var subtaskTimeOptions: List<Int> = listOf(0) + TIME_OPTIONS
     private var isMainTimeManuallySet: Boolean = false
-    private var lastValidMainMinutes: Int = TaskNote.DEFAULT_TAKE_TIME_MINUTES
+    private var lastValidMainMinutes: Int = 0
     private var suppressMainSpinnerListener: Boolean = false
+    private var hasDeadline: Boolean = existing != null && existing.deadlineAtMs > 0L
+    private var suppressDeadlinePickerListeners: Boolean = false
 
     private val initialBucketIdSnapshot: String?
     private val initialTitleSnapshot: String
@@ -99,13 +102,23 @@ class TaskFormBinder(
         if (existing != null && existing.deadlineAtMs > 0L) {
             timeInMillis = existing.deadlineAtMs
         } else {
-            add(Calendar.DAY_OF_YEAR, 1)
-            set(Calendar.HOUR_OF_DAY, 18)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
+            seedDefaultDeadlineCal(this)
         }
     }
+
+    private fun seedDefaultDeadlineCal(cal: Calendar) {
+        val now = Calendar.getInstance()
+        cal.timeInMillis = now.timeInMillis
+        cal.set(Calendar.HOUR_OF_DAY, 18)
+        cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        if (cal.timeInMillis <= now.timeInMillis) {
+            cal.add(Calendar.DAY_OF_YEAR, 1)
+        }
+    }
+
+    private fun currentDeadlineMs(): Long = if (hasDeadline) deadlineCal.timeInMillis else 0L
 
     init {
         val heading = rootView.findViewById<TextView>(R.id.task_editor_heading)
@@ -132,25 +145,22 @@ class TaskFormBinder(
             bucketRow.visibility = View.GONE
         }
 
-        val initialMinutes = existing?.takeTimeMinutes ?: TaskNote.DEFAULT_TAKE_TIME_MINUTES
+        val initialMinutes = existing?.takeTimeMinutes?.coerceAtLeast(0) ?: 0
         if (existing != null) {
             titleInput.setText(existing.title)
             descInput.setText(existing.description)
             importantCheckbox.isChecked = existing.isImportant
             pinnedCheckbox?.isChecked = existing.isPinned
             subtasksDraft.addAll(existing.orderedSubTasks)
-            isMainTimeManuallySet = existing.manualTakeTime || if (existing.subtasks.isEmpty()) {
-                existing.takeTimeMinutes != TaskNote.DEFAULT_TAKE_TIME_MINUTES
-            } else {
-                existing.takeTimeMinutes > existing.totalSubTasksMinutes
-            }
+            isMainTimeManuallySet = initialMinutes > 0
         }
         lastValidMainMinutes = initialMinutes
 
-        mainTimeOptions = if (initialMinutes in TIME_OPTIONS) {
-            TIME_OPTIONS
+        val baseMainOptions = listOf(0) + TIME_OPTIONS
+        mainTimeOptions = if (initialMinutes == 0 || initialMinutes in baseMainOptions) {
+            baseMainOptions
         } else {
-            (TIME_OPTIONS + initialMinutes).sorted()
+            (baseMainOptions + initialMinutes).sorted()
         }
 
         suppressMainSpinnerListener = true
@@ -166,7 +176,7 @@ class TaskFormBinder(
                 if (suppressMainSpinnerListener) return
                 val chosen = mainTimeOptions.getOrNull(position) ?: return
                 val subtasksSum = subtasksDraft.sumOf { it.takeTimeMinutes }
-                if (subtasksSum > 0 && chosen < subtasksSum) {
+                if (chosen > 0 && subtasksSum > 0 && chosen < subtasksSum) {
                     Toast.makeText(
                         context,
                         "Main task time cannot be less than subtasks total (${formatMinutesLabel(subtasksSum)})",
@@ -178,7 +188,7 @@ class TaskFormBinder(
                     takeTimeSpinner.post { suppressMainSpinnerListener = false }
                     return
                 }
-                isMainTimeManuallySet = true
+                isMainTimeManuallySet = chosen > 0
                 lastValidMainMinutes = chosen
                 syncSubtaskTimeConstraints()
             }
@@ -188,9 +198,9 @@ class TaskFormBinder(
         setupTimeSpinner(
             spinner = subtaskTimeSpinner,
             options = subtaskTimeOptions,
-            selectedMinutes = SubTask.DEFAULT_TAKE_TIME_MINUTES
+            selectedMinutes = 0
         )
-        syncSubtaskTimeConstraints()
+        syncSubtaskTimeConstraints(preferredMinutes = 0)
 
         renderSubtasksDraft()
         updateDeadlineLabels()
@@ -223,38 +233,66 @@ class TaskFormBinder(
         initialPinnedSnapshot = pinnedCheckbox?.isChecked == true
         initialMainMinutesSnapshot = selectedMainMinutes()
         initialManualTakeTimeSnapshot = isMainTimeManuallySet
-        initialDeadlineMsSnapshot = deadlineCal.timeInMillis
+        initialDeadlineMsSnapshot = currentDeadlineMs()
         initialSubtasksSnapshot = subtasksDraft.toList()
         initialEditingSubtaskIdSnapshot = editingSubtask?.id
         initialSubtaskInputSnapshot = subtaskTitleInput.text?.toString()?.trim().orEmpty()
         initialSubtaskMinutesSnapshot = selectedSubtaskMinutes()
     }
 
+    private fun syncDeadlinePickerWidgets() {
+        suppressDeadlinePickerListeners = true
+        datePicker.updateDate(
+            deadlineCal.get(Calendar.YEAR),
+            deadlineCal.get(Calendar.MONTH),
+            deadlineCal.get(Calendar.DAY_OF_MONTH)
+        )
+        timePicker.hour = deadlineCal.get(Calendar.HOUR_OF_DAY)
+        timePicker.minute = deadlineCal.get(Calendar.MINUTE)
+        suppressDeadlinePickerListeners = false
+    }
+
     private fun setupInlineDeadlinePickers() {
+        suppressDeadlinePickerListeners = true
         datePicker.init(
             deadlineCal.get(Calendar.YEAR),
             deadlineCal.get(Calendar.MONTH),
             deadlineCal.get(Calendar.DAY_OF_MONTH)
         ) { _, year, monthOfYear, dayOfMonth ->
+            if (suppressDeadlinePickerListeners) return@init
             deadlineCal.set(Calendar.YEAR, year)
             deadlineCal.set(Calendar.MONTH, monthOfYear)
             deadlineCal.set(Calendar.DAY_OF_MONTH, dayOfMonth)
+            hasDeadline = true
             updateDeadlineLabels()
         }
 
         timePicker.setIs24HourView(false)
         timePicker.hour = deadlineCal.get(Calendar.HOUR_OF_DAY)
         timePicker.minute = deadlineCal.get(Calendar.MINUTE)
+        suppressDeadlinePickerListeners = false
         timePicker.setOnTimeChangedListener { _, hourOfDay, minute ->
+            if (suppressDeadlinePickerListeners) return@setOnTimeChangedListener
             deadlineCal.set(Calendar.HOUR_OF_DAY, hourOfDay)
             deadlineCal.set(Calendar.MINUTE, minute)
             deadlineCal.set(Calendar.SECOND, 0)
             deadlineCal.set(Calendar.MILLISECOND, 0)
+            hasDeadline = true
             updateDeadlineLabels()
         }
 
         dateBtn.setOnClickListener { toggleInlinePicker(showDate = true) }
         timeBtn.setOnClickListener { toggleInlinePicker(showDate = false) }
+        clearDeadlineBtn?.setOnClickListener {
+            hasDeadline = false
+            pickerContainer.visibility = View.GONE
+            datePicker.visibility = View.GONE
+            timePicker.visibility = View.GONE
+            seedDefaultDeadlineCal(deadlineCal)
+            syncDeadlinePickerWidgets()
+            updatePickerButtonHighlight()
+            updateDeadlineLabels()
+        }
 
         val quickPresets = listOf(
             quick1hBtn to 1L,
@@ -268,13 +306,8 @@ class TaskFormBinder(
                 deadlineCal.timeInMillis = System.currentTimeMillis() + hours * 3_600_000L
                 deadlineCal.set(Calendar.SECOND, 0)
                 deadlineCal.set(Calendar.MILLISECOND, 0)
-                datePicker.updateDate(
-                    deadlineCal.get(Calendar.YEAR),
-                    deadlineCal.get(Calendar.MONTH),
-                    deadlineCal.get(Calendar.DAY_OF_MONTH)
-                )
-                timePicker.hour = deadlineCal.get(Calendar.HOUR_OF_DAY)
-                timePicker.minute = deadlineCal.get(Calendar.MINUTE)
+                hasDeadline = true
+                syncDeadlinePickerWidgets()
                 updateDeadlineLabels()
             }
         }
@@ -292,6 +325,12 @@ class TaskFormBinder(
             datePicker.visibility = View.GONE
             timePicker.visibility = View.GONE
         } else {
+            if (!hasDeadline) {
+                seedDefaultDeadlineCal(deadlineCal)
+                hasDeadline = true
+                syncDeadlinePickerWidgets()
+                updateDeadlineLabels()
+            }
             val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
             imm?.hideSoftInputFromWindow(pickerContainer.windowToken, 0)
             pickerContainer.visibility = View.VISIBLE
@@ -318,12 +357,15 @@ class TaskFormBinder(
         )
     }
 
+    private fun formatDurationOption(minutes: Int): String =
+        if (minutes <= 0) "None" else formatMinutesLabel(minutes)
+
     private fun setupTimeSpinner(
         spinner: Spinner,
         options: List<Int>,
         selectedMinutes: Int
     ) {
-        val labels = options.map(::formatMinutesLabel)
+        val labels = options.map(::formatDurationOption)
         val adapter = ArrayAdapter(context, R.layout.spinner_time_item, labels).apply {
             setDropDownViewResource(R.layout.spinner_time_dropdown_item)
         }
@@ -334,34 +376,29 @@ class TaskFormBinder(
 
     private fun selectedSubtaskMinutes(): Int {
         val idx = subtaskTimeSpinner.selectedItemPosition
-        return subtaskTimeOptions.getOrElse(idx) {
-            subtaskTimeOptions.firstOrNull() ?: SubTask.DEFAULT_TAKE_TIME_MINUTES
-        }
+        return subtaskTimeOptions.getOrElse(idx) { 0 }
     }
 
     private fun selectedMainMinutes(): Int {
         val idx = takeTimeSpinner.selectedItemPosition
-        return mainTimeOptions.getOrElse(idx) { TaskNote.DEFAULT_TAKE_TIME_MINUTES }
+        return mainTimeOptions.getOrElse(idx) { 0 }
     }
 
     private fun syncSubtaskTimeConstraints(preferredMinutes: Int? = null) {
         val currentSelection = preferredMinutes ?: selectedSubtaskMinutes()
         val activeEdit = editingSubtask
-        if (!isMainTimeManuallySet) {
-            subtaskTimeOptions = if (activeEdit != null && activeEdit.takeTimeMinutes !in TIME_OPTIONS) {
-                (TIME_OPTIONS + activeEdit.takeTimeMinutes).sorted()
+        val baseWithNone = listOf(0) + TIME_OPTIONS
+        if (!isMainTimeManuallySet || lastValidMainMinutes <= 0) {
+            subtaskTimeOptions = if (activeEdit != null && activeEdit.takeTimeMinutes > 0 && activeEdit.takeTimeMinutes !in TIME_OPTIONS) {
+                (baseWithNone + activeEdit.takeTimeMinutes).sorted()
             } else {
-                TIME_OPTIONS
+                baseWithNone
             }
             subtaskTimeSpinner.isEnabled = true
             addSubtaskBtn.isEnabled = true
             addSubtaskBtn.alpha = 1.0f
             subtaskTitleInput.hint = if (activeEdit != null) "Edit subtask..." else "Add subtask..."
-            val target = if (currentSelection in subtaskTimeOptions) {
-                currentSelection
-            } else {
-                SubTask.DEFAULT_TAKE_TIME_MINUTES
-            }
+            val target = if (currentSelection in subtaskTimeOptions) currentSelection else 0
             setupTimeSpinner(subtaskTimeSpinner, subtaskTimeOptions, target)
             return
         }
@@ -370,40 +407,28 @@ class TaskFormBinder(
         val currentSum = subtasksDraft.sumOf { if (it === activeEdit) 0 else it.takeTimeMinutes }
         val remaining = (mainMins - currentSum).coerceAtLeast(0)
 
-        if (remaining <= 0) {
-            subtaskTimeOptions = listOf(0)
-            subtaskTimeSpinner.isEnabled = false
-            addSubtaskBtn.isEnabled = false
-            addSubtaskBtn.alpha = 0.45f
-            subtaskTitleInput.hint = "Max main time reached"
-            setupTimeSpinner(subtaskTimeSpinner, subtaskTimeOptions, 0)
+        val baseOptions = if (
+            activeEdit != null &&
+            activeEdit.takeTimeMinutes in 1..remaining &&
+            activeEdit.takeTimeMinutes !in TIME_OPTIONS
+        ) {
+            (baseWithNone + activeEdit.takeTimeMinutes).sorted()
         } else {
-            val baseOptions = if (
-                activeEdit != null &&
-                activeEdit.takeTimeMinutes in 1..remaining &&
-                activeEdit.takeTimeMinutes !in TIME_OPTIONS
-            ) {
-                (TIME_OPTIONS + activeEdit.takeTimeMinutes).sorted()
-            } else {
-                TIME_OPTIONS
-            }
-            val filtered = baseOptions.filter { it <= remaining }
-            subtaskTimeOptions = if (filtered.isNotEmpty()) filtered else listOf(remaining)
-            subtaskTimeSpinner.isEnabled = true
-            addSubtaskBtn.isEnabled = true
-            addSubtaskBtn.alpha = 1.0f
-            subtaskTitleInput.hint = if (activeEdit != null) {
-                "Edit subtask (${formatMinutesLabel(remaining)} max)..."
-            } else {
-                "Add subtask (${formatMinutesLabel(remaining)} left)..."
-            }
-            val target = when {
-                currentSelection in subtaskTimeOptions -> currentSelection
-                SubTask.DEFAULT_TAKE_TIME_MINUTES in subtaskTimeOptions -> SubTask.DEFAULT_TAKE_TIME_MINUTES
-                else -> subtaskTimeOptions.last()
-            }
-            setupTimeSpinner(subtaskTimeSpinner, subtaskTimeOptions, target)
+            baseWithNone
         }
+        val filtered = baseOptions.filter { it == 0 || it <= remaining }
+        subtaskTimeOptions = filtered
+        subtaskTimeSpinner.isEnabled = true
+        addSubtaskBtn.isEnabled = true
+        addSubtaskBtn.alpha = 1.0f
+        subtaskTitleInput.hint = when {
+            activeEdit != null && remaining <= 0 -> "Edit subtask (None only)..."
+            activeEdit != null -> "Edit subtask (${formatMinutesLabel(remaining)} max)..."
+            remaining <= 0 -> "Add subtask (0m left · None only)..."
+            else -> "Add subtask (${formatMinutesLabel(remaining)} left)..."
+        }
+        val target = if (currentSelection in subtaskTimeOptions) currentSelection else 0
+        setupTimeSpinner(subtaskTimeSpinner, subtaskTimeOptions, target)
     }
 
     private fun updateAddSubtaskButtonUi(editing: Boolean) {
@@ -442,28 +467,8 @@ class TaskFormBinder(
         subtaskTitleInput.error = null
         updateAddSubtaskButtonUi(editing = false)
         cancelEditSubtaskBtn?.visibility = View.GONE
-        syncSubtaskTimeConstraints()
+        syncSubtaskTimeConstraints(preferredMinutes = 0)
         renderSubtasksDraft()
-    }
-
-    private fun syncMainTimeIfAuto() {
-        if (isMainTimeManuallySet) return
-        val targetMinutes = if (subtasksDraft.isEmpty()) {
-            TaskNote.DEFAULT_TAKE_TIME_MINUTES
-        } else {
-            subtasksDraft.sumOf { it.takeTimeMinutes }.coerceAtLeast(1)
-        }
-        if (targetMinutes !in mainTimeOptions) {
-            mainTimeOptions = (mainTimeOptions + targetMinutes).sorted()
-        }
-        suppressMainSpinnerListener = true
-        setupTimeSpinner(
-            spinner = takeTimeSpinner,
-            options = mainTimeOptions,
-            selectedMinutes = targetMinutes
-        )
-        lastValidMainMinutes = targetMinutes
-        takeTimeSpinner.post { suppressMainSpinnerListener = false }
     }
 
     private fun appendPendingSubtask(): Boolean {
@@ -474,8 +479,8 @@ class TaskFormBinder(
             subtaskTitleInput.error = "Enter a subtask title"
             return false
         }
-        val mins = selectedSubtaskMinutes().coerceAtLeast(1)
-        if (isMainTimeManuallySet) {
+        val mins = selectedSubtaskMinutes().coerceAtLeast(0)
+        if (isMainTimeManuallySet && selectedMainMinutes() > 0 && mins > 0) {
             val mainMins = selectedMainMinutes()
             val currentSum = subtasksDraft.sumOf { if (it === activeEdit) 0 else it.takeTimeMinutes }
             val remaining = mainMins - currentSum
@@ -516,8 +521,7 @@ class TaskFormBinder(
         }
         subtaskTitleInput.setText("")
         subtaskTitleInput.error = null
-        syncMainTimeIfAuto()
-        syncSubtaskTimeConstraints()
+        syncSubtaskTimeConstraints(preferredMinutes = 0)
         renderSubtasksDraft()
         return true
     }
@@ -527,7 +531,7 @@ class TaskFormBinder(
         val sorted = subtasksDraft.sortedWith(
             compareBy<SubTask>(
                 { it.done },
-                { it.takeTimeMinutes },
+                { if (it.takeTimeMinutes <= 0) Int.MAX_VALUE else it.takeTimeMinutes },
                 { it.createdAtMs },
                 { it.title.lowercase() }
             )
@@ -563,7 +567,12 @@ class TaskFormBinder(
             }
 
             val timeTv = TextView(context).apply {
-                text = sub.formattedTakeTime()
+                if (sub.hasTakeTime) {
+                    visibility = View.VISIBLE
+                    text = sub.formattedTakeTime()
+                } else {
+                    visibility = View.GONE
+                }
                 textSize = 11.5f
                 setTypeface(null, android.graphics.Typeface.BOLD)
                 setTextColor(context.getColor(R.color.accent))
@@ -598,7 +607,6 @@ class TaskFormBinder(
                         updateAddSubtaskButtonUi(editing = false)
                         cancelEditSubtaskBtn?.visibility = View.GONE
                     }
-                    syncMainTimeIfAuto()
                     syncSubtaskTimeConstraints()
                     renderSubtasksDraft()
                 }
@@ -613,8 +621,15 @@ class TaskFormBinder(
     }
 
     private fun updateDeadlineLabels() {
-        dateBtn.text = DATE_FMT.get()!!.format(deadlineCal.time)
-        timeBtn.text = TIME_FMT.get()!!.format(deadlineCal.time)
+        if (hasDeadline) {
+            dateBtn.text = DATE_FMT.get()!!.format(deadlineCal.time)
+            timeBtn.text = TIME_FMT.get()!!.format(deadlineCal.time)
+            clearDeadlineBtn?.visibility = View.VISIBLE
+        } else {
+            dateBtn.text = "Set date"
+            timeBtn.text = "Set time"
+            clearDeadlineBtn?.visibility = View.GONE
+        }
     }
 
     private fun selectedBucketId(): String? {
@@ -632,7 +647,7 @@ class TaskFormBinder(
             selectedBucketId() != initialBucketIdSnapshot ||
             selectedMainMinutes() != initialMainMinutesSnapshot ||
             isMainTimeManuallySet != initialManualTakeTimeSnapshot ||
-            deadlineCal.timeInMillis != initialDeadlineMsSnapshot ||
+            currentDeadlineMs() != initialDeadlineMsSnapshot ||
             subtasksDraft != initialSubtasksSnapshot ||
             editingSubtask?.id != initialEditingSubtaskIdSnapshot ||
             subtaskTitleInput.text?.toString()?.trim().orEmpty() != initialSubtaskInputSnapshot ||
@@ -653,7 +668,7 @@ class TaskFormBinder(
             description = descInput.text?.toString()?.trim().orEmpty(),
             takeTimeMinutes = selectedMainMinutes(),
             manualTakeTime = isMainTimeManuallySet,
-            deadlineAtMs = deadlineCal.timeInMillis,
+            deadlineAtMs = currentDeadlineMs(),
             subtasks = subtasksDraft.toList(),
             bucketId = selectedBucketId(),
             isImportant = importantCheckbox.isChecked,

@@ -218,7 +218,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="14dp"
-            android:text="Deadline (last date &amp; time · blue intensity)"
+            android:text="Deadline (optional)"
             android:textColor="@color/text_secondary"
             android:textSize="12sp"
             android:textStyle="bold" />
@@ -227,6 +227,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
+            android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <TextView
@@ -261,6 +262,18 @@
                 android:textColor="@color/text_primary"
                 android:textSize="13sp"
                 android:textStyle="bold" />
+
+            <ImageView
+                android:id="@+id/btn_clear_deadline"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_pill_muted"
+                android:contentDescription="Clear deadline"
+                android:padding="10dp"
+                android:src="@drawable/ic_close"
+                android:tint="@color/danger"
+                android:visibility="gone" />
         </LinearLayout>
 
         <!-- Quick deadline preset chips -->

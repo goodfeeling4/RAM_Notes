@@ -33,7 +33,7 @@ class RamNotesRepository(
                 null
             } else {
                 val resolvedId = sub.id.ifBlank { nextId("sub", nowMs) }
-                val cleanMins = sub.takeTimeMinutes.coerceAtLeast(1)
+                val cleanMins = sub.takeTimeMinutes.coerceAtLeast(0)
                 val prev = existingSubs[resolvedId]
                 if (prev == null) {
                     val created = if (sub.createdAtMs > 0L) sub.createdAtMs else nowMs
@@ -212,8 +212,8 @@ class RamNotesRepository(
     fun addTask(
         title: String,
         description: String = "",
-        takeTimeMinutes: Int = TaskNote.DEFAULT_TAKE_TIME_MINUTES,
-        deadlineAtMs: Long,
+        takeTimeMinutes: Int = 0,
+        deadlineAtMs: Long = 0L,
         subtasks: List<SubTask> = emptyList(),
         bucketId: String? = null,
         manualTakeTime: Boolean = false,
@@ -223,7 +223,7 @@ class RamNotesRepository(
         val cleanTitle = title.trim()
         if (cleanTitle.isEmpty()) return loadState()
         val cleanDesc = description.trim()
-        val cleanMinutes = takeTimeMinutes.coerceAtLeast(1)
+        val cleanMinutes = takeTimeMinutes.coerceAtLeast(0)
         return mutate { state, nowMs ->
             val targetBucket = state.bucketOrDefault(bucketId)
             val note = TaskNote(
@@ -279,7 +279,7 @@ class RamNotesRepository(
         val cleanTitle = title.trim()
         if (cleanTitle.isEmpty()) return loadState()
         val cleanDesc = description.trim()
-        val cleanMinutes = takeTimeMinutes.coerceAtLeast(1)
+        val cleanMinutes = takeTimeMinutes.coerceAtLeast(0)
         return mutate { state, nowMs ->
             val sourceBucket = state.findBucketContainingTask(taskId) ?: return@mutate state
             val resolvedTargetId = targetBucketId?.takeIf { state.bucketById(it) != null } ?: sourceBucket.id
@@ -740,7 +740,7 @@ class RamNotesRepository(
                                 task.subtasks + SubTask(
                                     id = entry.subtaskId,
                                     title = subTitle,
-                                    takeTimeMinutes = SubTask.DEFAULT_TAKE_TIME_MINUTES,
+                                    takeTimeMinutes = 0,
                                     done = false,
                                     createdAtMs = nowMs,
                                     updatedAtMs = nowMs,
@@ -756,7 +756,7 @@ class RamNotesRepository(
                                 subtasks = nextSubs,
                                 deletedSubtasks = task.deletedSubtasks.filterNot { it.id == entry.subtaskId },
                                 updatedAtMs = maxOf(task.updatedAtMs, nowMs)
-                            ).enforceTimeConstraints()
+                            )
                         }
                     }
                     bucket.copy(tasks = nextTasks, updatedAtMs = maxOf(bucket.updatedAtMs, nowMs))
@@ -780,9 +780,9 @@ class RamNotesRepository(
             id = nextId("task", nowMs),
             title = fallbackTitle,
             description = "",
-            takeTimeMinutes = TaskNote.DEFAULT_TAKE_TIME_MINUTES,
+            takeTimeMinutes = 0,
             manualTakeTime = false,
-            deadlineAtMs = nowMs + TaskNote.DEADLINE_HORIZON_MS,
+            deadlineAtMs = 0L,
             createdAtMs = nowMs,
             updatedAtMs = nowMs,
             titleUpdatedAtMs = nowMs,

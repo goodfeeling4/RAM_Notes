@@ -116,11 +116,29 @@ internal object WidgetTaskRowBuilder {
         views.setTextViewText(R.id.widget_item_title, task.title)
         views.setTextColor(R.id.widget_item_title, titleColor)
 
-        views.setTextViewText(R.id.widget_item_take_time, task.formattedTakeTime())
-        views.setTextColor(R.id.widget_item_take_time, timeColor)
+        if (task.hasTakeTime) {
+            views.setViewVisibility(R.id.widget_item_take_time, View.VISIBLE)
+            views.setTextViewText(R.id.widget_item_take_time, task.formattedTakeTime())
+            views.setTextColor(R.id.widget_item_take_time, timeColor)
+        } else {
+            views.setViewVisibility(R.id.widget_item_take_time, View.GONE)
+        }
 
-        views.setTextViewText(R.id.widget_item_deadline, "· ${task.formattedDeadline(nowMs)}")
-        views.setTextColor(R.id.widget_item_deadline, secondaryColor)
+        if (task.hasDeadline) {
+            views.setViewVisibility(R.id.widget_item_deadline, View.VISIBLE)
+            views.setTextViewText(
+                R.id.widget_item_deadline,
+                if (task.hasTakeTime) "· ${task.formattedDeadline(nowMs)}" else task.formattedDeadline(nowMs)
+            )
+            views.setTextColor(R.id.widget_item_deadline, secondaryColor)
+        } else {
+            views.setViewVisibility(R.id.widget_item_deadline, View.GONE)
+        }
+
+        views.setViewVisibility(
+            R.id.widget_item_meta_row,
+            if (task.hasTakeTime || task.hasDeadline) View.VISIBLE else View.GONE
+        )
 
         views.setViewVisibility(R.id.widget_item_edit, View.GONE)
         views.setViewVisibility(R.id.widget_item_md, View.VISIBLE)
@@ -272,8 +290,13 @@ internal object WidgetTaskRowBuilder {
             }
         )
 
-        views.setTextViewText(R.id.widget_subtask_time, subTask.formattedTakeTime())
-        views.setTextColor(R.id.widget_subtask_time, timeColor)
+        if (subTask.hasTakeTime) {
+            views.setViewVisibility(R.id.widget_subtask_time, View.VISIBLE)
+            views.setTextViewText(R.id.widget_subtask_time, subTask.formattedTakeTime())
+            views.setTextColor(R.id.widget_subtask_time, timeColor)
+        } else {
+            views.setViewVisibility(R.id.widget_subtask_time, View.GONE)
+        }
 
         val toggleSubTaskFillIn = Intent().apply {
             putExtra(RamNotesWidgetProvider.EXTRA_SUB_ACTION, RamNotesWidgetProvider.SUB_ACTION_TOGGLE_SUBTASK)

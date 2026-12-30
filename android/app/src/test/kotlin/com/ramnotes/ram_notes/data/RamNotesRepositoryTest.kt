@@ -1351,4 +1351,52 @@ class RamNotesRepositoryTest {
         assertFalse("Expected no 'Overdue' tag, got: $overdueLabel", overdueLabel.contains("Overdue"))
         assertFalse("Expected no 'Due ' prefix on overdue task, got: $overdueLabel", overdueLabel.startsWith("Due "))
     }
+
+    @Test
+    fun optionalDetails_defaultToUnsetAndDoNotAutoCalculateFromSubtasks() {
+        val state = repo.addTask(
+            title = "Bare Task",
+            subtasks = listOf(
+                SubTask(id = "", title = "Timed Sub", takeTimeMinutes = 15),
+                SubTask(id = "", title = "Plain Sub")
+            )
+        )
+        val bucket = state.buckets.first()
+        val task = bucket.activeTasks(nowMs).single()
+
+        assertEquals(0, task.takeTimeMinutes)
+        assertFalse(task.hasTakeTime)
+        assertEquals("", task.formattedTakeTime())
+        assertEquals(0L, task.deadlineAtMs)
+        assertFalse(task.hasDeadline)
+        assertEquals("", task.formattedDeadline(nowMs))
+        assertFalse(task.isOverdue(nowMs))
+        assertEquals(0, task.deadlineColorLevel(nowMs))
+
+        val subs = task.orderedSubTasks
+        assertEquals("Timed Sub", subs[0].title)
+        assertTrue(subs[0].hasTakeTime)
+        assertEquals("15m", subs[0].formattedTakeTime())
+        assertEquals("Plain Sub", subs[1].title)
+        assertFalse(subs[1].hasTakeTime)
+        assertEquals("", subs[1].formattedTakeTime())
+
+        // Round-trip through JSON & merge preserves 0 (unset) values
+        val parsed = HotState.fromJson(state.toJson())
+        val merged = parsed.mergeWith(state, nowMs)
+        val mergedTask = merged.buckets.first().tasks.single()
+        assertEquals(0, mergedTask.takeTimeMinutes)
+        assertEquals(0L, mergedTask.deadlineAtMs)
+        assertEquals(0, mergedTask.subtasks.first { it.title == "Plain Sub" }.takeTimeMinutes)
+    }
+
+    @Test
+    fun orderedTasks_placesUnsetDurationAndDeadlineAfterExplicitValues() {
+        repo.addTask(title = "Unset")
+        repo.addTask(title = "Timed", takeTimeMinutes = 15)
+        repo.addTask(title = "Deadline Only", deadlineAtMs = nowMs + 86_400_000L)
+
+        val ordered = repo.loadState().buckets.first().activeTasks(nowMs).map { it.title }
+        assertEquals(listOf("Timed", "Deadline Only", "Unset"), ordered)
+    }
 }

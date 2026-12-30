@@ -3,8 +3,6 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 
-pub const DEFAULT_SUBTASK_MINUTES: u32 = 10;
-pub const DEFAULT_TASK_MINUTES: u32 = 25;
 pub const DEADLINE_HORIZON_MS: i64 = 7 * 24 * 60 * 60 * 1000; // 7 days
 pub const HISTORY_RETENTION_DAYS: i64 = 30;
 pub const HISTORY_RETENTION_MS: i64 = HISTORY_RETENTION_DAYS * 24 * 60 * 60 * 1000;
@@ -314,7 +312,7 @@ impl RunwayTimerState {
 pub struct SubTask {
     pub id: String,
     pub title: String,
-    #[serde(default = "default_subtask_minutes")]
+    #[serde(default)]
     pub take_time_minutes: u32,
     #[serde(default)]
     pub done: bool,
@@ -336,10 +334,6 @@ pub struct SubTask {
     pub md_updated_at_ms: i64,
 }
 
-fn default_subtask_minutes() -> u32 {
-    DEFAULT_SUBTASK_MINUTES
-}
-
 fn pick_field_ts(explicit: i64, fallback_a: i64, fallback_b: i64) -> i64 {
     if explicit > 0 {
         explicit
@@ -358,8 +352,16 @@ fn min_nonzero(a: i64, b: i64) -> i64 {
 }
 
 impl SubTask {
+    pub fn has_take_time(&self) -> bool {
+        self.take_time_minutes > 0
+    }
+
     pub fn formatted_take_time(&self) -> String {
-        format_minutes_label(self.take_time_minutes)
+        if self.take_time_minutes == 0 {
+            String::new()
+        } else {
+            format_minutes_label(self.take_time_minutes)
+        }
     }
 
     pub fn effective_title_ts(&self) -> i64 {
@@ -411,9 +413,9 @@ impl SubTask {
         let (take_time_minutes, take_time_updated_at_ms) = if a_time_ts > b_time_ts
             || (a_time_ts == b_time_ts && self.take_time_minutes >= other.take_time_minutes)
         {
-            (self.take_time_minutes.max(1), a_time_ts)
+            (self.take_time_minutes, a_time_ts)
         } else {
-            (other.take_time_minutes.max(1), b_time_ts)
+            (other.take_time_minutes, b_time_ts)
         };
 
         let a_done_ts = self.effective_done_ts();
@@ -478,7 +480,7 @@ pub struct TaskNote {
     pub title: String,
     #[serde(default)]
     pub description: String,
-    #[serde(default = "default_task_minutes")]
+    #[serde(default)]
     pub take_time_minutes: u32,
     #[serde(default)]
     pub manual_take_time: bool,
@@ -519,11 +521,15 @@ pub struct TaskNote {
     pub deleted_subtasks: Vec<DeletedSubTaskTombstone>,
 }
 
-fn default_task_minutes() -> u32 {
-    DEFAULT_TASK_MINUTES
-}
-
 impl TaskNote {
+    pub fn has_take_time(&self) -> bool {
+        self.take_time_minutes > 0
+    }
+
+    pub fn has_deadline(&self) -> bool {
+        self.deadline_at_ms > 0
+    }
+
     pub fn has_sub_notes(&self) -> bool {
         !self.description.trim().is_empty() || !self.subtasks.is_empty()
     }
@@ -533,7 +539,7 @@ impl TaskNote {
     }
 
     pub fn max_allowed_for_subtask(&self, exclude_subtask_id: Option<&str>) -> Option<u32> {
-        if !self.manual_take_time {
+        if !self.manual_take_time || self.take_time_minutes == 0 {
             return None;
         }
         let used: u32 = self
@@ -545,34 +551,28 @@ impl TaskNote {
         Some(self.take_time_minutes.saturating_sub(used))
     }
 
-    pub fn enforce_time_constraints(&mut self) {
-        let sum = self.total_subtasks_minutes();
-        if !self.manual_take_time && sum > self.take_time_minutes {
-            self.take_time_minutes = sum.max(1);
-        }
-    }
-
     pub fn ordered_subtasks(&self) -> Vec<SubTask> {
         let mut out = self.subtasks.clone();
-        out.sort_by(|a, b| {
-            a.done
-                .cmp(&b.done)
-                .then_with(|| a.take_time_minutes.cmp(&b.take_time_minutes))
-                .then_with(|| a.created_at_ms.cmp(&b.created_at_ms))
-                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-        });
+        sort_subtasks_in_place(&mut out);
         out
     }
 
     pub fn formatted_take_time(&self) -> String {
-        format_minutes_label(self.take_time_minutes)
+        if self.take_time_minutes == 0 {
+            String::new()
+        } else {
+            format_minutes_label(self.take_time_minutes)
+        }
     }
 
     pub fn is_overdue(&self, current_ms: i64) -> bool {
-        self.deadline_at_ms <= current_ms
+        self.deadline_at_ms > 0 && self.deadline_at_ms <= current_ms
     }
 
     pub fn formatted_deadline(&self, current_ms: i64) -> String {
+        if self.deadline_at_ms <= 0 {
+            return String::new();
+        }
         let formatted = format_timestamp_local(self.deadline_at_ms);
         if self.is_overdue(current_ms) {
             formatted
@@ -581,8 +581,11 @@ impl TaskNote {
         }
     }
 
-    /// 0.0 (far from deadline -> clear) to 1.0 (at/past deadline -> full white).
+    /// 0.0 (no deadline or far from deadline -> clear) to 1.0 (at/past deadline -> full white).
     pub fn deadline_urgency(&self, current_ms: i64) -> f32 {
+        if self.deadline_at_ms <= 0 {
+            return 0.0;
+        }
         let remaining_ms = self.deadline_at_ms - current_ms;
         if remaining_ms <= 0 {
             return 1.0;
@@ -721,7 +724,7 @@ impl TaskNote {
                 id,
                 title,
                 description,
-                take_time_minutes: take_time_minutes.max(1),
+                take_time_minutes,
                 manual_take_time,
                 deadline_at_ms,
                 created_at_ms: now,
@@ -874,7 +877,7 @@ impl TaskNote {
             id,
             title,
             description,
-            take_time_minutes: take_time_minutes.max(1),
+            take_time_minutes,
             manual_take_time,
             deadline_at_ms,
             created_at_ms: prev.created_at_ms,
@@ -927,13 +930,13 @@ impl TaskNote {
                     >= (other.take_time_minutes, other.manual_take_time))
         {
             (
-                self.take_time_minutes.max(1),
+                self.take_time_minutes,
                 self.manual_take_time,
                 a_time_ts,
             )
         } else {
             (
-                other.take_time_minutes.max(1),
+                other.take_time_minutes,
                 other.manual_take_time,
                 b_time_ts,
             )
@@ -1060,7 +1063,7 @@ impl TaskNote {
             updated_at_ms = updated_at_ms.max(ds.deleted_at_ms);
         }
 
-        let mut out = Self {
+        Self {
             id: self.id.clone(),
             title,
             description,
@@ -1085,9 +1088,7 @@ impl TaskNote {
             md_updated_at_ms,
             subtasks,
             deleted_subtasks,
-        };
-        out.enforce_time_constraints();
-        out
+        }
     }
 }
 
@@ -1131,14 +1132,34 @@ impl TaskBucket {
         pick_field_ts(self.name_updated_at_ms, self.updated_at_ms, self.created_at_ms)
     }
 
-    /// Ordered with pinned tasks first, then required time ascending, then deadline, then creation time.
+    /// Ordered with pinned tasks first, then required time ascending (unset last), then deadline (unset last), then creation time.
     pub fn ordered_tasks(&self) -> Vec<TaskNote> {
         let mut out = self.tasks.clone();
         out.sort_by(|a, b| {
+            let a_time = if a.take_time_minutes == 0 {
+                u32::MAX
+            } else {
+                a.take_time_minutes
+            };
+            let b_time = if b.take_time_minutes == 0 {
+                u32::MAX
+            } else {
+                b.take_time_minutes
+            };
+            let a_dl = if a.deadline_at_ms <= 0 {
+                i64::MAX
+            } else {
+                a.deadline_at_ms
+            };
+            let b_dl = if b.deadline_at_ms <= 0 {
+                i64::MAX
+            } else {
+                b.deadline_at_ms
+            };
             b.is_pinned
                 .cmp(&a.is_pinned)
-                .then_with(|| a.take_time_minutes.cmp(&b.take_time_minutes))
-                .then_with(|| a.deadline_at_ms.cmp(&b.deadline_at_ms))
+                .then_with(|| a_time.cmp(&b_time))
+                .then_with(|| a_dl.cmp(&b_dl))
                 .then_with(|| a.created_at_ms.cmp(&b.created_at_ms))
         });
         out
@@ -1971,7 +1992,7 @@ impl HotState {
                     task.subtasks.push(SubTask {
                         id: entry.subtask_id,
                         title: sub_title,
-                        take_time_minutes: DEFAULT_SUBTASK_MINUTES,
+                        take_time_minutes: 0,
                         done: false,
                         created_at_ms: current_ms,
                         updated_at_ms: current_ms,
@@ -1983,7 +2004,6 @@ impl HotState {
                         md_updated_at_ms: current_ms,
                     });
                     sort_subtasks_in_place(&mut task.subtasks);
-                    task.enforce_time_constraints();
                 }
             }
             self.deleted_buckets.retain(|db| db.id != b_id);
@@ -2015,9 +2035,9 @@ impl HotState {
             id: new_id("task"),
             title: fallback_title,
             description: String::new(),
-            take_time_minutes: DEFAULT_TASK_MINUTES,
+            take_time_minutes: 0,
             manual_take_time: false,
-            deadline_at_ms: current_ms + DEADLINE_HORIZON_MS,
+            deadline_at_ms: 0,
             created_at_ms: current_ms,
             updated_at_ms: current_ms,
             title_updated_at_ms: current_ms,
@@ -2537,11 +2557,21 @@ pub fn format_date_time_inputs(ms: i64) -> (String, String) {
 
 pub fn sort_subtasks_in_place(subtasks: &mut [SubTask]) {
     subtasks.sort_by(|a, b| {
+        let a_time = if a.take_time_minutes == 0 {
+            u32::MAX
+        } else {
+            a.take_time_minutes
+        };
+        let b_time = if b.take_time_minutes == 0 {
+            u32::MAX
+        } else {
+            b.take_time_minutes
+        };
         a.done
             .cmp(&b.done)
-            .then_with(|| a.take_time_minutes.cmp(&b.take_time_minutes))
+            .then_with(|| a_time.cmp(&b_time))
             .then_with(|| a.created_at_ms.cmp(&b.created_at_ms))
-            .then_with(|| Ordering::Equal)
+            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
     });
 }
 
@@ -2630,14 +2660,59 @@ mod tests {
     }
 
     #[test]
-    fn auto_expand_main_time_when_not_manual() {
-        let mut task = sample_task("t1", "Main", 10, 5000);
-        task.subtasks = vec![
-            sample_sub("s1", "A", 15, false, 1),
-            sample_sub("s2", "B", 15, false, 2),
-        ];
-        task.enforce_time_constraints();
-        assert_eq!(task.take_time_minutes, 30);
+    fn unset_duration_and_deadline_stay_empty_and_not_auto_calculated() {
+        let now = 1_764_579_600_000i64;
+        let sub_a = sample_sub("s1", "A", 15, false, 1);
+        let sub_b = sample_sub("s2", "B", 0, false, 2);
+        let task = TaskNote::from_edit(
+            None,
+            "t1".into(),
+            "Main".into(),
+            String::new(),
+            0,
+            false,
+            0,
+            false,
+            false,
+            false,
+            vec![sub_a, sub_b],
+            now,
+        );
+
+        assert_eq!(task.take_time_minutes, 0);
+        assert!(!task.has_take_time());
+        assert_eq!(task.formatted_take_time(), "");
+        assert_eq!(task.deadline_at_ms, 0);
+        assert!(!task.has_deadline());
+        assert_eq!(task.formatted_deadline(now), "");
+        assert!(!task.is_overdue(now));
+        assert_eq!(task.deadline_color_level(now), 0);
+
+        let ordered_subs = task.ordered_subtasks();
+        assert_eq!(ordered_subs[0].id, "s1");
+        assert!(ordered_subs[0].has_take_time());
+        assert_eq!(ordered_subs[1].id, "s2");
+        assert!(!ordered_subs[1].has_take_time());
+        assert_eq!(ordered_subs[1].formatted_take_time(), "");
+
+        // Merging must not re-attach a duration or overwrite cleared 0 values
+        let merged = task.merge_fields_with(&task, now);
+        assert_eq!(merged.take_time_minutes, 0);
+        assert_eq!(merged.deadline_at_ms, 0);
+        assert_eq!(merged.subtasks.iter().find(|s| s.id == "s2").unwrap().take_time_minutes, 0);
+    }
+
+    #[test]
+    fn bucket_sorts_unset_duration_and_deadline_after_explicit_values() {
+        let now = 1_764_579_600_000i64;
+        let mut bucket = TaskBucket::default_bucket();
+        bucket.tasks.push(sample_task("unset", "No details", 0, 0));
+        bucket.tasks.push(sample_task("timed", "Timed", 15, 0));
+        bucket.tasks.push(sample_task("dl_only", "Deadline only", 0, now + 86_400_000));
+
+        let active = bucket.active_tasks(now);
+        let ordered_ids: Vec<&str> = active.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ordered_ids, vec!["timed", "dl_only", "unset"]);
     }
 
     #[test]

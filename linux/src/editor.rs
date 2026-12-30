@@ -3,7 +3,7 @@ use crate::icons::{
 };
 use crate::models::{
     format_minutes_label, new_id, now_ms, sort_subtasks_in_place, SubTask, TaskBucket, TaskNote,
-    DEFAULT_SUBTASK_MINUTES, DEFAULT_TASK_MINUTES, TAKE_TIME_PRESETS,
+    TAKE_TIME_PRESETS,
 };
 use crate::popup::PopupHost;
 use chrono::{Datelike, Local, NaiveDate, TimeZone, Timelike};
@@ -31,6 +31,31 @@ struct EditorSnapshot {
     deadline_ms: i64,
 }
 
+fn format_duration_option(minutes: u32) -> String {
+    if minutes == 0 {
+        "None".to_string()
+    } else {
+        format_minutes_label(minutes)
+    }
+}
+
+fn default_deadline_seed_ms() -> i64 {
+    let now = Local::now();
+    let candidate = now
+        .date_naive()
+        .and_hms_opt(18, 0, 0)
+        .and_then(|ndt| Local.from_local_datetime(&ndt).single());
+    let target = match candidate {
+        Some(today_6pm) if today_6pm > now => today_6pm,
+        _ => (now + chrono::Duration::days(1))
+            .date_naive()
+            .and_hms_opt(18, 0, 0)
+            .and_then(|ndt| Local.from_local_datetime(&ndt).single())
+            .unwrap_or(now),
+    };
+    target.timestamp_millis()
+}
+
 pub fn open_task_editor(
     popup_host: &PopupHost,
     buckets: &[TaskBucket],
@@ -41,22 +66,14 @@ pub fn open_task_editor(
 ) {
     let is_edit = existing.is_some();
 
-    // Default deadline matches Android: tomorrow at 6:00 PM
-    let default_deadline_dt = {
-        let tomorrow = Local::now() + chrono::Duration::days(1);
-        tomorrow
-            .date_naive()
-            .and_hms_opt(18, 0, 0)
-            .and_then(|ndt| Local.from_local_datetime(&ndt).single())
-            .unwrap_or_else(Local::now)
-    };
     let initial_deadline_ms = existing
         .as_ref()
         .filter(|t| t.deadline_at_ms > 0)
         .map(|t| t.deadline_at_ms)
-        .unwrap_or_else(|| default_deadline_dt.timestamp_millis());
+        .unwrap_or(0);
 
     let deadline_ms = Rc::new(RefCell::new(initial_deadline_ms));
+    let suppress_deadline_signal = Rc::new(RefCell::new(false));
     let draft_subtasks: Rc<RefCell<Vec<SubTask>>> = Rc::new(RefCell::new(
         existing
             .as_ref()
@@ -67,21 +84,13 @@ pub fn open_task_editor(
     let initial_minutes = existing
         .as_ref()
         .map(|t| t.take_time_minutes)
-        .unwrap_or(DEFAULT_TASK_MINUTES);
-    let initial_manual = match &existing {
-        Some(t) => {
-            if t.subtasks.is_empty() {
-                t.take_time_minutes != DEFAULT_TASK_MINUTES
-            } else {
-                t.take_time_minutes > t.total_subtasks_minutes()
-            }
-        }
-        None => false,
-    };
+        .unwrap_or(0);
+    let initial_manual = initial_minutes > 0;
 
     let main_time_options: Rc<RefCell<Vec<u32>>> = Rc::new(RefCell::new({
-        let mut opts = TAKE_TIME_PRESETS.to_vec();
-        if !opts.contains(&initial_minutes) {
+        let mut opts = vec![0];
+        opts.extend_from_slice(TAKE_TIME_PRESETS);
+        if initial_minutes > 0 && !opts.contains(&initial_minutes) {
             opts.push(initial_minutes);
             opts.sort_unstable();
         }
@@ -165,7 +174,7 @@ pub fn open_task_editor(
     }
 
     let make_time_list = |opts: &[u32]| -> StringList {
-        let labels: Vec<String> = opts.iter().map(|&m| format_minutes_label(m)).collect();
+        let labels: Vec<String> = opts.iter().map(|&m| format_duration_option(m)).collect();
         let refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
         StringList::new(&refs)
     };
@@ -226,16 +235,16 @@ pub fn open_task_editor(
     sub_title_entry.set_placeholder_text(Some("Add subtask..."));
     sub_title_entry.set_hexpand(true);
 
-    let sub_time_options = Rc::new(RefCell::new(TAKE_TIME_PRESETS.to_vec()));
+    let sub_time_options = Rc::new(RefCell::new({
+        let mut opts = vec![0];
+        opts.extend_from_slice(TAKE_TIME_PRESETS);
+        opts
+    }));
     let sub_time_dropdown = DropDown::new(
         Some(make_time_list(&sub_time_options.borrow())),
         None::<gtk4::Expression>,
     );
-    let default_sub_idx = TAKE_TIME_PRESETS
-        .iter()
-        .position(|&m| m == DEFAULT_SUBTASK_MINUTES)
-        .unwrap_or(1) as u32;
-    sub_time_dropdown.set_selected(default_sub_idx);
+    sub_time_dropdown.set_selected(0);
 
     let add_sub_btn = fixed_icon_button("ram-add-symbolic", 17, 32, "Add subtask");
     add_sub_btn.add_css_class("bucket-icon-btn");
@@ -250,20 +259,24 @@ pub fn open_task_editor(
     root.append(&add_sub_row);
 
     // 6. Deadline section
-    let deadline_hdr = Label::new(Some("Deadline (last date & time · blue intensity)"));
+    let deadline_hdr = Label::new(Some("Deadline (optional)"));
     deadline_hdr.add_css_class("muted-label");
     deadline_hdr.set_halign(Align::Start);
     root.append(&deadline_hdr);
 
     let deadline_btn_row = GtkBox::new(Orientation::Horizontal, 8);
-    let date_btn = icon_text_button("ram-calendar-symbolic", "", 14);
+    let date_btn = icon_text_button("ram-calendar-symbolic", "Set date", 14);
     date_btn.add_css_class("pill-btn");
     date_btn.set_hexpand(true);
-    let time_btn = icon_text_button("ram-clock-symbolic", "", 14);
+    let time_btn = icon_text_button("ram-clock-symbolic", "Set time", 14);
     time_btn.add_css_class("pill-btn");
     time_btn.set_hexpand(true);
+    let clear_deadline_btn = fixed_icon_button("ram-close-symbolic", 16, 36, "Clear deadline");
+    clear_deadline_btn.add_css_class("bucket-danger-btn");
+    clear_deadline_btn.set_visible(initial_deadline_ms > 0);
     deadline_btn_row.append(&date_btn);
     deadline_btn_row.append(&time_btn);
+    deadline_btn_row.append(&clear_deadline_btn);
     root.append(&deadline_btn_row);
 
     // Quick deadline preset chips (+1h, +3h, +1d, +3d, +7d)
@@ -310,14 +323,36 @@ pub fn open_task_editor(
     // Sync deadline button labels & inline pickers
     let update_deadline_ui: Rc<dyn Fn(bool)> = {
         let deadline_ms = deadline_ms.clone();
+        let suppress_deadline_signal = suppress_deadline_signal.clone();
         let date_btn = date_btn.clone();
         let time_btn = time_btn.clone();
+        let clear_deadline_btn = clear_deadline_btn.clone();
         let calendar = calendar.clone();
         let hour_spin = hour_spin.clone();
         let min_spin = min_spin.clone();
 
         Rc::new(move |sync_widgets: bool| {
             let ms = *deadline_ms.borrow();
+            if ms <= 0 {
+                update_icon_text_button(&date_btn, "ram-calendar-symbolic", "Set date");
+                update_icon_text_button(&time_btn, "ram-clock-symbolic", "Set time");
+                clear_deadline_btn.set_visible(false);
+                if sync_widgets {
+                    let seed = default_deadline_seed_ms();
+                    let dt = Local
+                        .timestamp_millis_opt(seed)
+                        .single()
+                        .unwrap_or_else(Local::now);
+                    *suppress_deadline_signal.borrow_mut() = true;
+                    calendar.set_year(dt.year());
+                    calendar.set_month(dt.month0() as i32);
+                    calendar.set_day(dt.day() as i32);
+                    hour_spin.set_value(dt.hour() as f64);
+                    min_spin.set_value(dt.minute() as f64);
+                    *suppress_deadline_signal.borrow_mut() = false;
+                }
+                return;
+            }
             let dt = Local
                 .timestamp_millis_opt(ms)
                 .single()
@@ -332,16 +367,34 @@ pub fn open_task_editor(
                 "ram-clock-symbolic",
                 &dt.format("%-I:%M %p").to_string(),
             );
+            clear_deadline_btn.set_visible(true);
             if sync_widgets {
+                *suppress_deadline_signal.borrow_mut() = true;
                 calendar.set_year(dt.year());
                 calendar.set_month(dt.month0() as i32);
                 calendar.set_day(dt.day() as i32);
                 hour_spin.set_value(dt.hour() as f64);
                 min_spin.set_value(dt.minute() as f64);
+                *suppress_deadline_signal.borrow_mut() = false;
             }
         })
     };
     update_deadline_ui(true);
+
+    {
+        let deadline_ms = deadline_ms.clone();
+        let picker_container = picker_container.clone();
+        let calendar = calendar.clone();
+        let time_picker_box = time_picker_box.clone();
+        let update_deadline_ui = update_deadline_ui.clone();
+        clear_deadline_btn.connect_clicked(move |_| {
+            *deadline_ms.borrow_mut() = 0;
+            picker_container.set_visible(false);
+            calendar.set_visible(false);
+            time_picker_box.set_visible(false);
+            update_deadline_ui(true);
+        });
+    }
 
     // Wire quick deadline chips
     let mut chip_child = quick_row.first_child();
@@ -362,22 +415,34 @@ pub fn open_task_editor(
 
     // Wire inline calendar / time toggles
     {
+        let deadline_ms = deadline_ms.clone();
         let picker_container = picker_container.clone();
         let calendar = calendar.clone();
         let time_picker_box = time_picker_box.clone();
+        let update_deadline_ui = update_deadline_ui.clone();
         date_btn.connect_clicked(move |_| {
             let show = !calendar.is_visible();
+            if show && *deadline_ms.borrow() <= 0 {
+                *deadline_ms.borrow_mut() = default_deadline_seed_ms();
+                update_deadline_ui(true);
+            }
             picker_container.set_visible(show);
             calendar.set_visible(show);
             time_picker_box.set_visible(false);
         });
     }
     {
+        let deadline_ms = deadline_ms.clone();
         let picker_container = picker_container.clone();
         let calendar = calendar.clone();
         let time_picker_box = time_picker_box.clone();
+        let update_deadline_ui = update_deadline_ui.clone();
         time_btn.connect_clicked(move |_| {
             let show = !time_picker_box.is_visible();
+            if show && *deadline_ms.borrow() <= 0 {
+                *deadline_ms.borrow_mut() = default_deadline_seed_ms();
+                update_deadline_ui(true);
+            }
             picker_container.set_visible(show);
             time_picker_box.set_visible(show);
             calendar.set_visible(false);
@@ -385,10 +450,20 @@ pub fn open_task_editor(
     }
     {
         let deadline_ms = deadline_ms.clone();
+        let suppress_deadline_signal = suppress_deadline_signal.clone();
         let update_deadline_ui = update_deadline_ui.clone();
         calendar.connect_day_selected(move |cal| {
+            if *suppress_deadline_signal.borrow() {
+                return;
+            }
+            let base_ms = *deadline_ms.borrow();
+            let cur_ms = if base_ms > 0 {
+                base_ms
+            } else {
+                default_deadline_seed_ms()
+            };
             let cur = Local
-                .timestamp_millis_opt(*deadline_ms.borrow())
+                .timestamp_millis_opt(cur_ms)
                 .single()
                 .unwrap_or_else(Local::now);
             if let Some(nd) = NaiveDate::from_ymd_opt(
@@ -408,12 +483,22 @@ pub fn open_task_editor(
     }
     for spin in [&hour_spin, &min_spin] {
         let deadline_ms = deadline_ms.clone();
+        let suppress_deadline_signal = suppress_deadline_signal.clone();
         let hour_spin = hour_spin.clone();
         let min_spin = min_spin.clone();
         let update_deadline_ui = update_deadline_ui.clone();
         spin.connect_value_changed(move |_| {
+            if *suppress_deadline_signal.borrow() {
+                return;
+            }
+            let base_ms = *deadline_ms.borrow();
+            let cur_ms = if base_ms > 0 {
+                base_ms
+            } else {
+                default_deadline_seed_ms()
+            };
             let cur = Local
-                .timestamp_millis_opt(*deadline_ms.borrow())
+                .timestamp_millis_opt(cur_ms)
                 .single()
                 .unwrap_or_else(Local::now);
             if let Some(dt) = cur
@@ -433,10 +518,7 @@ pub fn open_task_editor(
         let main_time_options = main_time_options.clone();
         move || -> u32 {
             let idx = take_time_dropdown.selected() as usize;
-            *main_time_options
-                .borrow()
-                .get(idx)
-                .unwrap_or(&DEFAULT_TASK_MINUTES)
+            *main_time_options.borrow().get(idx).unwrap_or(&0)
         }
     };
 
@@ -448,22 +530,13 @@ pub fn open_task_editor(
         let draft_subtasks = draft_subtasks.clone();
         let editing_subtask_id = editing_subtask_id.clone();
         let preferred_sub_minutes = preferred_sub_minutes.clone();
-        let main_time_options = main_time_options.clone();
         let last_valid_main = last_valid_main.clone();
-        let suppress_main_signal = suppress_main_signal.clone();
-        let take_time_dropdown = take_time_dropdown.clone();
         let sub_time_options = sub_time_options.clone();
         let sub_time_dropdown = sub_time_dropdown.clone();
         let sub_title_entry = sub_title_entry.clone();
-        let add_sub_btn = add_sub_btn.clone();
 
         Rc::new(move || {
             let active_edit_id = editing_subtask_id.borrow().clone();
-            let subs_sum: u32 = draft_subtasks
-                .borrow()
-                .iter()
-                .map(|s| s.take_time_minutes)
-                .sum();
             let other_subs_sum: u32 = draft_subtasks
                 .borrow()
                 .iter()
@@ -471,32 +544,13 @@ pub fn open_task_editor(
                 .map(|s| s.take_time_minutes)
                 .sum();
 
-            if !*is_main_manual.borrow() {
-                let target = if subs_sum > 0 {
-                    subs_sum.max(DEFAULT_TASK_MINUTES)
-                } else {
-                    DEFAULT_TASK_MINUTES
-                };
-                let mut opts = TAKE_TIME_PRESETS.to_vec();
-                if !opts.contains(&target) {
-                    opts.push(target);
-                    opts.sort_unstable();
-                }
-                *main_time_options.borrow_mut() = opts.clone();
-                *last_valid_main.borrow_mut() = target;
-
-                *suppress_main_signal.borrow_mut() = true;
-                take_time_dropdown.set_model(Some(&make_time_list(&opts)));
-                let idx = opts.iter().position(|&m| m == target).unwrap_or(0) as u32;
-                take_time_dropdown.set_selected(idx);
-                *suppress_main_signal.borrow_mut() = false;
-            }
-
             let main_mins = *last_valid_main.borrow();
+            let has_main_limit = *is_main_manual.borrow() && main_mins > 0;
             let remaining = main_mins.saturating_sub(other_subs_sum);
             let preferred = preferred_sub_minutes.borrow_mut().take();
             let base_opts = {
-                let mut opts = TAKE_TIME_PRESETS.to_vec();
+                let mut opts = vec![0];
+                opts.extend_from_slice(TAKE_TIME_PRESETS);
                 if let Some(pref) = preferred {
                     if pref > 0 && !opts.contains(&pref) {
                         opts.push(pref);
@@ -505,35 +559,28 @@ pub fn open_task_editor(
                 }
                 opts
             };
-            let allowed: Vec<u32> = if *is_main_manual.borrow() {
-                let filtered: Vec<u32> = base_opts
+            let allowed: Vec<u32> = if has_main_limit {
+                base_opts
                     .into_iter()
-                    .filter(|&m| m <= remaining)
-                    .collect();
-                if filtered.is_empty() {
-                    vec![0]
-                } else {
-                    filtered
-                }
+                    .filter(|&m| m == 0 || m <= remaining)
+                    .collect()
             } else {
                 base_opts
             };
 
-            let max_reached = *is_main_manual.borrow() && allowed == vec![0];
-            sub_time_dropdown.set_sensitive(!max_reached);
-            add_sub_btn.set_sensitive(!max_reached);
+            sub_time_dropdown.set_sensitive(true);
             if active_edit_id.is_some() {
-                if *is_main_manual.borrow() {
+                if has_main_limit {
                     sub_title_entry.set_placeholder_text(Some(&format!(
                         "Edit subtask ({} max)...",
-                        format_minutes_label(remaining)
+                        format_duration_option(remaining)
                     )));
                 } else {
                     sub_title_entry.set_placeholder_text(Some("Edit subtask..."));
                 }
-            } else if max_reached {
-                sub_title_entry.set_placeholder_text(Some("Max main time reached"));
-            } else if *is_main_manual.borrow() {
+            } else if has_main_limit && remaining == 0 {
+                sub_title_entry.set_placeholder_text(Some("Add subtask (0m left · None only)..."));
+            } else if has_main_limit {
                 sub_title_entry.set_placeholder_text(Some(&format!(
                     "Add subtask ({} left)...",
                     format_minutes_label(remaining)
@@ -545,22 +592,15 @@ pub fn open_task_editor(
             *sub_time_options.borrow_mut() = allowed.clone();
             let labels: Vec<String> = allowed
                 .iter()
-                .map(|&m| {
-                    if m == 0 {
-                        "0m".to_string()
-                    } else {
-                        format_minutes_label(m)
-                    }
-                })
+                .map(|&m| format_duration_option(m))
                 .collect();
             let refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
             sub_time_dropdown.set_model(Some(&StringList::new(&refs)));
-            let target_mins = preferred.unwrap_or(DEFAULT_SUBTASK_MINUTES);
+            let target_mins = preferred.unwrap_or(0);
             let idx = allowed
                 .iter()
                 .position(|&m| m == target_mins)
-                .or_else(|| allowed.iter().position(|&m| m == DEFAULT_SUBTASK_MINUTES))
-                .unwrap_or(allowed.len().saturating_sub(1)) as u32;
+                .unwrap_or(0) as u32;
             sub_time_dropdown.set_selected(idx);
         })
     };
@@ -651,9 +691,6 @@ pub fn open_task_editor(
                 lbl.set_halign(Align::Start);
                 lbl.set_xalign(0.0);
 
-                let badge = Label::new(Some(&sub.formatted_take_time()));
-                badge.add_css_class("time-badge");
-
                 let edit_btn = fixed_icon_button("ram-edit-symbolic", 16, 28, "Edit subtask");
                 edit_btn.add_css_class("icon-btn");
                 {
@@ -689,7 +726,11 @@ pub fn open_task_editor(
                 });
 
                 row.append(&lbl);
-                row.append(&badge);
+                if sub.has_take_time() {
+                    let badge = Label::new(Some(&sub.formatted_take_time()));
+                    badge.add_css_class("time-badge");
+                    row.append(&badge);
+                }
                 row.append(&edit_btn);
                 row.append(&del_btn);
                 subtasks_list.append(&row);
@@ -727,13 +768,13 @@ pub fn open_task_editor(
             let chosen = *main_time_options
                 .borrow()
                 .get(dd.selected() as usize)
-                .unwrap_or(&DEFAULT_TASK_MINUTES);
+                .unwrap_or(&0);
             let subs_sum: u32 = draft_subtasks
                 .borrow()
                 .iter()
                 .map(|s| s.take_time_minutes)
                 .sum();
-            if subs_sum > 0 && chosen < subs_sum {
+            if chosen > 0 && subs_sum > 0 && chosen < subs_sum {
                 error_lbl.set_text(&format!(
                     "Main task time cannot be less than subtasks total ({})",
                     format_minutes_label(subs_sum)
@@ -751,7 +792,7 @@ pub fn open_task_editor(
                 return;
             }
             error_lbl.set_visible(false);
-            *is_main_manual.borrow_mut() = true;
+            *is_main_manual.borrow_mut() = chosen > 0;
             *last_valid_main.borrow_mut() = chosen;
             sync_constraints();
         });
@@ -785,7 +826,7 @@ pub fn open_task_editor(
             let chosen_mins = *sub_time_options
                 .borrow()
                 .get(sub_time_dropdown.selected() as usize)
-                .unwrap_or(&DEFAULT_SUBTASK_MINUTES);
+                .unwrap_or(&0);
             let current_sum: u32 = draft_subtasks
                 .borrow()
                 .iter()
@@ -794,7 +835,10 @@ pub fn open_task_editor(
                 .sum();
             let main_mins = selected_main_minutes();
 
-            if *is_main_manual.borrow() && (chosen_mins == 0 || current_sum + chosen_mins > main_mins)
+            if *is_main_manual.borrow()
+                && main_mins > 0
+                && chosen_mins > 0
+                && current_sum + chosen_mins > main_mins
             {
                 let remaining = main_mins.saturating_sub(current_sum);
                 error_lbl.set_text(&format!(
@@ -812,7 +856,7 @@ pub fn open_task_editor(
                 if let Some(edit_id) = active_edit_id {
                     if let Some(target) = subs.iter_mut().find(|s| s.id == edit_id) {
                         target.title = title;
-                        target.take_time_minutes = chosen_mins.max(1);
+                        target.take_time_minutes = chosen_mins;
                         target.updated_at_ms = now_ms();
                     }
                     *editing_subtask_id.borrow_mut() = None;
@@ -822,7 +866,7 @@ pub fn open_task_editor(
                     subs.push(SubTask {
                         id: new_id("sub"),
                         title,
-                        take_time_minutes: chosen_mins.max(1),
+                        take_time_minutes: chosen_mins,
                         done: false,
                         created_at_ms: now_ms(),
                         ..Default::default()
@@ -890,10 +934,7 @@ pub fn open_task_editor(
         let sub_time_options = sub_time_options.clone();
         move || -> u32 {
             let idx = sub_time_dropdown.selected() as usize;
-            *sub_time_options
-                .borrow()
-                .get(idx)
-                .unwrap_or(&DEFAULT_SUBTASK_MINUTES)
+            *sub_time_options.borrow().get(idx).unwrap_or(&0)
         }
     };
 
