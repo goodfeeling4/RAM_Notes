@@ -1324,4 +1324,31 @@ class RamNotesRepositoryTest {
         assertEquals(2, autoSyncCalls)
         assertEquals(1, timerMutatedCalls)
     }
+
+    @Test
+    fun overdueTasks_removedFromActiveBucket_andFormattedWithoutOverdueOrDueTag() {
+        val upcomingDeadline = nowMs + 86_400_000L
+        val pastDeadline = nowMs - 60_000L
+
+        repo.addTask("Upcoming", takeTimeMinutes = 20, deadlineAtMs = upcomingDeadline)
+        val state = repo.addTask("Late", takeTimeMinutes = 10, deadlineAtMs = pastDeadline)
+
+        val bucket = state.buckets.first()
+        val active = bucket.activeTasks(nowMs)
+        val overdue = bucket.overdueTasks(nowMs)
+
+        assertEquals(listOf("Upcoming"), active.map { it.title })
+        assertEquals(listOf("Late"), overdue.map { it.title })
+
+        val upcomingTask = active.first()
+        val overdueTask = overdue.first()
+        assertFalse(upcomingTask.isOverdue(nowMs))
+        assertTrue(overdueTask.isOverdue(nowMs))
+
+        val upcomingLabel = upcomingTask.formattedDeadline(nowMs)
+        val overdueLabel = overdueTask.formattedDeadline(nowMs)
+        assertTrue("Expected 'Due ...', got: $upcomingLabel", upcomingLabel.startsWith("Due "))
+        assertFalse("Expected no 'Overdue' tag, got: $overdueLabel", overdueLabel.contains("Overdue"))
+        assertFalse("Expected no 'Due ' prefix on overdue task, got: $overdueLabel", overdueLabel.startsWith("Due "))
+    }
 }

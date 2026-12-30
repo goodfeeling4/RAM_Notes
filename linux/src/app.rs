@@ -26,6 +26,13 @@ struct ActiveBucketDrag {
     bucket_id: String,
 }
 
+struct OverduePopupState {
+    bucket_id: String,
+    window: Window,
+    badge_lbl: Label,
+    list_box: GtkBox,
+}
+
 struct AppCtx {
     state: Rc<RefCell<HotState>>,
     data_dir: PathBuf,
@@ -44,6 +51,7 @@ struct AppCtx {
     history_btn: Button,
     theme_btn: Button,
     timer_handle: TimerWindowHandle,
+    overdue_popup: Rc<RefCell<Option<OverduePopupState>>>,
 }
 
 pub fn run(start_timer_only: bool) {
@@ -249,6 +257,7 @@ pub fn run(start_timer_only: bool) {
             history_btn: history_btn.clone(),
             theme_btn: theme_btn.clone(),
             timer_handle,
+            overdue_popup: Rc::new(RefCell::new(None)),
         });
 
         // Gap-free live bucket drag-and-drop reordering across the entire buckets viewport.
@@ -530,11 +539,11 @@ pub fn run(start_timer_only: bool) {
         {
             let ctx = ctx.clone();
             let win_weak = main_window.downgrade();
-            let snapshot_levels = |st: &HotState, ts: i64| -> Vec<(String, u8)> {
+            let snapshot_levels = |st: &HotState, ts: i64| -> Vec<(String, u8, bool)> {
                 st.buckets
                     .iter()
                     .flat_map(|b| b.tasks.iter())
-                    .map(|t| (t.id.clone(), t.deadline_color_level(ts)))
+                    .map(|t| (t.id.clone(), t.deadline_color_level(ts), t.is_overdue(ts)))
                     .collect()
             };
             let last_levels = Rc::new(RefCell::new(snapshot_levels(&ctx.state.borrow(), now_ms())));
@@ -603,6 +612,7 @@ fn render(ctx: &Rc<AppCtx>) {
         ctx.content_stack.set_visible_child_name("buckets");
         render_buckets_view(ctx);
     }
+    refresh_overdue_popup(ctx);
 }
 
 fn render_buckets_view(ctx: &Rc<AppCtx>) {
@@ -830,14 +840,20 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
             .build();
         let list_box = GtkBox::new(Orientation::Vertical, 8);
 
-        let ordered = bucket.ordered_tasks();
-        if ordered.is_empty() {
-            let empty = Label::new(Some("No tasks yet · Click + to add"));
+        let active_tasks = bucket.active_tasks(current_ms);
+        let overdue_count = bucket.overdue_tasks(current_ms).len();
+        if active_tasks.is_empty() {
+            let empty_msg = if overdue_count > 0 {
+                format!("No upcoming tasks · {overdue_count} overdue")
+            } else {
+                "No tasks yet · Click + to add".to_string()
+            };
+            let empty = Label::new(Some(&empty_msg));
             empty.add_css_class("muted-label");
             empty.set_margin_top(24);
             list_box.append(&empty);
         } else {
-            for task in ordered {
+            for task in active_tasks {
                 let task_card = build_task_card(
                     ctx,
                     &task,
@@ -852,6 +868,37 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
 
         list_scroll.set_child(Some(&list_box));
         card.append(&list_scroll);
+
+        let bottom_row = GtkBox::new(Orientation::Horizontal, 6);
+        bottom_row.set_halign(Align::Start);
+        let overdue_btn = if overdue_count > 0 {
+            let btn = icon_text_button("ram-clock-symbolic", &overdue_count.to_string(), 14);
+            btn.add_css_class("overdue-pill-btn");
+            btn.set_tooltip_text(Some(&format!(
+                "Show {overdue_count} overdue tasks in {}",
+                bucket.name
+            )));
+            btn
+        } else {
+            let btn = fixed_icon_button(
+                "ram-clock-symbolic",
+                15,
+                30,
+                &format!("No overdue tasks in {}", bucket.name),
+            );
+            btn.add_css_class("overdue-pill-btn-muted");
+            btn
+        };
+        {
+            let ctx_c = ctx.clone();
+            let b_id = bucket.id.clone();
+            overdue_btn.connect_clicked(move |_| {
+                open_overdue_popup(&ctx_c, &b_id);
+            });
+        }
+        bottom_row.append(&overdue_btn);
+        card.append(&bottom_row);
+
         ctx.buckets_row.append(&card);
     }
 
@@ -875,6 +922,169 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
             ctx.pending_scroll_bucket_idx.set(None);
         }
     }
+}
+
+fn active_parent_window(ctx: &Rc<AppCtx>) -> Window {
+    ctx.overdue_popup
+        .borrow()
+        .as_ref()
+        .map(|p| p.window.clone())
+        .unwrap_or_else(|| ctx.main_window.clone().upcast())
+}
+
+fn refresh_overdue_popup(ctx: &Rc<AppCtx>) {
+    let popup_snap = ctx.overdue_popup.borrow().as_ref().map(|p| {
+        (
+            p.bucket_id.clone(),
+            p.window.clone(),
+            p.badge_lbl.clone(),
+            p.list_box.clone(),
+        )
+    });
+    let Some((bucket_id, window, badge_lbl, list_box)) = popup_snap else {
+        return;
+    };
+
+    let current_ms = now_ms();
+    let bucket_opt = {
+        let st = ctx.state.borrow();
+        st.buckets.iter().find(|b| b.id == bucket_id).cloned()
+    };
+
+    while let Some(child) = list_box.first_child() {
+        list_box.remove(&child);
+    }
+
+    let Some(bucket) = bucket_opt else {
+        badge_lbl.set_text("Overdue");
+        let empty = Label::new(Some("Bucket no longer exists."));
+        empty.add_css_class("muted-label");
+        empty.set_margin_top(24);
+        list_box.append(&empty);
+        return;
+    };
+
+    let overdue = bucket.overdue_tasks(current_ms);
+    window.set_title(Some(&format!("Overdue · {}", bucket.name)));
+    if overdue.is_empty() {
+        badge_lbl.set_text("Overdue");
+        let empty = Label::new(Some(&format!("No overdue tasks in \"{}\".", bucket.name)));
+        empty.add_css_class("muted-label");
+        empty.set_margin_top(24);
+        list_box.append(&empty);
+    } else {
+        badge_lbl.set_text(&format!("Overdue ({})", overdue.len()));
+        for task in overdue {
+            let task_card = build_task_card(
+                ctx,
+                &task,
+                TaskCardMode::Active {
+                    bucket_id: bucket.id.clone(),
+                },
+                current_ms,
+            );
+            list_box.append(&task_card);
+        }
+    }
+}
+
+fn open_overdue_popup(ctx: &Rc<AppCtx>, bucket_id: &str) {
+    if let Some(prev) = ctx.overdue_popup.borrow_mut().take() {
+        prev.window.close();
+    }
+
+    let bucket_name = ctx
+        .state
+        .borrow()
+        .buckets
+        .iter()
+        .find(|b| b.id == bucket_id)
+        .map(|b| b.name.clone())
+        .unwrap_or_else(|| TaskBucket::DEFAULT_NAME.to_string());
+
+    let win = Window::builder()
+        .transient_for(&ctx.main_window)
+        .modal(true)
+        .title(&format!("Overdue · {bucket_name}"))
+        .default_width(430)
+        .default_height(500)
+        .build();
+
+    let root = GtkBox::new(Orientation::Vertical, 10);
+    root.add_css_class("app-root");
+    root.set_margin_top(14);
+    root.set_margin_bottom(14);
+    root.set_margin_start(14);
+    root.set_margin_end(14);
+
+    let header = GtkBox::new(Orientation::Horizontal, 8);
+    let badge_lbl = Label::new(Some("Overdue"));
+    badge_lbl.add_css_class("overdue-badge-pill");
+
+    let title_lbl = Label::new(Some(&bucket_name));
+    title_lbl.add_css_class("app-title");
+    title_lbl.set_hexpand(true);
+    title_lbl.set_halign(Align::Start);
+    title_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+
+    let close_btn = fixed_icon_button("ram-close-symbolic", 16, 30, "Close");
+    close_btn.add_css_class("bucket-icon-btn");
+    {
+        let win_c = win.clone();
+        close_btn.connect_clicked(move |_| {
+            win_c.close();
+        });
+    }
+
+    header.append(&badge_lbl);
+    header.append(&title_lbl);
+    header.append(&close_btn);
+    root.append(&header);
+
+    let scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(PolicyType::Never)
+        .vscrollbar_policy(PolicyType::Automatic)
+        .vexpand(true)
+        .build();
+    let list_box = GtkBox::new(Orientation::Vertical, 8);
+    scroll.set_child(Some(&list_box));
+    root.append(&scroll);
+
+    let key_ctrl = gtk4::EventControllerKey::new();
+    {
+        let win_c = win.clone();
+        key_ctrl.connect_key_pressed(move |_, key, _, _| {
+            if key == gtk4::gdk::Key::Escape {
+                win_c.close();
+                return gtk4::glib::Propagation::Stop;
+            }
+            gtk4::glib::Propagation::Proceed
+        });
+    }
+    win.add_controller(key_ctrl);
+
+    {
+        let popup_slot = ctx.overdue_popup.clone();
+        let target_b_id = bucket_id.to_string();
+        win.connect_close_request(move |_| {
+            let mut guard = popup_slot.borrow_mut();
+            if guard.as_ref().map(|p| p.bucket_id.as_str()) == Some(target_b_id.as_str()) {
+                *guard = None;
+            }
+            gtk4::glib::Propagation::Proceed
+        });
+    }
+
+    *ctx.overdue_popup.borrow_mut() = Some(OverduePopupState {
+        bucket_id: bucket_id.to_string(),
+        window: win.clone(),
+        badge_lbl,
+        list_box,
+    });
+
+    win.set_child(Some(&root));
+    refresh_overdue_popup(ctx);
+    win.present();
 }
 
 enum TaskCardMode {
@@ -1016,7 +1226,7 @@ fn build_task_card(
             TaskCardMode::Active { bucket_id } => {
                 let b_id = bucket_id.clone();
                 md_btn.connect_clicked(move |_| {
-                    let parent_win: Window = ctx_c.main_window.clone().upcast();
+                    let parent_win = active_parent_window(&ctx_c);
                     let data_dir = ctx_c.data_dir.clone();
                     let fresh_state = load_state(&data_dir);
                     let theme = fresh_state.theme;
@@ -1064,7 +1274,7 @@ fn build_task_card(
             TaskCardMode::History { deleted_at_ms, .. } => {
                 let del_at = *deleted_at_ms;
                 md_btn.connect_clicked(move |_| {
-                    let parent_win: Window = ctx_c.main_window.clone().upcast();
+                    let parent_win = active_parent_window(&ctx_c);
                     let data_dir = ctx_c.data_dir.clone();
                     let fresh_state = load_state(&data_dir);
                     let theme = fresh_state.theme;
@@ -1182,7 +1392,7 @@ fn build_task_card(
                 let task_clone = task.clone();
                 let ctx_c = ctx.clone();
                 edit_btn.connect_clicked(move |_| {
-                    let parent_win: Window = ctx_c.main_window.clone().upcast();
+                    let parent_win = active_parent_window(&ctx_c);
                     let buckets_snap = ctx_c.state.borrow().buckets.clone();
                     let ctx_save = ctx_c.clone();
                     let b_id_save = b_id.clone();
@@ -1419,7 +1629,7 @@ fn build_task_card(
                     TaskCardMode::Active { bucket_id } => {
                         let b_id = bucket_id.clone();
                         md_sub_btn.connect_clicked(move |_| {
-                            let parent_win: Window = ctx_c.main_window.clone().upcast();
+                            let parent_win = active_parent_window(&ctx_c);
                             let data_dir = ctx_c.data_dir.clone();
                             let fresh_state = load_state(&data_dir);
                             let theme = fresh_state.theme;
@@ -1470,7 +1680,7 @@ fn build_task_card(
                     TaskCardMode::History { deleted_at_ms, .. } => {
                         let del_at = *deleted_at_ms;
                         md_sub_btn.connect_clicked(move |_| {
-                            let parent_win: Window = ctx_c.main_window.clone().upcast();
+                            let parent_win = active_parent_window(&ctx_c);
                             let data_dir = ctx_c.data_dir.clone();
                             let fresh_state = load_state(&data_dir);
                             let theme = fresh_state.theme;
@@ -1534,7 +1744,7 @@ fn build_task_card(
                 let sub_id = sub.id.clone();
                 let ctx_c = ctx.clone();
                 edit_sub_btn.connect_clicked(move |_| {
-                    let parent_win: Window = ctx_c.main_window.clone().upcast();
+                    let parent_win = active_parent_window(&ctx_c);
                     let buckets_snap = ctx_c.state.borrow().buckets.clone();
                     let ctx_save = ctx_c.clone();
                     let b_id_save = b_id.clone();

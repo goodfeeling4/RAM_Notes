@@ -8,9 +8,11 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.view.View
 import android.widget.RemoteViews
 import com.ramnotes.ram_notes.data.HotState
 import com.ramnotes.ram_notes.data.RamNotesRepository
+import com.ramnotes.ram_notes.data.TaskBucket
 import java.util.concurrent.Executors
 
 private val notesWidgetExecutor = Executors.newSingleThreadExecutor { r ->
@@ -240,6 +242,64 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
             )
         }
 
+        private fun buildOverduePendingIntent(
+            context: Context,
+            appWidgetId: Int,
+            bucketId: String
+        ): PendingIntent {
+            val overdueIntent = OverdueTasksActivity.createIntent(context, bucketId).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                data = Uri.parse("ramnotes://widget/$appWidgetId/overdue/$bucketId")
+            }
+            return PendingIntent.getActivity(
+                context,
+                appWidgetId * 10 + 5,
+                overdueIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+
+        private fun bindOverdueButtonAndEmptyState(
+            context: Context,
+            views: RemoteViews,
+            appWidgetId: Int,
+            bucket: TaskBucket,
+            nowMs: Long
+        ) {
+            val activeCount = bucket.activeTasks(nowMs).size
+            val overdueCount = bucket.overdueTasks(nowMs).size
+            if (overdueCount > 0) {
+                views.setInt(R.id.widget_btn_overdue, "setBackgroundResource", R.drawable.widget_pill_danger)
+                views.setImageViewResource(R.id.widget_btn_overdue_icon, R.drawable.ic_overdue_danger)
+                views.setViewVisibility(R.id.widget_btn_overdue_count, View.VISIBLE)
+                views.setTextViewText(R.id.widget_btn_overdue_count, overdueCount.toString())
+                views.setContentDescription(
+                    R.id.widget_btn_overdue,
+                    "Show $overdueCount overdue tasks in ${bucket.name}"
+                )
+            } else {
+                views.setInt(R.id.widget_btn_overdue, "setBackgroundResource", R.drawable.widget_pill_muted)
+                views.setImageViewResource(R.id.widget_btn_overdue_icon, R.drawable.ic_overdue_muted)
+                views.setViewVisibility(R.id.widget_btn_overdue_count, View.GONE)
+                views.setContentDescription(
+                    R.id.widget_btn_overdue,
+                    "No overdue tasks in ${bucket.name}"
+                )
+            }
+            views.setOnClickPendingIntent(
+                R.id.widget_btn_overdue,
+                buildOverduePendingIntent(context, appWidgetId, bucket.id)
+            )
+            views.setTextViewText(
+                R.id.widget_empty_view,
+                if (activeCount == 0 && overdueCount > 0) {
+                    "No upcoming tasks.\n$overdueCount overdue — tap bottom-left to view."
+                } else {
+                    "No tasks yet. Tap + to add a note."
+                }
+            )
+        }
+
         private fun partiallyUpdateWidgetHeader(
             context: Context,
             manager: AppWidgetManager,
@@ -247,6 +307,7 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
             state: HotState
         ) {
             val bucket = state.bucketForWidget(appWidgetId)
+            val nowMs = System.currentTimeMillis()
             val views = RemoteViews(context.packageName, R.layout.widget_ram_notes)
             views.setTextViewText(R.id.widget_bucket_title, bucket.name)
 
@@ -260,6 +321,7 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
                 R.id.widget_btn_add_task,
                 buildQuickAddPendingIntent(context, appWidgetId, bucket.id)
             )
+            bindOverdueButtonAndEmptyState(context, views, appWidgetId, bucket, nowMs)
 
             manager.partiallyUpdateAppWidget(appWidgetId, views)
         }
@@ -271,6 +333,7 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
             state: HotState
         ) {
             val bucket = state.bucketForWidget(appWidgetId)
+            val nowMs = System.currentTimeMillis()
             val views = RemoteViews(context.packageName, R.layout.widget_ram_notes)
 
             views.setTextViewText(R.id.widget_bucket_title, bucket.name)
@@ -286,10 +349,10 @@ class RamNotesWidgetProvider : AppWidgetProvider() {
                 R.id.widget_btn_add_task,
                 buildQuickAddPendingIntent(context, appWidgetId, bucket.id)
             )
+            bindOverdueButtonAndEmptyState(context, views, appWidgetId, bucket, nowMs)
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val nowMs = System.currentTimeMillis()
-                val rows = WidgetTaskRowBuilder.buildRows(bucket)
+                val rows = WidgetTaskRowBuilder.buildRows(bucket, nowMs)
                 val itemsBuilder = RemoteViews.RemoteCollectionItems.Builder()
                     .setHasStableIds(false)
                     .setViewTypeCount(2)

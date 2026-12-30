@@ -170,6 +170,40 @@
         </FrameLayout>
     </LinearLayout>
 
+    <!-- Bottom-left floating overdue pill -->
+    <LinearLayout
+        android:id="@+id/btn_bucket_overdue"
+        android:layout_width="wrap_content"
+        android:layout_height="44dp"
+        android:layout_gravity="bottom|start"
+        android:background="@drawable/widget_pill_muted"
+        android:clickable="true"
+        android:focusable="true"
+        android:foreground="?android:attr/selectableItemBackgroundBorderless"
+        android:gravity="center"
+        android:minWidth="44dp"
+        android:orientation="horizontal"
+        android:paddingStart="11dp"
+        android:paddingEnd="11dp">
+
+        <ImageView
+            android:id="@+id/btn_bucket_overdue_icon"
+            android:layout_width="18dp"
+            android:layout_height="18dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_overdue_muted" />
+
+        <TextView
+            android:id="@+id/btn_bucket_overdue_count"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="5dp"
+            android:textColor="@color/danger"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+    </LinearLayout>
+
     <!-- Bottom-right floating "+" pill matching home screen widget -->
     <ImageButton
         android:id="@+id/btn_bucket_add_task"

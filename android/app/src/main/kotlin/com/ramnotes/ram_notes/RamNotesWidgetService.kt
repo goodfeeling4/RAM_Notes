@@ -49,9 +49,9 @@ internal sealed class WidgetBucketRow {
  */
 internal object WidgetTaskRowBuilder {
 
-    fun buildRows(bucket: TaskBucket): List<WidgetBucketRow> {
+    fun buildRows(bucket: TaskBucket, nowMs: Long = System.currentTimeMillis()): List<WidgetBucketRow> {
         val rows = mutableListOf<WidgetBucketRow>()
-        for (task in bucket.orderedTasks) {
+        for (task in bucket.activeTasks(nowMs)) {
             rows.add(WidgetBucketRow.MainTaskRow(task))
             if (task.isSubNotesVisible) {
                 for (sub in task.orderedSubTasks) {
@@ -338,7 +338,7 @@ private class TaskBucketRemoteViewsFactory(
         val state = RamNotesRepository.getInstance(context).loadState()
         val bucket = state.bucketForWidget(appWidgetId)
         currentBucketId = bucket.id
-        rows = WidgetTaskRowBuilder.buildRows(bucket)
+        rows = WidgetTaskRowBuilder.buildRows(bucket, System.currentTimeMillis())
     }
 
     override fun onDestroy() {

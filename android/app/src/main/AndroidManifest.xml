@@ -67,6 +67,14 @@
             android:theme="@style/Theme.RamNotes.QuickCapture"
             android:windowSoftInputMode="stateAlwaysVisible|adjustResize" />
 
+        <!-- Translucent floating overdue tasks popup for a bucket -->
+        <activity
+            android:name=".OverdueTasksActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.RamNotes.QuickCapture" />
+
         <!-- Translucent floating scrollable timer setter overlay (no AM/PM) -->
         <activity
             android:name=".TimerSetterActivity"

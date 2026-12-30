@@ -568,10 +568,14 @@ impl TaskNote {
         format_minutes_label(self.take_time_minutes)
     }
 
+    pub fn is_overdue(&self, current_ms: i64) -> bool {
+        self.deadline_at_ms <= current_ms
+    }
+
     pub fn formatted_deadline(&self, current_ms: i64) -> String {
         let formatted = format_timestamp_local(self.deadline_at_ms);
-        if self.deadline_at_ms <= current_ms {
-            format!("Overdue · {formatted}")
+        if self.is_overdue(current_ms) {
+            formatted
         } else {
             format!("Due {formatted}")
         }
@@ -1138,6 +1142,20 @@ impl TaskBucket {
                 .then_with(|| a.created_at_ms.cmp(&b.created_at_ms))
         });
         out
+    }
+
+    pub fn active_tasks(&self, current_ms: i64) -> Vec<TaskNote> {
+        self.ordered_tasks()
+            .into_iter()
+            .filter(|t| !t.is_overdue(current_ms))
+            .collect()
+    }
+
+    pub fn overdue_tasks(&self, current_ms: i64) -> Vec<TaskNote> {
+        self.ordered_tasks()
+            .into_iter()
+            .filter(|t| t.is_overdue(current_ms))
+            .collect()
     }
 }
 
@@ -2589,6 +2607,26 @@ mod tests {
         assert!(!far.uses_dark_text(now));
         assert_eq!(overdue.deadline_color_level(now), 10);
         assert!(overdue.uses_dark_text(now));
+    }
+
+    #[test]
+    fn overdue_tasks_partitioned_and_formatted_without_overdue_or_due_tag() {
+        let now = 1_764_579_600_000i64;
+        let upcoming = sample_task("u1", "Upcoming", 20, now + 86_400_000);
+        let overdue = sample_task("o1", "Late", 10, now - 60_000);
+        let mut bucket = TaskBucket::default_bucket();
+        bucket.tasks = vec![upcoming.clone(), overdue.clone()];
+
+        let active = bucket.active_tasks(now);
+        let overdue_list = bucket.overdue_tasks(now);
+        assert_eq!(active.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), vec!["Upcoming"]);
+        assert_eq!(overdue_list.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), vec!["Late"]);
+
+        let up_label = upcoming.formatted_deadline(now);
+        let ov_label = overdue.formatted_deadline(now);
+        assert!(up_label.starts_with("Due "));
+        assert!(!ov_label.contains("Overdue"));
+        assert!(!ov_label.starts_with("Due "));
     }
 
     #[test]

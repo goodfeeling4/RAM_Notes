@@ -392,10 +392,12 @@ data class TaskNote(
 
     fun formattedTakeTime(): String = formatMinutesLabel(takeTimeMinutes)
 
+    fun isOverdue(nowMs: Long): Boolean = deadlineAtMs <= nowMs
+
     fun formattedDeadline(nowMs: Long): String {
         val formatted = DEADLINE_FMT.get()!!.format(Date(deadlineAtMs))
-        return if (deadlineAtMs <= nowMs) {
-            "Overdue · $formatted"
+        return if (isOverdue(nowMs)) {
+            formatted
         } else {
             "Due $formatted"
         }
@@ -761,6 +763,12 @@ data class TaskBucket(
                 { it.createdAtMs }
             )
         )
+
+    fun activeTasks(nowMs: Long): List<TaskNote> =
+        orderedTasks.filterNot { it.isOverdue(nowMs) }
+
+    fun overdueTasks(nowMs: Long): List<TaskNote> =
+        orderedTasks.filter { it.isOverdue(nowMs) }
 
     fun toJson(): JSONObject {
         val arr = JSONArray()

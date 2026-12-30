@@ -149,6 +149,7 @@ class DeletedHistoryActivity : Activity() {
         card.findViewById<View>(R.id.btn_bucket_drag_handle).visibility = View.GONE
         card.findViewById<View>(R.id.btn_bucket_delete).visibility = View.GONE
         card.findViewById<View>(R.id.bucket_title_edit_icon).visibility = View.GONE
+        card.findViewById<View>(R.id.btn_bucket_overdue).visibility = View.GONE
         card.findViewById<View>(R.id.btn_bucket_add_task).visibility = View.GONE
 
         val titleText = card.findViewById<TextView>(R.id.bucket_title_text)
@@ -349,6 +350,7 @@ class DeletedHistoryActivity : Activity() {
         pinWidgetBtn.visibility = View.GONE
         card.findViewById<View>(R.id.btn_bucket_drag_handle).visibility = View.GONE
         titleEditIcon.visibility = View.GONE
+        card.findViewById<View>(R.id.btn_bucket_overdue).visibility = View.GONE
         addTaskBtn.visibility = View.GONE
         emptyBucketView.visibility = View.GONE
 

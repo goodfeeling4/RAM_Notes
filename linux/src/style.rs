@@ -663,6 +663,69 @@ button.danger-btn:hover image {{
     color: #FFFFFF;
 }}
 
+button.overdue-pill-btn {{
+    background-color: {danger_soft};
+    background-image: none;
+    color: {danger};
+    border: 1px solid {danger_border};
+    border-radius: 999px;
+    padding: 4px 10px;
+    min-height: 30px;
+    min-width: 30px;
+    font-size: 12px;
+    font-weight: 700;
+}}
+
+button.overdue-pill-btn label,
+button.overdue-pill-btn image {{
+    color: {danger};
+}}
+
+button.overdue-pill-btn:hover {{
+    background-color: #DC2626;
+    border-color: #DC2626;
+    color: #FFFFFF;
+}}
+
+button.overdue-pill-btn:hover label,
+button.overdue-pill-btn:hover image {{
+    color: #FFFFFF;
+}}
+
+button.overdue-pill-btn-muted {{
+    background-color: {surface_alt};
+    background-image: none;
+    color: {muted};
+    border: 1px solid {border};
+    border-radius: 999px;
+    padding: 0;
+    min-height: 30px;
+    min-width: 30px;
+}}
+
+button.overdue-pill-btn-muted image {{
+    color: {muted};
+}}
+
+button.overdue-pill-btn-muted:hover {{
+    border-color: {accent};
+    background-color: {accent_soft};
+}}
+
+button.overdue-pill-btn-muted:hover image {{
+    color: {text};
+}}
+
+.overdue-badge-pill {{
+    background-color: {danger_soft};
+    color: {danger};
+    border: 1px solid {danger_border};
+    border-radius: 999px;
+    padding: 3px 10px;
+    font-size: 12px;
+    font-weight: 700;
+}}
+
 entry.main-task-input {{
     background-color: {main_input_bg};
     background-image: none;

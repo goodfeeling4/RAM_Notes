@@ -7,7 +7,6 @@ import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.graphics.Paint
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -56,6 +55,18 @@ class MainActivity : Activity() {
     private var activeRenameCommit: (() -> Unit)? = null
     private var pendingScrollBucketId: String? = null
     private var lastRenderedState: HotState? = null
+    private var lastRenderedMinuteBucket: Long = -1L
+
+    private val minuteRefreshRunnable = object : Runnable {
+        override fun run() {
+            if (!isDestroyed && editingBucketId == null && !isDraggingBucket) {
+                renderBuckets(currentState)
+            }
+            if (!isDestroyed) {
+                mainHandler.postDelayed(this, 60_000L)
+            }
+        }
+    }
 
     private var isDraggingBucket: Boolean = false
     private var draggedCard: View? = null
@@ -168,13 +179,16 @@ class MainActivity : Activity() {
         repo.addListener(stateListener)
         currentState = repo.loadState()
         if (editingBucketId == null && !isDraggingBucket) {
-            renderBuckets(currentState)
+            renderBuckets(currentState, force = true)
         }
+        mainHandler.removeCallbacks(minuteRefreshRunnable)
+        mainHandler.postDelayed(minuteRefreshRunnable, 60_000L)
         LanSyncManager.triggerStartupSyncIfNeeded(this, repo)
     }
 
     override fun onStop() {
         super.onStop()
+        mainHandler.removeCallbacks(minuteRefreshRunnable)
         if (isDraggingBucket) {
             finishBucketDrag(animate = false)
         }
@@ -230,16 +244,22 @@ class MainActivity : Activity() {
         pendingScrollBucketId = null
     }
 
-    private fun renderBuckets(state: HotState) {
-        if (state === lastRenderedState && bucketsContainer.childCount > 0) {
+    private fun renderBuckets(state: HotState, force: Boolean = false) {
+        val nowMs = System.currentTimeMillis()
+        val minuteBucket = nowMs / 60_000L
+        if (!force &&
+            state === lastRenderedState &&
+            minuteBucket == lastRenderedMinuteBucket &&
+            bucketsContainer.childCount > 0
+        ) {
             return
         }
         lastRenderedState = state
+        lastRenderedMinuteBucket = minuteBucket
         bucketsContainer.removeAllViews()
         bucketCardViews.clear()
 
         val inflater = LayoutInflater.from(this)
-        val nowMs = System.currentTimeMillis()
         val deletedCount = state.activeDeletedHistory(nowMs).size
         historyButton.text = if (deletedCount > 0) "History ($deletedCount)" else "History"
         val dp = resources.displayMetrics.density
@@ -283,8 +303,11 @@ class MainActivity : Activity() {
         val titleEditRow = card.findViewById<View>(R.id.bucket_title_edit_row)
         val titleInput = card.findViewById<EditText>(R.id.bucket_title_input)
         val titleSaveBtn = card.findViewById<View>(R.id.btn_bucket_title_save)
-        val emptyView = card.findViewById<View>(R.id.bucket_empty_view)
+        val emptyView = card.findViewById<TextView>(R.id.bucket_empty_view)
         val tasksContainer = card.findViewById<LinearLayout>(R.id.bucket_tasks_container)
+        val overdueBtn = card.findViewById<View>(R.id.btn_bucket_overdue)
+        val overdueIcon = card.findViewById<ImageView>(R.id.btn_bucket_overdue_icon)
+        val overdueCountTv = card.findViewById<TextView>(R.id.btn_bucket_overdue_count)
         val addTaskBtn = card.findViewById<View>(R.id.btn_bucket_add_task)
 
         titleText.text = bucket.name
@@ -384,21 +407,99 @@ class MainActivity : Activity() {
             deleteBucketBtn.visibility = View.GONE
         }
 
-        val ordered = bucket.orderedTasks
-        emptyView.visibility = if (ordered.isEmpty()) View.VISIBLE else View.GONE
+        val activeTasks = bucket.activeTasks(nowMs)
+        val overdueTasks = bucket.overdueTasks(nowMs)
+        emptyView.visibility = if (activeTasks.isEmpty()) View.VISIBLE else View.GONE
+        emptyView.text = if (overdueTasks.isNotEmpty()) {
+            "No upcoming tasks. ${overdueTasks.size} overdue — tap bottom-left to view."
+        } else {
+            "No tasks yet. Tap + to add a note."
+        }
         tasksContainer.removeAllViews()
 
         val rowSpacingPx = (6 * dp).toInt()
-        for (task in ordered) {
-            val taskRow = buildWidgetTaskRow(inflater, bucket.id, task, nowMs, rowSpacingPx)
+        val rowCallbacks = object : BucketTaskRowBinder.Callbacks {
+            override fun onToggleSubNotes(task: TaskNote) {
+                currentState = repo.toggleTaskSubNotes(task.id, bucketId = bucket.id)
+                renderBuckets(currentState)
+            }
+
+            override fun onOpenMarkdown(task: TaskNote, subTask: SubTask?) {
+                activeRenameCommit?.invoke()
+                startActivity(
+                    MarkdownEditorActivity.createIntent(
+                        context = this@MainActivity,
+                        bucketId = bucket.id,
+                        taskId = task.id,
+                        subTaskId = subTask?.id
+                    )
+                )
+            }
+
+            override fun onTogglePin(task: TaskNote) {
+                currentState = repo.toggleTaskPinned(task.id, bucketId = bucket.id)
+                renderBuckets(currentState)
+            }
+
+            override fun onEditTask(task: TaskNote, subTask: SubTask?) {
+                showTaskEditorDialog(task, bucket.id, editSubTaskId = subTask?.id)
+            }
+
+            override fun onDeleteTask(task: TaskNote) {
+                currentState = repo.deleteTask(task.id, bucketId = bucket.id)
+                renderBuckets(currentState)
+            }
+
+            override fun onToggleSubTaskDone(parentTask: TaskNote, subTask: SubTask) {
+                currentState = repo.toggleSubTaskDone(parentTask.id, subTask.id, bucketId = bucket.id)
+                renderBuckets(currentState)
+            }
+        }
+
+        for (task in activeTasks) {
+            val taskRow = BucketTaskRowBinder.buildTaskRow(
+                context = this,
+                inflater = inflater,
+                parent = bucketsContainer,
+                task = task,
+                nowMs = nowMs,
+                bottomMarginPx = rowSpacingPx,
+                callbacks = rowCallbacks
+            )
             tasksContainer.addView(taskRow)
 
             if (task.isSubNotesVisible) {
                 for (sub in task.orderedSubTasks) {
-                    val subRow = buildWidgetSubTaskRow(inflater, bucket.id, task, sub, nowMs, rowSpacingPx)
+                    val subRow = BucketTaskRowBinder.buildSubTaskRow(
+                        context = this,
+                        inflater = inflater,
+                        parent = bucketsContainer,
+                        parentTask = task,
+                        subTask = sub,
+                        nowMs = nowMs,
+                        bottomMarginPx = rowSpacingPx,
+                        callbacks = rowCallbacks
+                    )
                     tasksContainer.addView(subRow)
                 }
             }
+        }
+
+        if (overdueTasks.isNotEmpty()) {
+            overdueBtn.setBackgroundResource(R.drawable.widget_pill_danger)
+            overdueIcon.setImageResource(R.drawable.ic_overdue_danger)
+            overdueCountTv.visibility = View.VISIBLE
+            overdueCountTv.text = overdueTasks.size.toString()
+            overdueBtn.contentDescription = "Show ${overdueTasks.size} overdue tasks in ${bucket.name}"
+        } else {
+            overdueBtn.setBackgroundResource(R.drawable.widget_pill_muted)
+            overdueIcon.setImageResource(R.drawable.ic_overdue_muted)
+            overdueCountTv.visibility = View.GONE
+            overdueBtn.contentDescription = "No overdue tasks in ${bucket.name}"
+        }
+        overdueBtn.setOnClickListener {
+            activeRenameCommit?.invoke()
+            startActivity(OverdueTasksActivity.createIntent(this, bucket.id))
         }
 
         addTaskBtn.setOnClickListener {
@@ -560,255 +661,6 @@ class MainActivity : Activity() {
             card?.alpha = 1f
             commitAndRender()
         }
-    }
-
-    private fun buildWidgetTaskRow(
-        inflater: LayoutInflater,
-        bucketId: String,
-        task: TaskNote,
-        nowMs: Long,
-        bottomMarginPx: Int
-    ): View {
-        val row = inflater.inflate(R.layout.widget_task_item, bucketsContainer, false)
-        val lp = (row.layoutParams as? LinearLayout.LayoutParams)
-            ?: LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        lp.bottomMargin = bottomMarginPx
-        row.layoutParams = lp
-
-        val level = task.deadlineColorLevel(nowMs)
-        val useDarkText = task.usesDarkTextOnCard(nowMs)
-        row.setBackgroundResource(RamNotesWidgetService.BLUE_BG_DRAWABLES[level])
-
-        val titleColor = getColor(
-            when {
-                task.isImportant && useDarkText -> R.color.important_text_on_white
-                task.isImportant -> R.color.important_text
-                useDarkText -> R.color.widget_on_white_primary
-                else -> R.color.widget_text_primary
-            }
-        )
-        val secondaryColor = getColor(
-            if (useDarkText) R.color.widget_on_white_secondary else R.color.widget_text_secondary
-        )
-        val timeColor = getColor(
-            if (useDarkText) R.color.widget_on_white_accent else R.color.widget_accent
-        )
-
-        val textTapArea = row.findViewById<View>(R.id.widget_item_text_tap)
-        val titleView = row.findViewById<TextView>(R.id.widget_item_title)
-        val takeTimeView = row.findViewById<TextView>(R.id.widget_item_take_time)
-        val deadlineView = row.findViewById<TextView>(R.id.widget_item_deadline)
-        val toggleBtn = row.findViewById<ImageView>(R.id.widget_item_toggle_subnotes)
-        val mdBtn = row.findViewById<ImageView>(R.id.widget_item_md)
-        val pinBtn = row.findViewById<ImageView>(R.id.widget_item_pin)
-        val editBtn = row.findViewById<ImageView>(R.id.widget_item_edit)
-        val doneBtn = row.findViewById<ImageView>(R.id.widget_item_done)
-        val subnotesView = row.findViewById<TextView>(R.id.widget_item_subnotes)
-
-        titleView.text = task.title
-        titleView.setTextColor(titleColor)
-
-        takeTimeView.text = task.formattedTakeTime()
-        takeTimeView.setTextColor(timeColor)
-
-        deadlineView.text = "· ${task.formattedDeadline(nowMs)}"
-        deadlineView.setTextColor(secondaryColor)
-
-        if (task.hasSubNotes) {
-            toggleBtn.visibility = View.VISIBLE
-            toggleBtn.setImageResource(
-                when {
-                    task.isSubNotesVisible && useDarkText -> R.drawable.ic_hide_notes_on_white
-                    task.isSubNotesVisible -> R.drawable.ic_hide_notes
-                    useDarkText -> R.drawable.ic_show_notes_on_white
-                    else -> R.drawable.ic_show_notes
-                }
-            )
-            toggleBtn.setOnClickListener {
-                currentState = repo.toggleTaskSubNotes(task.id, bucketId = bucketId)
-                renderBuckets(currentState)
-            }
-
-            if (task.isSubNotesVisible && task.description.isNotBlank()) {
-                subnotesView.visibility = View.VISIBLE
-                subnotesView.text = task.description
-                subnotesView.setTextColor(secondaryColor)
-            } else {
-                subnotesView.visibility = View.GONE
-            }
-        } else {
-            toggleBtn.visibility = View.GONE
-            subnotesView.visibility = View.GONE
-        }
-
-        mdBtn.visibility = View.VISIBLE
-        mdBtn.setImageResource(
-            when {
-                task.hasMarkdown && useDarkText -> R.drawable.ic_markdown_linked_on_white
-                task.hasMarkdown -> R.drawable.ic_markdown_linked
-                useDarkText -> R.drawable.ic_markdown_on_white
-                else -> R.drawable.ic_markdown
-            }
-        )
-        mdBtn.contentDescription = if (task.hasMarkdown) "Open linked .md note" else "Create or link .md note"
-        mdBtn.setOnClickListener {
-            activeRenameCommit?.invoke()
-            startActivity(MarkdownEditorActivity.createIntent(this, bucketId, task.id))
-        }
-
-        pinBtn.visibility = View.VISIBLE
-        pinBtn.setImageResource(
-            when {
-                task.isPinned && useDarkText -> R.drawable.ic_pin_on_on_white
-                task.isPinned -> R.drawable.ic_pin_on
-                useDarkText -> R.drawable.ic_pin_off_on_white
-                else -> R.drawable.ic_pin_off
-            }
-        )
-        pinBtn.contentDescription = if (task.isPinned) "Unpin task" else "Pin task"
-        pinBtn.setOnClickListener {
-            currentState = repo.toggleTaskPinned(task.id, bucketId = bucketId)
-            renderBuckets(currentState)
-        }
-
-        editBtn.visibility = View.GONE
-        editBtn.setOnClickListener(null)
-        textTapArea.setOnClickListener { showTaskEditorDialog(task, bucketId) }
-
-        if (task.isPinned) {
-            doneBtn.visibility = View.GONE
-            doneBtn.setOnClickListener(null)
-        } else {
-            doneBtn.visibility = View.VISIBLE
-            doneBtn.setImageResource(if (useDarkText) R.drawable.ic_done_on_white else R.drawable.ic_done_dark)
-            doneBtn.setOnClickListener {
-                currentState = repo.deleteTask(task.id, bucketId = bucketId)
-                renderBuckets(currentState)
-            }
-        }
-
-        val dp = resources.displayMetrics.density
-        val actionSizePx = (42 * dp).toInt()
-        val actionPadPx = (9 * dp).toInt()
-        for (btn in listOf(toggleBtn, mdBtn, pinBtn, doneBtn)) {
-            val btnLp = btn.layoutParams
-            if (btnLp != null) {
-                btnLp.width = actionSizePx
-                btnLp.height = actionSizePx
-                btn.layoutParams = btnLp
-            }
-            btn.setPadding(actionPadPx, actionPadPx, actionPadPx, actionPadPx)
-        }
-
-        return row
-    }
-
-    private fun buildWidgetSubTaskRow(
-        inflater: LayoutInflater,
-        bucketId: String,
-        parentTask: TaskNote,
-        subTask: SubTask,
-        nowMs: Long,
-        bottomMarginPx: Int
-    ): View {
-        val row = inflater.inflate(R.layout.widget_subtask_item, bucketsContainer, false)
-        val lp = (row.layoutParams as? LinearLayout.LayoutParams)
-            ?: LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        lp.bottomMargin = bottomMarginPx
-        row.layoutParams = lp
-
-        val level = parentTask.deadlineColorLevel(nowMs)
-        val useDarkText = parentTask.usesDarkTextOnCard(nowMs)
-        row.setBackgroundResource(RamNotesWidgetService.BLUE_BG_DRAWABLES[level])
-
-        val toggleTap = row.findViewById<View>(R.id.widget_subtask_toggle_tap)
-        val checkbox = row.findViewById<ImageView>(R.id.widget_subtask_checkbox)
-        val titleView = row.findViewById<TextView>(R.id.widget_subtask_title)
-        val timeView = row.findViewById<TextView>(R.id.widget_subtask_time)
-        val mdBtn = row.findViewById<ImageView>(R.id.widget_subtask_md)
-        val editBtn = row.findViewById<ImageView>(R.id.widget_subtask_edit)
-
-        val checkboxRes = when {
-            subTask.done && useDarkText -> R.drawable.ic_checkbox_on_on_white
-            subTask.done -> R.drawable.ic_checkbox_on
-            useDarkText -> R.drawable.ic_checkbox_off_on_white
-            else -> R.drawable.ic_checkbox_off
-        }
-        checkbox.setImageResource(checkboxRes)
-
-        val titleColor = getColor(
-            when {
-                subTask.done && useDarkText -> R.color.widget_checked_on_white
-                subTask.done -> R.color.widget_checked_dim
-                useDarkText -> R.color.widget_on_white_primary
-                else -> R.color.widget_text_primary
-            }
-        )
-        val timeColor = getColor(
-            when {
-                subTask.done && useDarkText -> R.color.widget_checked_on_white
-                subTask.done -> R.color.widget_checked_dim
-                useDarkText -> R.color.widget_on_white_accent
-                else -> R.color.widget_accent
-            }
-        )
-
-        titleView.text = subTask.title
-        titleView.setTextColor(titleColor)
-        titleView.paintFlags = if (subTask.done) {
-            Paint.ANTI_ALIAS_FLAG or Paint.STRIKE_THRU_TEXT_FLAG
-        } else {
-            Paint.ANTI_ALIAS_FLAG
-        }
-
-        timeView.text = subTask.formattedTakeTime()
-        timeView.setTextColor(timeColor)
-
-        toggleTap.setOnClickListener {
-            currentState = repo.toggleSubTaskDone(parentTask.id, subTask.id, bucketId = bucketId)
-            renderBuckets(currentState)
-        }
-
-        mdBtn.visibility = View.VISIBLE
-        mdBtn.setImageResource(
-            when {
-                subTask.hasMarkdown && useDarkText -> R.drawable.ic_markdown_linked_on_white
-                subTask.hasMarkdown -> R.drawable.ic_markdown_linked
-                useDarkText -> R.drawable.ic_markdown_on_white
-                else -> R.drawable.ic_markdown
-            }
-        )
-        mdBtn.contentDescription = if (subTask.hasMarkdown) "Open linked .md note" else "Create or link .md note"
-        mdBtn.setOnClickListener {
-            activeRenameCommit?.invoke()
-            startActivity(MarkdownEditorActivity.createIntent(this, bucketId, parentTask.id, subTask.id))
-        }
-
-        editBtn.visibility = View.VISIBLE
-        editBtn.setImageResource(if (useDarkText) R.drawable.ic_edit_on_white else R.drawable.ic_edit)
-        editBtn.setOnClickListener {
-            showTaskEditorDialog(parentTask, bucketId, editSubTaskId = subTask.id)
-        }
-        val dp = resources.displayMetrics.density
-        val subActionSizePx = (42 * dp).toInt()
-        val subActionPadPx = (9 * dp).toInt()
-        for (btn in listOf(mdBtn, editBtn)) {
-            val btnLp = btn.layoutParams
-            if (btnLp != null) {
-                btnLp.width = subActionSizePx
-                btnLp.height = subActionSizePx
-                btn.layoutParams = btnLp
-            }
-            btn.setPadding(subActionPadPx, subActionPadPx, subActionPadPx, subActionPadPx)
-        }
-
-        return row
     }
 
     private fun requestPinWidgetForBucket(bucket: TaskBucket) {

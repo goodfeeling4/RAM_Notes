@@ -695,7 +695,7 @@ fn split_bucket_into_cards(
     m: &RenderMetrics,
     now_ms_val: i64,
 ) -> Vec<CardChunk> {
-    let tasks = bucket.ordered_tasks();
+    let tasks = bucket.active_tasks(now_ms_val);
     if tasks.is_empty() {
         return Vec::new();
     }
