@@ -21,6 +21,7 @@ import com.ramnotes.ram_notes.data.formatMinutesLabel
 class TimerSetterActivity : Activity() {
 
     private lateinit var picker: TimePicker
+    private lateinit var cardView: View
     private lateinit var previewLabel: TextView
     private lateinit var zoneHintLabel: TextView
     private lateinit var startBtn: TextView
@@ -31,6 +32,7 @@ class TimerSetterActivity : Activity() {
     private var frequentMinutes: List<Int> = emptyList()
     private var lastUsedMinutes: Int? = null
     private var currentUsedMinutes: Int = 25
+    private var initialMinutes: Int = 25
     private var currentWaveBitmap: Bitmap? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -39,6 +41,7 @@ class TimerSetterActivity : Activity() {
 
         val repo = RamNotesRepository.getInstance(applicationContext)
         val currentMinutes = repo.loadState().timer.durationMinutes.coerceIn(1, 23 * 60 + 59)
+        initialMinutes = currentMinutes
         frequentMinutes = repo.getFrequentTimerPresets(4)
         val (lastUsed, currentUsed) = repo.getLastAndCurrentTimerMinutes()
         lastUsedMinutes = lastUsed?.coerceIn(1, 23 * 60 + 59)
@@ -46,6 +49,7 @@ class TimerSetterActivity : Activity() {
 
         val scrim = findViewById<View>(R.id.timer_setter_scrim)
         val card = findViewById<View>(R.id.timer_setter_card)
+        cardView = card
         val cancelBtn = findViewById<View>(R.id.timer_setter_cancel)
         startBtn = findViewById(R.id.timer_setter_start)
         lastBtn = findViewById(R.id.timer_setter_last_btn)
@@ -98,9 +102,36 @@ class TimerSetterActivity : Activity() {
 
         updatePreviewAndChips()
 
-        scrim.setOnClickListener { closeOverlay() }
+        scrim.setOnClickListener {
+            if (hasUnsavedChanges()) {
+                PopupSafetyNet.nudgeUnsavedView(
+                    this,
+                    cardView,
+                    "Timer changed — tap Start or Cancel"
+                )
+            } else {
+                closeOverlay()
+            }
+        }
         cancelBtn.setOnClickListener { closeOverlay() }
         startBtn.setOnClickListener { startSelectedTimer(repo) }
+    }
+
+    private fun hasUnsavedChanges(): Boolean =
+        ::picker.isInitialized && selectedMinutes() != initialMinutes
+
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (hasUnsavedChanges() && ::cardView.isInitialized) {
+            PopupSafetyNet.nudgeUnsavedView(
+                this,
+                cardView,
+                "Timer changed — tap Start or Cancel"
+            )
+            return
+        }
+        closeOverlay()
     }
 
     private fun applyMinutesToPicker(mins: Int) {

@@ -5,6 +5,7 @@ mod icons;
 mod install;
 mod markdown_editor;
 mod models;
+mod popup;
 mod storage;
 mod style;
 mod sync;

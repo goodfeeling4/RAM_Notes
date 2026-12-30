@@ -82,6 +82,19 @@ class TaskFormBinder(
     private var lastValidMainMinutes: Int = TaskNote.DEFAULT_TAKE_TIME_MINUTES
     private var suppressMainSpinnerListener: Boolean = false
 
+    private val initialBucketIdSnapshot: String?
+    private val initialTitleSnapshot: String
+    private val initialDescSnapshot: String
+    private val initialImportantSnapshot: Boolean
+    private val initialPinnedSnapshot: Boolean
+    private val initialMainMinutesSnapshot: Int
+    private val initialManualTakeTimeSnapshot: Boolean
+    private val initialDeadlineMsSnapshot: Long
+    private val initialSubtasksSnapshot: List<SubTask>
+    private val initialEditingSubtaskIdSnapshot: String?
+    private val initialSubtaskInputSnapshot: String
+    private val initialSubtaskMinutesSnapshot: Int
+
     private val deadlineCal: Calendar = Calendar.getInstance().apply {
         if (existing != null && existing.deadlineAtMs > 0L) {
             timeInMillis = existing.deadlineAtMs
@@ -202,6 +215,19 @@ class TaskFormBinder(
                 beginEditSubtask(target, showKeyboard = false)
             }
         }
+
+        initialBucketIdSnapshot = selectedBucketId()
+        initialTitleSnapshot = titleInput.text?.toString()?.trim().orEmpty()
+        initialDescSnapshot = descInput.text?.toString()?.trim().orEmpty()
+        initialImportantSnapshot = importantCheckbox.isChecked
+        initialPinnedSnapshot = pinnedCheckbox?.isChecked == true
+        initialMainMinutesSnapshot = selectedMainMinutes()
+        initialManualTakeTimeSnapshot = isMainTimeManuallySet
+        initialDeadlineMsSnapshot = deadlineCal.timeInMillis
+        initialSubtasksSnapshot = subtasksDraft.toList()
+        initialEditingSubtaskIdSnapshot = editingSubtask?.id
+        initialSubtaskInputSnapshot = subtaskTitleInput.text?.toString()?.trim().orEmpty()
+        initialSubtaskMinutesSnapshot = selectedSubtaskMinutes()
     }
 
     private fun setupInlineDeadlinePickers() {
@@ -596,6 +622,21 @@ class TaskFormBinder(
         if (buckets.size == 1) return buckets.first().id
         val idx = bucketSpinner.selectedItemPosition
         return buckets.getOrNull(idx)?.id ?: buckets.first().id
+    }
+
+    fun hasUnsavedChanges(): Boolean {
+        return titleInput.text?.toString()?.trim().orEmpty() != initialTitleSnapshot ||
+            descInput.text?.toString()?.trim().orEmpty() != initialDescSnapshot ||
+            importantCheckbox.isChecked != initialImportantSnapshot ||
+            (pinnedCheckbox?.isChecked == true) != initialPinnedSnapshot ||
+            selectedBucketId() != initialBucketIdSnapshot ||
+            selectedMainMinutes() != initialMainMinutesSnapshot ||
+            isMainTimeManuallySet != initialManualTakeTimeSnapshot ||
+            deadlineCal.timeInMillis != initialDeadlineMsSnapshot ||
+            subtasksDraft != initialSubtasksSnapshot ||
+            editingSubtask?.id != initialEditingSubtaskIdSnapshot ||
+            subtaskTitleInput.text?.toString()?.trim().orEmpty() != initialSubtaskInputSnapshot ||
+            selectedSubtaskMinutes() != initialSubtaskMinutesSnapshot
     }
 
     fun readFormOrNull(): TaskFormData? {

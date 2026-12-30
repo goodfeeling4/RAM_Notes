@@ -5,13 +5,14 @@ use crate::icons::{
 };
 use crate::markdown_editor::{open_markdown_editor, MarkdownTarget};
 use crate::models::{new_id, now_ms, sort_subtasks_in_place, HotState, TaskBucket, ThemePreference};
+use crate::popup::{PopupHandle, PopupHost};
 use crate::storage::{
     clear_trusted_peers, default_data_dir, disk_md_fingerprint, disk_md_fingerprint_conn,
     get_meta, list_trusted_peers, load_state, open_db, query_data_version, revoke_trusted_peer,
     save_state, set_meta,
 };
 use crate::style::build_css;
-use crate::timer_window::{create_timer_window, TimerWindowHandle};
+use crate::timer_window::{create_timer_window, open_timer_popup};
 use gtk4::prelude::*;
 use gtk4::{
     Align, Application, ApplicationWindow, Box as GtkBox, Button, CenterBox, CheckButton,
@@ -28,7 +29,8 @@ struct ActiveBucketDrag {
 
 struct OverduePopupState {
     bucket_id: String,
-    window: Window,
+    handle: PopupHandle,
+    title_lbl: Label,
     badge_lbl: Label,
     list_box: GtkBox,
 }
@@ -48,9 +50,11 @@ struct AppCtx {
     history_row: GtkBox,
     css_provider: CssProvider,
     main_window: ApplicationWindow,
+    popup_host: PopupHost,
     history_btn: Button,
     theme_btn: Button,
-    timer_handle: TimerWindowHandle,
+    timer_popup_refresh: Rc<RefCell<Option<Rc<dyn Fn()>>>>,
+    timer_popup_handle: Rc<RefCell<Option<PopupHandle>>>,
     overdue_popup: Rc<RefCell<Option<OverduePopupState>>>,
 }
 
@@ -76,8 +80,8 @@ pub fn run(start_timer_only: bool) {
             );
         }
 
-        let timer_handle = create_timer_window(app, state.clone(), data_dir.clone());
         if start_timer_only {
+            let timer_handle = create_timer_window(app, state.clone(), data_dir.clone());
             timer_handle.present();
             return;
         }
@@ -218,7 +222,8 @@ pub fn run(start_timer_only: bool) {
 
         root.append(&header);
         root.append(&content_stack);
-        main_window.set_child(Some(&root));
+        let popup_host = PopupHost::new(&root, &main_window);
+        main_window.set_child(Some(popup_host.widget()));
 
         let pending_scroll_bucket_idx = Rc::new(Cell::new(None::<usize>));
         {
@@ -254,9 +259,11 @@ pub fn run(start_timer_only: bool) {
             history_row,
             css_provider,
             main_window: main_window.clone(),
+            popup_host,
             history_btn: history_btn.clone(),
             theme_btn: theme_btn.clone(),
-            timer_handle,
+            timer_popup_refresh: Rc::new(RefCell::new(None)),
+            timer_popup_handle: Rc::new(RefCell::new(None)),
             overdue_popup: Rc::new(RefCell::new(None)),
         });
 
@@ -415,7 +422,18 @@ pub fn run(start_timer_only: bool) {
         {
             let ctx = ctx.clone();
             timer_btn.connect_clicked(move |_| {
-                ctx.timer_handle.present();
+                if let Some(existing) = ctx.timer_popup_handle.borrow().as_ref() {
+                    if existing.is_open() {
+                        return;
+                    }
+                }
+                let handle = open_timer_popup(
+                    &ctx.popup_host,
+                    ctx.state.clone(),
+                    ctx.data_dir.clone(),
+                    ctx.timer_popup_refresh.clone(),
+                );
+                *ctx.timer_popup_handle.borrow_mut() = Some(handle);
             });
         }
 
@@ -454,7 +472,9 @@ pub fn run(start_timer_only: bool) {
                     ThemePreference::Ink => ("ram-theme-light-symbolic", "Switch to Paper theme"),
                 };
                 update_icon_only_button(&ctx.theme_btn, icon_name, theme_tip);
-                ctx.timer_handle.refresh();
+                if let Some(refresh) = ctx.timer_popup_refresh.borrow().as_ref() {
+                    refresh();
+                }
             });
         }
 
@@ -499,7 +519,9 @@ pub fn run(start_timer_only: bool) {
                         };
                         let new_theme = reloaded.theme;
                         *ctx.state.borrow_mut() = reloaded;
-                        ctx.timer_handle.refresh();
+                        if let Some(refresh) = ctx.timer_popup_refresh.borrow().as_ref() {
+                            refresh();
+                        }
                         if theme_changed {
                             ctx.css_provider.load_from_string(&build_css(new_theme));
                             let (icon_name, theme_tip) = match new_theme {
@@ -801,11 +823,10 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
             let b_id = bucket.id.clone();
             let ctx_c = ctx.clone();
             add_task_btn.connect_clicked(move |_| {
-                let parent_win: Window = ctx_c.main_window.clone().upcast();
                 let buckets_snap = ctx_c.state.borrow().buckets.clone();
                 let ctx_save = ctx_c.clone();
                 open_task_editor(
-                    &parent_win,
+                    &ctx_c.popup_host,
                     &buckets_snap,
                     &b_id,
                     None,
@@ -925,23 +946,19 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
 }
 
 fn active_parent_window(ctx: &Rc<AppCtx>) -> Window {
-    ctx.overdue_popup
-        .borrow()
-        .as_ref()
-        .map(|p| p.window.clone())
-        .unwrap_or_else(|| ctx.main_window.clone().upcast())
+    ctx.main_window.clone().upcast()
 }
 
 fn refresh_overdue_popup(ctx: &Rc<AppCtx>) {
     let popup_snap = ctx.overdue_popup.borrow().as_ref().map(|p| {
         (
             p.bucket_id.clone(),
-            p.window.clone(),
+            p.title_lbl.clone(),
             p.badge_lbl.clone(),
             p.list_box.clone(),
         )
     });
-    let Some((bucket_id, window, badge_lbl, list_box)) = popup_snap else {
+    let Some((bucket_id, title_lbl, badge_lbl, list_box)) = popup_snap else {
         return;
     };
 
@@ -965,7 +982,7 @@ fn refresh_overdue_popup(ctx: &Rc<AppCtx>) {
     };
 
     let overdue = bucket.overdue_tasks(current_ms);
-    window.set_title(Some(&format!("Overdue · {}", bucket.name)));
+    title_lbl.set_text(&bucket.name);
     if overdue.is_empty() {
         badge_lbl.set_text("Overdue");
         let empty = Label::new(Some(&format!("No overdue tasks in \"{}\".", bucket.name)));
@@ -990,7 +1007,7 @@ fn refresh_overdue_popup(ctx: &Rc<AppCtx>) {
 
 fn open_overdue_popup(ctx: &Rc<AppCtx>, bucket_id: &str) {
     if let Some(prev) = ctx.overdue_popup.borrow_mut().take() {
-        prev.window.close();
+        prev.handle.close();
     }
 
     let bucket_name = ctx
@@ -1001,14 +1018,6 @@ fn open_overdue_popup(ctx: &Rc<AppCtx>, bucket_id: &str) {
         .find(|b| b.id == bucket_id)
         .map(|b| b.name.clone())
         .unwrap_or_else(|| TaskBucket::DEFAULT_NAME.to_string());
-
-    let win = Window::builder()
-        .transient_for(&ctx.main_window)
-        .modal(true)
-        .title(&format!("Overdue · {bucket_name}"))
-        .default_width(430)
-        .default_height(500)
-        .build();
 
     let root = GtkBox::new(Orientation::Vertical, 10);
     root.add_css_class("app-root");
@@ -1029,12 +1038,6 @@ fn open_overdue_popup(ctx: &Rc<AppCtx>, bucket_id: &str) {
 
     let close_btn = fixed_icon_button("ram-close-symbolic", 16, 30, "Close");
     close_btn.add_css_class("bucket-icon-btn");
-    {
-        let win_c = win.clone();
-        close_btn.connect_clicked(move |_| {
-            win_c.close();
-        });
-    }
 
     header.append(&badge_lbl);
     header.append(&title_lbl);
@@ -1044,47 +1047,49 @@ fn open_overdue_popup(ctx: &Rc<AppCtx>, bucket_id: &str) {
     let scroll = ScrolledWindow::builder()
         .hscrollbar_policy(PolicyType::Never)
         .vscrollbar_policy(PolicyType::Automatic)
+        .propagate_natural_height(true)
+        .max_content_height(460)
         .vexpand(true)
         .build();
     let list_box = GtkBox::new(Orientation::Vertical, 8);
     scroll.set_child(Some(&list_box));
     root.append(&scroll);
 
-    let key_ctrl = gtk4::EventControllerKey::new();
-    {
-        let win_c = win.clone();
-        key_ctrl.connect_key_pressed(move |_, key, _, _| {
-            if key == gtk4::gdk::Key::Escape {
-                win_c.close();
-                return gtk4::glib::Propagation::Stop;
-            }
-            gtk4::glib::Propagation::Proceed
-        });
-    }
-    win.add_controller(key_ctrl);
-
-    {
+    let on_close = {
         let popup_slot = ctx.overdue_popup.clone();
         let target_b_id = bucket_id.to_string();
-        win.connect_close_request(move |_| {
+        Rc::new(move || {
             let mut guard = popup_slot.borrow_mut();
             if guard.as_ref().map(|p| p.bucket_id.as_str()) == Some(target_b_id.as_str()) {
                 *guard = None;
             }
-            gtk4::glib::Propagation::Proceed
+        })
+    };
+
+    let handle = ctx.popup_host.open_popup(
+        &root,
+        430,
+        Rc::new(|| false),
+        "",
+        Some(on_close),
+    );
+
+    {
+        let handle_c = handle.clone();
+        close_btn.connect_clicked(move |_| {
+            handle_c.close();
         });
     }
 
     *ctx.overdue_popup.borrow_mut() = Some(OverduePopupState {
         bucket_id: bucket_id.to_string(),
-        window: win.clone(),
+        handle,
+        title_lbl,
         badge_lbl,
         list_box,
     });
 
-    win.set_child(Some(&root));
     refresh_overdue_popup(ctx);
-    win.present();
 }
 
 enum TaskCardMode {
@@ -1392,13 +1397,12 @@ fn build_task_card(
                 let task_clone = task.clone();
                 let ctx_c = ctx.clone();
                 edit_btn.connect_clicked(move |_| {
-                    let parent_win = active_parent_window(&ctx_c);
                     let buckets_snap = ctx_c.state.borrow().buckets.clone();
                     let ctx_save = ctx_c.clone();
                     let b_id_save = b_id.clone();
                     let t_id_save = task_clone.id.clone();
                     open_task_editor(
-                        &parent_win,
+                        &ctx_c.popup_host,
                         &buckets_snap,
                         &b_id,
                         Some(task_clone.clone()),
@@ -1744,13 +1748,12 @@ fn build_task_card(
                 let sub_id = sub.id.clone();
                 let ctx_c = ctx.clone();
                 edit_sub_btn.connect_clicked(move |_| {
-                    let parent_win = active_parent_window(&ctx_c);
                     let buckets_snap = ctx_c.state.borrow().buckets.clone();
                     let ctx_save = ctx_c.clone();
                     let b_id_save = b_id.clone();
                     let t_id_save = task_clone.id.clone();
                     open_task_editor(
-                        &parent_win,
+                        &ctx_c.popup_host,
                         &buckets_snap,
                         &b_id,
                         Some(task_clone.clone()),
@@ -2051,17 +2054,33 @@ fn save_bucket_name(ctx: &Rc<AppCtx>, bucket_id: &str, raw_name: &str) -> Option
 }
 
 fn open_sync_dialog(ctx: &Rc<AppCtx>) {
-    let win = Window::builder()
-        .transient_for(&ctx.main_window)
-        .modal(true)
-        .title("Direct Hotspot / LAN Sync")
-        .default_width(420)
-        .default_height(460)
+    let outer = GtkBox::new(Orientation::Vertical, 0);
+    outer.add_css_class("app-root");
+
+    let header = GtkBox::new(Orientation::Horizontal, 8);
+    header.set_margin_top(14);
+    header.set_margin_start(16);
+    header.set_margin_end(16);
+    let title_lbl = Label::new(Some("Direct Hotspot / LAN Sync"));
+    title_lbl.add_css_class("app-title");
+    title_lbl.set_hexpand(true);
+    title_lbl.set_halign(Align::Start);
+    let close_btn = fixed_icon_button("ram-close-symbolic", 16, 30, "Close");
+    close_btn.add_css_class("bucket-icon-btn");
+    header.append(&title_lbl);
+    header.append(&close_btn);
+    outer.append(&header);
+
+    let scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(PolicyType::Never)
+        .vscrollbar_policy(PolicyType::Automatic)
+        .propagate_natural_height(true)
+        .max_content_height(520)
+        .vexpand(true)
         .build();
 
     let root = GtkBox::new(Orientation::Vertical, 10);
-    root.add_css_class("app-root");
-    root.set_margin_top(14);
+    root.set_margin_top(10);
     root.set_margin_bottom(14);
     root.set_margin_start(16);
     root.set_margin_end(16);
@@ -2118,6 +2137,110 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
     status_lbl.set_wrap(true);
     status_lbl.add_css_class("muted-label");
 
+    let peer_lbl = Label::new(Some("Or push & merge with phone (IP:port):"));
+    peer_lbl.set_halign(Align::Start);
+    peer_lbl.add_css_class("muted-label");
+
+    let peer_row = GtkBox::new(Orientation::Horizontal, 8);
+    let peer_entry = Entry::new();
+    peer_entry.set_placeholder_text(Some(&format!("e.g. 192.168.43.1:{port}")));
+    let saved_peer = get_meta(&ctx.data_dir, "last_sync_peer")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_default();
+    let baseline_peer = Rc::new(RefCell::new(saved_peer.clone()));
+    peer_entry.set_text(&saved_peer);
+    peer_entry.set_hexpand(true);
+
+    let sync_now_btn = fixed_icon_button("ram-sync-symbolic", 18, 34, "Sync Now");
+    sync_now_btn.add_css_class("header-icon-btn-active");
+    peer_row.append(&peer_entry);
+    peer_row.append(&sync_now_btn);
+
+    let peers_lbl = Label::new(Some("Trusted Paired Devices:"));
+    peers_lbl.set_halign(Align::Start);
+    peers_lbl.add_css_class("muted-label");
+
+    let peers_box = GtkBox::new(Orientation::Vertical, 4);
+    let peers = list_trusted_peers(&ctx.data_dir);
+    if peers.is_empty() {
+        let none_lbl = Label::new(Some("No paired devices yet · Scan QR on phone"));
+        none_lbl.set_halign(Align::Start);
+        none_lbl.add_css_class("muted-label");
+        peers_box.append(&none_lbl);
+    } else {
+        for peer in peers {
+            let p_row = GtkBox::new(Orientation::Horizontal, 6);
+            let p_lbl = Label::new(Some(&format!("{} ({})", peer.label, peer.device_id)));
+            p_lbl.set_hexpand(true);
+            p_lbl.set_halign(Align::Start);
+            p_lbl.add_css_class("muted-label");
+
+            let revoke_btn =
+                fixed_icon_button("ram-unlink-symbolic", 16, 28, "Revoke paired device");
+            revoke_btn.add_css_class("danger-icon-btn");
+            let d_id = peer.device_id.clone();
+            let dir_r = ctx.data_dir.clone();
+            let row_ref = p_row.clone();
+            let peer_entry_r = peer_entry.clone();
+            let baseline_peer_r = baseline_peer.clone();
+            revoke_btn.connect_clicked(move |_| {
+                if revoke_trusted_peer(&dir_r, &d_id) {
+                    *baseline_peer_r.borrow_mut() = String::new();
+                    peer_entry_r.set_text("");
+                }
+                crate::sync::notify_daemon_peer_revoked();
+                row_ref.set_visible(false);
+            });
+            p_row.append(&p_lbl);
+            p_row.append(&revoke_btn);
+            peers_box.append(&p_row);
+        }
+    }
+
+    let regen_btn = icon_text_button("ram-delete-symbolic", "Regenerate Keys (Unpair All)", 13);
+    regen_btn.add_css_class("danger-btn");
+
+    root.append(&info_lbl);
+    root.append(&qr_box);
+    root.append(&server_btn);
+    root.append(&peer_lbl);
+    root.append(&peer_row);
+    root.append(&peers_lbl);
+    root.append(&peers_box);
+    root.append(&regen_btn);
+    root.append(&status_lbl);
+
+    scroll.set_child(Some(&root));
+    outer.append(&scroll);
+
+    let is_dirty: Rc<dyn Fn() -> bool> = {
+        let peer_entry = peer_entry.clone();
+        let baseline_peer = baseline_peer.clone();
+        Rc::new(move || peer_entry.text().trim() != baseline_peer.borrow().as_str())
+    };
+    let on_close = {
+        let server_handle = server_handle.clone();
+        Rc::new(move || {
+            if let Some(h) = server_handle.borrow_mut().take() {
+                h.stop();
+            }
+        })
+    };
+
+    let handle = ctx.popup_host.open_popup(
+        &outer,
+        420,
+        is_dirty,
+        "Unsaved peer address — click Sync or Close",
+        Some(on_close),
+    );
+
+    {
+        let handle_c = handle.clone();
+        close_btn.connect_clicked(move |_| handle_c.close());
+    }
+
     {
         let server_handle = server_handle.clone();
         let data_dir = ctx.data_dir.clone();
@@ -2126,9 +2249,9 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
         let (tx, rx) = std::sync::mpsc::channel::<()>();
 
         let ctx_poll = ctx_c.clone();
-        let win_weak = win.downgrade();
+        let handle_poll = handle.clone();
         gtk4::glib::timeout_add_local(std::time::Duration::from_millis(250), move || {
-            if win_weak.upgrade().is_none() {
+            if !handle_poll.is_open() {
                 return gtk4::glib::ControlFlow::Break;
             }
             if rx.try_recv().is_ok() {
@@ -2214,30 +2337,12 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
         });
     }
 
-    let peer_lbl = Label::new(Some("Or push & merge with phone (IP:port):"));
-    peer_lbl.set_halign(Align::Start);
-    peer_lbl.add_css_class("muted-label");
-
-    let peer_row = GtkBox::new(Orientation::Horizontal, 8);
-    let peer_entry = Entry::new();
-    peer_entry.set_placeholder_text(Some(&format!("e.g. 192.168.43.1:{port}")));
-    let saved_peer = get_meta(&ctx.data_dir, "last_sync_peer")
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_default();
-    peer_entry.set_text(&saved_peer);
-    peer_entry.set_hexpand(true);
-
-    let sync_now_btn = fixed_icon_button("ram-sync-symbolic", 18, 34, "Sync Now");
-    sync_now_btn.add_css_class("header-icon-btn-active");
-    peer_row.append(&peer_entry);
-    peer_row.append(&sync_now_btn);
-
     {
         let ctx_c = ctx.clone();
         let peer_entry = peer_entry.clone();
+        let baseline_peer = baseline_peer.clone();
         let status_lbl = status_lbl.clone();
-        let win_weak = win.downgrade();
+        let handle_sync = handle.clone();
         sync_now_btn.connect_clicked(move |btn| {
             let addr = peer_entry.text().trim().to_string();
             if addr.is_empty() {
@@ -2259,14 +2364,16 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
             let btn_c = btn.clone();
             let status_c = status_lbl.clone();
             let ctx_done = ctx_c.clone();
-            let win_w = win_weak.clone();
+            let handle_poll = handle_sync.clone();
+            let baseline_done = baseline_peer.clone();
             gtk4::glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
-                if win_w.upgrade().is_none() {
+                if !handle_poll.is_open() {
                     return gtk4::glib::ControlFlow::Break;
                 }
                 match rx.try_recv() {
                     Ok(Ok(merged)) => {
                         set_meta(&ctx_done.data_dir, "last_sync_peer", &addr_c);
+                        *baseline_done.borrow_mut() = addr_c.clone();
                         let local_cur = ctx_done.state.borrow().clone();
                         if !merged.same_sync_content(&local_cur) {
                             let _ = save_state(&ctx_done.data_dir, &merged);
@@ -2296,89 +2403,27 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
     }
 
     {
-        let server_handle = server_handle.clone();
-        win.connect_close_request(move |_| {
-            if let Some(h) = server_handle.borrow_mut().take() {
-                h.stop();
-            }
-            gtk4::glib::Propagation::Proceed
-        });
-    }
-
-    let peers_lbl = Label::new(Some("Trusted Paired Devices:"));
-    peers_lbl.set_halign(Align::Start);
-    peers_lbl.add_css_class("muted-label");
-
-    let peers_box = GtkBox::new(Orientation::Vertical, 4);
-    let peers = list_trusted_peers(&ctx.data_dir);
-    if peers.is_empty() {
-        let none_lbl = Label::new(Some("No paired devices yet · Scan QR on phone"));
-        none_lbl.set_halign(Align::Start);
-        none_lbl.add_css_class("muted-label");
-        peers_box.append(&none_lbl);
-    } else {
-        for peer in peers {
-            let p_row = GtkBox::new(Orientation::Horizontal, 6);
-            let p_lbl = Label::new(Some(&format!("{} ({})", peer.label, peer.device_id)));
-            p_lbl.set_hexpand(true);
-            p_lbl.set_halign(Align::Start);
-            p_lbl.add_css_class("muted-label");
-
-            let revoke_btn =
-                fixed_icon_button("ram-unlink-symbolic", 16, 28, "Revoke paired device");
-            revoke_btn.add_css_class("danger-icon-btn");
-            let d_id = peer.device_id.clone();
-            let dir_r = ctx.data_dir.clone();
-            let row_ref = p_row.clone();
-            let peer_entry_r = peer_entry.clone();
-            revoke_btn.connect_clicked(move |_| {
-                if revoke_trusted_peer(&dir_r, &d_id) {
-                    peer_entry_r.set_text("");
-                }
-                crate::sync::notify_daemon_peer_revoked();
-                row_ref.set_visible(false);
-            });
-            p_row.append(&p_lbl);
-            p_row.append(&revoke_btn);
-            peers_box.append(&p_row);
-        }
-    }
-
-    let regen_btn = icon_text_button("ram-delete-symbolic", "Regenerate Keys (Unpair All)", 13);
-    regen_btn.add_css_class("danger-btn");
-    {
         let ctx_r = ctx.clone();
-        let win_r = win.clone();
+        let handle_r = handle;
         let status_r = status_lbl.clone();
         let peer_entry_r = peer_entry.clone();
+        let baseline_r = baseline_peer;
         regen_btn.connect_clicked(move |_| {
             if let Err(e) = crate::crypto::DeviceIdentity::regenerate(&ctx_r.data_dir) {
                 status_r.set_text(&e);
                 return;
             }
             clear_trusted_peers(&ctx_r.data_dir);
+            *baseline_r.borrow_mut() = String::new();
             peer_entry_r.set_text("");
             crate::sync::notify_daemon_peer_revoked();
             if crate::sync::is_systemd_daemon_active() {
                 let _ = crate::sync::restart_systemd_daemon();
             }
-            win_r.close();
+            handle_r.close();
             open_sync_dialog(&ctx_r);
         });
     }
-
-    root.append(&info_lbl);
-    root.append(&qr_box);
-    root.append(&server_btn);
-    root.append(&peer_lbl);
-    root.append(&peer_row);
-    root.append(&peers_lbl);
-    root.append(&peers_box);
-    root.append(&regen_btn);
-    root.append(&status_lbl);
-
-    win.set_child(Some(&root));
-    win.present();
 }
 
 fn build_qr_widget(payload: &str, caption: &str) -> GtkBox {

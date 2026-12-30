@@ -20,6 +20,7 @@ import com.ramnotes.ram_notes.data.TaskNote
 class QuickCaptureActivity : Activity() {
 
     private lateinit var binder: TaskFormBinder
+    private lateinit var cardView: View
     private var editingTask: TaskNote? = null
     private var editingBucketId: String? = null
     private var submitted = false
@@ -57,6 +58,7 @@ class QuickCaptureActivity : Activity() {
         setContentView(R.layout.activity_quick_capture)
 
         val scrim = findViewById<View>(R.id.quick_capture_scrim)
+        cardView = findViewById(R.id.quick_capture_card)
         val formView = findViewById<View>(R.id.quick_capture_form)
         val actionsBar = findViewById<View>(R.id.quick_capture_actions)
         val cancelBtn = findViewById<View>(R.id.quick_capture_cancel)
@@ -95,7 +97,17 @@ class QuickCaptureActivity : Activity() {
             }
         }
 
-        scrim.setOnClickListener { closeOverlay() }
+        scrim.setOnClickListener {
+            if (binder.hasUnsavedChanges()) {
+                PopupSafetyNet.nudgeUnsavedView(
+                    this,
+                    cardView,
+                    "Unsaved task — tap Save or Cancel"
+                )
+            } else {
+                closeOverlay()
+            }
+        }
         cancelBtn.setOnClickListener { closeOverlay() }
         saveBtn.setOnClickListener { submitAndClose() }
 
@@ -105,6 +117,20 @@ class QuickCaptureActivity : Activity() {
         } else if (isEditingSubtask) {
             binder.subtaskTitleInput.post { showKeyboard(binder.subtaskTitleInput) }
         }
+    }
+
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (::binder.isInitialized && binder.hasUnsavedChanges() && ::cardView.isInitialized) {
+            PopupSafetyNet.nudgeUnsavedView(
+                this,
+                cardView,
+                "Unsaved task — tap Save or Cancel"
+            )
+            return
+        }
+        closeOverlay()
     }
 
     private fun showKeyboard(target: View) {

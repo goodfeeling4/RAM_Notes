@@ -1267,5 +1267,35 @@ button.md-danger-btn:hover image {{
 "#,
     );
 
+    let _ = write!(
+        css,
+        r#"
+.popup-scrim {{
+    background-color: rgba(15, 23, 42, 0.50);
+}}
+
+.popup-card {{
+    background-color: {bg};
+    border: 1px solid {border};
+    border-radius: 16px;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.36);
+}}
+
+.popup-card-dirty-nudge {{
+    border: 1.5px solid {danger};
+}}
+
+.popup-unsaved-hint {{
+    background-color: {danger_soft};
+    color: {danger};
+    border: 1px solid {danger_border};
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-size: 12px;
+    font-weight: 700;
+}}
+"#,
+    );
+
     css
 }

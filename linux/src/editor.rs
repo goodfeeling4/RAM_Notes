@@ -5,17 +5,34 @@ use crate::models::{
     format_minutes_label, new_id, now_ms, sort_subtasks_in_place, SubTask, TaskBucket, TaskNote,
     DEFAULT_SUBTASK_MINUTES, DEFAULT_TASK_MINUTES, TAKE_TIME_PRESETS,
 };
+use crate::popup::PopupHost;
 use chrono::{Datelike, Local, NaiveDate, TimeZone, Timelike};
 use gtk4::prelude::*;
 use gtk4::{
     Align, Box as GtkBox, Button, Calendar, CheckButton, DropDown, Entry, Label, Orientation,
-    PolicyType, ScrolledWindow, SpinButton, StringList, TextView, Window,
+    PolicyType, ScrolledWindow, SpinButton, StringList, TextView,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
 
+#[derive(Clone, PartialEq)]
+struct EditorSnapshot {
+    bucket_idx: u32,
+    title: String,
+    main_mins: u32,
+    is_manual: bool,
+    desc: String,
+    is_important: bool,
+    is_pinned: bool,
+    subtasks: Vec<SubTask>,
+    editing_sub_id: Option<String>,
+    sub_title: String,
+    sub_mins: u32,
+    deadline_ms: i64,
+}
+
 pub fn open_task_editor(
-    parent: &Window,
+    popup_host: &PopupHost,
     buckets: &[TaskBucket],
     initial_bucket_id: &str,
     existing: Option<TaskNote>,
@@ -74,20 +91,14 @@ pub fn open_task_editor(
     let last_valid_main = Rc::new(RefCell::new(initial_minutes));
     let suppress_main_signal = Rc::new(RefCell::new(false));
 
-    let win = Window::builder()
-        .transient_for(parent)
-        .modal(true)
-        .title(if is_edit { "Edit Task" } else { "Add Task" })
-        .default_width(470)
-        .default_height(600)
-        .build();
-
     let outer = GtkBox::new(Orientation::Vertical, 0);
     outer.add_css_class("app-root");
 
     let scroll = ScrolledWindow::builder()
         .hscrollbar_policy(PolicyType::Never)
         .vscrollbar_policy(PolicyType::Automatic)
+        .propagate_natural_height(true)
+        .max_content_height(500)
         .vexpand(true)
         .build();
 
@@ -97,7 +108,7 @@ pub fn open_task_editor(
     root.set_margin_start(18);
     root.set_margin_end(18);
 
-    // 1. Heading
+    // 1. Heading + explicit close button
     let initial_bucket = buckets
         .iter()
         .find(|b| b.id == initial_bucket_id)
@@ -111,10 +122,16 @@ pub fn open_task_editor(
     } else {
         "Add Task".to_string()
     };
+    let heading_row = GtkBox::new(Orientation::Horizontal, 8);
     let heading_lbl = Label::new(Some(&heading_text));
     heading_lbl.add_css_class("app-title");
+    heading_lbl.set_hexpand(true);
     heading_lbl.set_halign(Align::Start);
-    root.append(&heading_lbl);
+    let top_close_btn = fixed_icon_button("ram-close-symbolic", 16, 30, "Close");
+    top_close_btn.add_css_class("bucket-icon-btn");
+    heading_row.append(&heading_lbl);
+    heading_row.append(&top_close_btn);
+    root.append(&heading_row);
 
     // 2. Bucket selector (visible when multiple buckets exist)
     let bucket_names: Vec<String> = buckets.iter().map(|b| b.name.clone()).collect();
@@ -868,13 +885,77 @@ pub fn open_task_editor(
     actions.append(&save_btn);
     outer.append(&actions);
 
+    let selected_sub_minutes = {
+        let sub_time_dropdown = sub_time_dropdown.clone();
+        let sub_time_options = sub_time_options.clone();
+        move || -> u32 {
+            let idx = sub_time_dropdown.selected() as usize;
+            *sub_time_options
+                .borrow()
+                .get(idx)
+                .unwrap_or(&DEFAULT_SUBTASK_MINUTES)
+        }
+    };
+
+    let capture_snapshot = {
+        let bucket_dropdown = bucket_dropdown.clone();
+        let title_entry = title_entry.clone();
+        let selected_main_minutes = selected_main_minutes.clone();
+        let is_main_manual = is_main_manual.clone();
+        let desc_view = desc_view.clone();
+        let important_check = important_check.clone();
+        let pinned_check = pinned_check.clone();
+        let draft_subtasks = draft_subtasks.clone();
+        let editing_subtask_id = editing_subtask_id.clone();
+        let sub_title_entry = sub_title_entry.clone();
+        let selected_sub_minutes = selected_sub_minutes.clone();
+        let deadline_ms = deadline_ms.clone();
+
+        Rc::new(move || -> EditorSnapshot {
+            let buf = desc_view.buffer();
+            let desc = buf
+                .text(&buf.start_iter(), &buf.end_iter(), false)
+                .trim()
+                .to_string();
+            EditorSnapshot {
+                bucket_idx: bucket_dropdown.selected(),
+                title: title_entry.text().trim().to_string(),
+                main_mins: selected_main_minutes(),
+                is_manual: *is_main_manual.borrow(),
+                desc,
+                is_important: important_check.is_active(),
+                is_pinned: pinned_check.is_active(),
+                subtasks: draft_subtasks.borrow().clone(),
+                editing_sub_id: editing_subtask_id.borrow().clone(),
+                sub_title: sub_title_entry.text().trim().to_string(),
+                sub_mins: selected_sub_minutes(),
+                deadline_ms: *deadline_ms.borrow(),
+            }
+        })
+    };
+
+    let initial_snapshot = capture_snapshot();
+    let is_dirty: Rc<dyn Fn() -> bool> = Rc::new(move || capture_snapshot() != initial_snapshot);
+
+    let popup_handle = popup_host.open_popup(
+        &outer,
+        480,
+        is_dirty,
+        "Unsaved task — click Save or Cancel",
+        None,
+    );
+
     {
-        let win = win.clone();
-        cancel_btn.connect_clicked(move |_| win.close());
+        let handle = popup_handle.clone();
+        top_close_btn.connect_clicked(move |_| handle.close());
+    }
+    {
+        let handle = popup_handle.clone();
+        cancel_btn.connect_clicked(move |_| handle.close());
     }
 
     {
-        let win = win.clone();
+        let handle = popup_handle.clone();
         let title_entry = title_entry.clone();
         let desc_view = desc_view.clone();
         let draft_subtasks = draft_subtasks.clone();
@@ -927,10 +1008,11 @@ pub fn open_task_editor(
                 ts,
             );
             on_save(target_bucket_id, note);
-            win.close();
+            handle.close();
         });
     }
 
-    win.set_child(Some(&outer));
-    win.present();
+    if !is_edit {
+        title_entry.grab_focus();
+    }
 }

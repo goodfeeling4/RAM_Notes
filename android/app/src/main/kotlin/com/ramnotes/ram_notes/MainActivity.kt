@@ -731,6 +731,11 @@ class MainActivity : Activity() {
             .create()
 
         dialog.setOnShowListener {
+            PopupSafetyNet.attachDirtyGuard(
+                dialog = dialog,
+                isDirty = { input.text?.toString()?.trim()?.isNotEmpty() == true },
+                message = "Unsaved bucket name — tap Create or Cancel"
+            )
             dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(getColor(R.color.accent))
             dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(getColor(R.color.text_secondary))
             input.requestFocus()
@@ -804,6 +809,11 @@ class MainActivity : Activity() {
             .create()
 
         dialog.setOnShowListener {
+            PopupSafetyNet.attachDirtyGuard(
+                dialog = dialog,
+                isDirty = { binder.hasUnsavedChanges() },
+                message = "Unsaved task — tap Save or Cancel"
+            )
             dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(getColor(R.color.accent))
             dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(getColor(R.color.text_secondary))
             if (!editSubTaskId.isNullOrBlank()) {
@@ -934,13 +944,14 @@ class MainActivity : Activity() {
         }
 
         val prefs = getSharedPreferences("ram_notes_sync", Context.MODE_PRIVATE)
+        var baselinePeer = (prefs.getString("last_peer", "") ?: "").trim()
         val peerInput = EditText(this).apply {
             setBackgroundResource(R.drawable.bg_input)
             setPadding((12 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
             setTextColor(getColor(R.color.text_primary))
             setHintTextColor(getColor(R.color.text_dimmed))
             hint = "e.g. 192.168.43.100:$port"
-            setText(prefs.getString("last_peer", "") ?: "")
+            setText(baselinePeer)
             isSingleLine = true
         }
 
@@ -989,6 +1000,7 @@ class MainActivity : Activity() {
                     setOnClickListener {
                         repo.revokeTrustedPeer(tp.deviceId)
                         if (LanSyncManager.onPeerRevoked(this@MainActivity, tp.deviceId, repo)) {
+                            baselinePeer = ""
                             peerInput.setText("")
                         }
                         pRow.visibility = View.GONE
@@ -1016,6 +1028,7 @@ class MainActivity : Activity() {
             setOnClickListener {
                 repo.regenerateDeviceKeys()
                 LanSyncManager.onAllPeersRevoked(this@MainActivity)
+                baselinePeer = ""
                 peerInput.setText("")
                 peersContainer.removeAllViews()
                 peersContainer.addView(TextView(this@MainActivity).apply {
@@ -1049,6 +1062,11 @@ class MainActivity : Activity() {
             .create()
 
         dialog.setOnShowListener {
+            PopupSafetyNet.attachDirtyGuard(
+                dialog = dialog,
+                isDirty = { peerInput.text?.toString()?.trim().orEmpty() != baselinePeer },
+                message = "Unsaved peer address — tap Sync Now or Close"
+            )
             dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(getColor(R.color.accent))
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.setTextColor(getColor(R.color.accent))
             dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(getColor(R.color.text_secondary))
@@ -1058,6 +1076,7 @@ class MainActivity : Activity() {
                     peerInput.error = "Enter laptop IP:port"
                     return@setOnClickListener
                 }
+                baselinePeer = peer
                 prefs.edit().putString("last_peer", peer).apply()
                 statusTv.text = "Syncing with $peer..."
                 Thread {

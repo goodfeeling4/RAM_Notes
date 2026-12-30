@@ -1,5 +1,6 @@
 use crate::icons::fixed_icon_button;
 use crate::models::{format_minutes_label, now_ms, HotState};
+use crate::popup::{PopupHandle, PopupHost};
 use crate::storage::{get_frequent_timer_presets, record_timer_usage, save_state};
 use crate::tbar::{is_tbar_enabled, set_tbar_enabled, sync_tbar_process};
 use gtk4::prelude::*;
@@ -24,11 +25,20 @@ impl TimerWindowHandle {
         self.window.present();
     }
 
+    #[allow(dead_code)]
     pub fn refresh(&self) {
         if self.window.is_visible() {
             (self.refresh_fn)();
         }
     }
+}
+
+struct BuiltTimerUi {
+    root: GtkBox,
+    refresh_fn: Rc<dyn Fn()>,
+    init_from_state_fn: Rc<dyn Fn()>,
+    is_dirty_fn: Rc<dyn Fn() -> bool>,
+    close_btn: Option<Button>,
 }
 
 struct WheelColumn {
@@ -132,20 +142,12 @@ impl WheelColumn {
     }
 }
 
-pub fn create_timer_window(
-    app: &Application,
+fn build_timer_ui(
     state: Rc<RefCell<HotState>>,
     data_dir: PathBuf,
-) -> TimerWindowHandle {
-    let window = Window::builder()
-        .application(app)
-        .title("Set Timer")
-        .icon_name(crate::install::APP_ID)
-        .default_width(326)
-        .resizable(false)
-        .build();
-    window.set_hide_on_close(true);
-
+    include_header: bool,
+    on_started: Rc<dyn Fn()>,
+) -> BuiltTimerUi {
     let root = GtkBox::new(Orientation::Vertical, 10);
     root.add_css_class("timer-window");
     root.set_margin_top(12);
@@ -153,8 +155,14 @@ pub fn create_timer_window(
     root.set_margin_start(14);
     root.set_margin_end(14);
 
-    // 1. Top-right time remain / selected duration pill
-    let top_row = GtkBox::new(Orientation::Horizontal, 0);
+    // 1. Header / top-right time remain + selected duration pill
+    let top_row = GtkBox::new(Orientation::Horizontal, 8);
+    if include_header {
+        let title_lbl = Label::new(Some("Set Timer"));
+        title_lbl.add_css_class("app-title");
+        title_lbl.set_halign(Align::Start);
+        top_row.append(&title_lbl);
+    }
     let top_spacer = GtkBox::new(Orientation::Horizontal, 0);
     top_spacer.set_hexpand(true);
 
@@ -164,6 +172,15 @@ pub fn create_timer_window(
 
     top_row.append(&top_spacer);
     top_row.append(&time_pill);
+
+    let close_btn = if include_header {
+        let btn = fixed_icon_button("ram-close-symbolic", 16, 30, "Close");
+        btn.add_css_class("bucket-icon-btn");
+        top_row.append(&btn);
+        Some(btn)
+    } else {
+        None
+    };
 
     // 2. Scrollable hours & minutes wheel
     let wheel_box = GtkBox::new(Orientation::Horizontal, 4);
@@ -176,6 +193,7 @@ pub fn create_timer_window(
     let freq_buttons: Rc<RefCell<Vec<Button>>> = Rc::new(RefCell::new(Vec::new()));
     let hour_val_shared: Rc<Cell<u32>> = Rc::new(Cell::new(0));
     let min_val_shared: Rc<Cell<u32>> = Rc::new(Cell::new(25));
+    let initial_minutes_shared: Rc<Cell<u32>> = Rc::new(Cell::new(25));
     let user_edited: Rc<Cell<bool>> = Rc::new(Cell::new(false));
 
     let update_preview_and_chips: Rc<dyn Fn()> = {
@@ -287,7 +305,7 @@ pub fn create_timer_window(
         freq_buttons.borrow_mut().push(btn);
     }
 
-    // 4. Compact bottom row: Top Bar + Stop + Start (no Cancel)
+    // 4. Compact bottom row: Top Bar + Stop + Start
     let action_row = GtkBox::new(Orientation::Horizontal, 6);
     action_row.set_margin_top(2);
 
@@ -321,7 +339,6 @@ pub fn create_timer_window(
     root.append(&wheel_box);
     root.append(&freq_row);
     root.append(&action_row);
-    window.set_child(Some(&root));
 
     let init_from_state_fn: Rc<dyn Fn()> = {
         let state = state.clone();
@@ -329,6 +346,7 @@ pub fn create_timer_window(
         let frequent_minutes = frequent_minutes.clone();
         let hour_wheel = hour_wheel.clone();
         let min_wheel = min_wheel.clone();
+        let initial_minutes_shared = initial_minutes_shared.clone();
         let user_edited = user_edited.clone();
         let sync_wheels_and_chips = sync_wheels_and_chips.clone();
         Rc::new(move || {
@@ -338,6 +356,7 @@ pub fn create_timer_window(
                 .timer
                 .duration_minutes
                 .clamp(1, 23 * 60 + 59);
+            initial_minutes_shared.set(current_minutes);
             *frequent_minutes.borrow_mut() = get_frequent_timer_presets(&data_dir, 4);
             hour_wheel.value.set(current_minutes / 60);
             min_wheel.value.set(current_minutes % 60);
@@ -370,9 +389,9 @@ pub fn create_timer_window(
     {
         let state = state.clone();
         let data_dir = data_dir.clone();
-        let window = window.clone();
         let hour_val_shared = hour_val_shared.clone();
         let min_val_shared = min_val_shared.clone();
+        let on_started = on_started.clone();
         start_btn.connect_clicked(move |_| {
             let total_minutes = hour_val_shared.get() * 60 + min_val_shared.get();
             if total_minutes == 0 {
@@ -389,7 +408,7 @@ pub fn create_timer_window(
                 let _ = save_state(&data_dir, &st);
                 sync_tbar_process(&data_dir, &st.timer);
             }
-            window.set_visible(false);
+            on_started();
         });
     }
 
@@ -425,9 +444,47 @@ pub fn create_timer_window(
         });
     }
 
+    let is_dirty_fn: Rc<dyn Fn() -> bool> = Rc::new(move || {
+        let total = hour_val_shared.get() * 60 + min_val_shared.get();
+        user_edited.get() && total != initial_minutes_shared.get()
+    });
+
+    (init_from_state_fn)();
+    (refresh_fn)();
+
+    BuiltTimerUi {
+        root,
+        refresh_fn,
+        init_from_state_fn,
+        is_dirty_fn,
+        close_btn,
+    }
+}
+
+pub fn create_timer_window(
+    app: &Application,
+    state: Rc<RefCell<HotState>>,
+    data_dir: PathBuf,
+) -> TimerWindowHandle {
+    let window = Window::builder()
+        .application(app)
+        .title("Set Timer")
+        .icon_name(crate::install::APP_ID)
+        .default_width(326)
+        .resizable(false)
+        .build();
+    window.set_hide_on_close(true);
+
+    let on_started = {
+        let window = window.clone();
+        Rc::new(move || window.set_visible(false))
+    };
+    let built = build_timer_ui(state.clone(), data_dir, false, on_started);
+    window.set_child(Some(&built.root));
+
     {
         let state = state.clone();
-        let refresh = refresh_fn.clone();
+        let refresh = built.refresh_fn.clone();
         let window_weak = window.downgrade();
         gtk4::glib::timeout_add_local(std::time::Duration::from_millis(500), move || {
             let Some(win) = window_weak.upgrade() else {
@@ -440,12 +497,67 @@ pub fn create_timer_window(
         });
     }
 
-    (init_from_state_fn)();
-    (refresh_fn)();
-
     TimerWindowHandle {
         window,
-        refresh_fn,
-        init_from_state_fn,
+        refresh_fn: built.refresh_fn,
+        init_from_state_fn: built.init_from_state_fn,
     }
+}
+
+pub fn open_timer_popup(
+    popup_host: &PopupHost,
+    state: Rc<RefCell<HotState>>,
+    data_dir: PathBuf,
+    refresh_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>>,
+) -> PopupHandle {
+    let handle_slot: Rc<RefCell<Option<PopupHandle>>> = Rc::new(RefCell::new(None));
+    let on_started = {
+        let handle_slot = handle_slot.clone();
+        Rc::new(move || {
+            if let Some(h) = handle_slot.borrow().as_ref() {
+                h.close();
+            }
+        })
+    };
+
+    let built = build_timer_ui(state.clone(), data_dir, true, on_started);
+    *refresh_slot.borrow_mut() = Some(built.refresh_fn.clone());
+
+    let on_close = {
+        let refresh_slot = refresh_slot.clone();
+        Rc::new(move || {
+            *refresh_slot.borrow_mut() = None;
+        })
+    };
+
+    let handle = popup_host.open_popup(
+        &built.root,
+        336,
+        built.is_dirty_fn,
+        "Timer changed — click Start or Close",
+        Some(on_close),
+    );
+    *handle_slot.borrow_mut() = Some(handle.clone());
+
+    if let Some(btn) = built.close_btn {
+        let handle_c = handle.clone();
+        btn.connect_clicked(move |_| handle_c.close());
+    }
+
+    {
+        let state = state.clone();
+        let refresh = built.refresh_fn.clone();
+        let handle_c = handle.clone();
+        gtk4::glib::timeout_add_local(std::time::Duration::from_millis(500), move || {
+            if !handle_c.is_open() {
+                return gtk4::glib::ControlFlow::Break;
+            }
+            if state.borrow().timer.is_running {
+                refresh();
+            }
+            gtk4::glib::ControlFlow::Continue
+        });
+    }
+
+    handle
 }

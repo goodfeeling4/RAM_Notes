@@ -62,7 +62,6 @@
             android:name=".QuickCaptureActivity"
             android:exported="false"
             android:excludeFromRecents="true"
-            android:noHistory="true"
             android:taskAffinity=""
             android:theme="@style/Theme.RamNotes.QuickCapture"
             android:windowSoftInputMode="stateAlwaysVisible|adjustResize" />
@@ -80,7 +79,6 @@
             android:name=".TimerSetterActivity"
             android:exported="false"
             android:excludeFromRecents="true"
-            android:noHistory="true"
             android:taskAffinity=""
             android:theme="@style/Theme.RamNotes.QuickCapture" />
 
