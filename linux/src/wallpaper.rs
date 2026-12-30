@@ -909,9 +909,9 @@ fn draw_card(
         // Left urgency indicator bar
         let bar_color = if row.is_overdue {
             if uses_dark_text {
-                (0.863, 0.149, 0.149, 0.95) // #DC2626
+                (0.278, 0.333, 0.412, 0.90) // #475569 neutral slate
             } else {
-                (1.0, 0.482, 0.447, 0.95) // #ff7b72 overdue coral
+                (0.580, 0.639, 0.722, 0.85) // #94A3B8 neutral slate
             }
         } else if row.urgency_level >= 6 {
             if uses_dark_text {
@@ -968,13 +968,7 @@ fn draw_card(
         if row.meta_h > 0 {
             cy += 3;
             // Take-time + deadline (+ optional collapsed sub summary)
-            let meta_color = if row.is_overdue {
-                if uses_dark_text {
-                    (0.761, 0.255, 0.047, 0.95) // #C2410C
-                } else {
-                    (1.0, 0.54, 0.50, 0.95)
-                }
-            } else if uses_dark_text {
+            let meta_color = if uses_dark_text {
                 (0.278, 0.333, 0.412, 0.92) // #475569
             } else {
                 (0.718, 0.765, 0.812, 0.88)

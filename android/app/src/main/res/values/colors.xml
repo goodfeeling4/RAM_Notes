@@ -49,9 +49,9 @@
     <color name="accent">#2563EB</color>
     <color name="accent_solid">#2563EB</color>
     <color name="accent_soft">#DBEAFE</color>
-    <color name="danger">#DC2626</color>
-    <color name="danger_soft">#1ADC2626</color>
-    <color name="danger_border">#66DC2626</color>
+    <color name="danger">#334155</color>
+    <color name="danger_soft">#1A475569</color>
+    <color name="danger_border">#66475569</color>
     <color name="runway_teal">#0D9488</color>
     <color name="runway_amber">#D97706</color>
     <color name="keeper_tint">#1D4ED8</color>

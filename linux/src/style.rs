@@ -28,9 +28,9 @@ pub fn build_css(theme: ThemePreference) -> String {
             "#DBEAFE",
             "#0D9488",
             "#D97706",
-            "#DC2626",
-            "rgba(220, 38, 38, 0.10)",
-            "rgba(220, 38, 38, 0.40)",
+            "#334155",
+            "rgba(71, 85, 105, 0.12)",
+            "rgba(71, 85, 105, 0.35)",
         ),
         ThemePreference::Ink => (
             "#0B1220",
@@ -43,9 +43,9 @@ pub fn build_css(theme: ThemePreference) -> String {
             "#1E3A5F",
             "#2DD4BF",
             "#F59E0B",
-            "#F87171",
-            "rgba(248, 113, 113, 0.14)",
-            "rgba(248, 113, 113, 0.42)",
+            "#CBD5E1",
+            "rgba(148, 163, 184, 0.14)",
+            "rgba(148, 163, 184, 0.38)",
         ),
     };
 
@@ -214,8 +214,8 @@ button.header-danger-btn label {{
 }}
 
 button.header-danger-btn:hover {{
-    background-color: #DC2626;
-    border-color: #DC2626;
+    background-color: #475569;
+    border-color: #475569;
     color: #FFFFFF;
 }}
 
@@ -359,8 +359,8 @@ button.danger-icon-btn label {{
 }}
 
 button.danger-icon-btn:hover {{
-    background-color: #DC2626;
-    border-color: #DC2626;
+    background-color: #475569;
+    border-color: #475569;
     color: #FFFFFF;
 }}
 
@@ -653,8 +653,8 @@ button.danger-btn image {{
 }}
 
 button.danger-btn:hover {{
-    background-color: #DC2626;
-    border-color: #DC2626;
+    background-color: #475569;
+    border-color: #475569;
     color: #FFFFFF;
 }}
 
@@ -682,8 +682,8 @@ button.overdue-pill-btn image {{
 }}
 
 button.overdue-pill-btn:hover {{
-    background-color: #DC2626;
-    border-color: #DC2626;
+    background-color: #475569;
+    border-color: #475569;
     color: #FFFFFF;
 }}
 
@@ -923,8 +923,8 @@ button.md-danger-btn image {{
 }}
 
 button.md-danger-btn:hover {{
-    background-color: #DC2626;
-    border-color: #DC2626;
+    background-color: #475569;
+    border-color: #475569;
     color: #FFFFFF;
 }}
 
@@ -1025,7 +1025,7 @@ button.md-danger-btn:hover image {{
 }}
 
 .md-callout-caution {{
-    border-left-color: #DC2626;
+    border-left-color: #64748B;
 }}
 
 .md-callout-title {{
@@ -1244,19 +1244,19 @@ button.md-danger-btn:hover image {{
 }
 
 .deadline-dark-text button.danger-icon-btn {
-    background-color: rgba(220, 38, 38, 0.10);
-    border-color: rgba(220, 38, 38, 0.40);
-    color: #DC2626;
+    background-color: rgba(15, 23, 42, 0.08);
+    border-color: rgba(15, 23, 42, 0.28);
+    color: #334155;
 }
 
 .deadline-dark-text button.danger-icon-btn image,
 .deadline-dark-text button.danger-icon-btn label {
-    color: #DC2626;
+    color: #334155;
 }
 
 .deadline-dark-text button.danger-icon-btn:hover {
-    background-color: #DC2626;
-    border-color: #DC2626;
+    background-color: #475569;
+    border-color: #475569;
     color: #FFFFFF;
 }
 

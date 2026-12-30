@@ -351,7 +351,7 @@ object MarkdownEngine {
   .md-callout-tip { border-left-color: #16A34A; }
   .md-callout-important { border-left-color: #9333EA; }
   .md-callout-warning { border-left-color: #D97706; }
-  .md-callout-caution { border-left-color: #DC2626; }
+  .md-callout-caution { border-left-color: #64748B; }
   .md-callout-badge {
     display: inline-block;
     font-size: 11px;
