@@ -107,7 +107,7 @@ pub fn open_task_editor(
         .hscrollbar_policy(PolicyType::Never)
         .vscrollbar_policy(PolicyType::Automatic)
         .propagate_natural_height(true)
-        .max_content_height(500)
+        .max_content_height(popup_host.max_popup_content_height(96))
         .vexpand(true)
         .build();
 
@@ -980,7 +980,7 @@ pub fn open_task_editor(
 
     let popup_handle = popup_host.open_popup(
         &outer,
-        480,
+        560,
         is_dirty,
         "Unsaved task — click Save or Cancel",
         None,

@@ -90,8 +90,8 @@ pub fn run(start_timer_only: bool) {
             .application(app)
             .title("RAM-Notes")
             .icon_name(crate::install::APP_ID)
-            .default_width(1080)
-            .default_height(660)
+            .default_width(1140)
+            .default_height(840)
             .build();
 
         let root = GtkBox::new(Orientation::Vertical, 0);
@@ -1048,7 +1048,7 @@ fn open_overdue_popup(ctx: &Rc<AppCtx>, bucket_id: &str) {
         .hscrollbar_policy(PolicyType::Never)
         .vscrollbar_policy(PolicyType::Automatic)
         .propagate_natural_height(true)
-        .max_content_height(460)
+        .max_content_height(ctx.popup_host.max_popup_content_height(84))
         .vexpand(true)
         .build();
     let list_box = GtkBox::new(Orientation::Vertical, 8);
@@ -1068,7 +1068,7 @@ fn open_overdue_popup(ctx: &Rc<AppCtx>, bucket_id: &str) {
 
     let handle = ctx.popup_host.open_popup(
         &root,
-        430,
+        480,
         Rc::new(|| false),
         "",
         Some(on_close),
@@ -2089,7 +2089,7 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
         .hscrollbar_policy(PolicyType::Never)
         .vscrollbar_policy(PolicyType::Automatic)
         .propagate_natural_height(true)
-        .max_content_height(520)
+        .max_content_height(ctx.popup_host.max_popup_content_height(84))
         .vexpand(true)
         .build();
 
@@ -2244,7 +2244,7 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
 
     let handle = ctx.popup_host.open_popup(
         &outer,
-        420,
+        480,
         is_dirty,
         "Unsaved peer address — click Sync or Close",
         Some(on_close),

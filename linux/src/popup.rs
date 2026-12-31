@@ -77,6 +77,15 @@ impl PopupHost {
         &self.overlay
     }
 
+    pub fn max_popup_content_height(&self, reserved_chrome_px: i32) -> i32 {
+        let host_h = self.overlay.height();
+        if host_h > 0 {
+            (host_h - CARD_MARGIN * 2 - reserved_chrome_px).max(360)
+        } else {
+            720
+        }
+    }
+
     pub fn open_popup(
         &self,
         content: &impl IsA<gtk4::Widget>,
@@ -136,7 +145,7 @@ impl PopupHost {
             click.connect_pressed(move |gesture, _, x, y| {
                 if let Some(bounds) = card_c.compute_bounds(&scrim_c) {
                     if bounds.contains_point(&gtk4::graphene::Point::new(x as f32, y as f32)) {
-                        gesture.set_state(gtk4::EventSequenceState::Claimed);
+                        gesture.set_state(gtk4::EventSequenceState::Denied);
                         return;
                     }
                 }
