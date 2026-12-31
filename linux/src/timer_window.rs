@@ -5,8 +5,8 @@ use crate::storage::{get_frequent_timer_presets, record_timer_usage, save_state}
 use crate::tbar::{is_tbar_enabled, set_tbar_enabled, sync_tbar_process};
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Application, Box as GtkBox, Button, EventControllerScroll, EventControllerScrollFlags,
-    Label, Orientation, Window,
+    gdk, glib, Align, Application, Box as GtkBox, Button, EventControllerKey,
+    EventControllerScroll, EventControllerScrollFlags, Label, Orientation, Window,
 };
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -16,6 +16,7 @@ pub struct TimerWindowHandle {
     window: Window,
     refresh_fn: Rc<dyn Fn()>,
     init_from_state_fn: Rc<dyn Fn()>,
+    initial_focus: Button,
 }
 
 impl TimerWindowHandle {
@@ -23,6 +24,11 @@ impl TimerWindowHandle {
         (self.init_from_state_fn)();
         (self.refresh_fn)();
         self.window.present();
+        self.initial_focus.grab_focus();
+        let focus_c = self.initial_focus.clone();
+        glib::idle_add_local_once(move || {
+            focus_c.grab_focus();
+        });
     }
 
     #[allow(dead_code)]
@@ -39,6 +45,7 @@ struct BuiltTimerUi {
     init_from_state_fn: Rc<dyn Fn()>,
     is_dirty_fn: Rc<dyn Fn() -> bool>,
     close_btn: Option<Button>,
+    initial_focus: Button,
 }
 
 struct WheelColumn {
@@ -78,8 +85,7 @@ impl WheelColumn {
             let value = value.clone();
             let on_change = on_change.clone();
             prev_btn.connect_clicked(move |_| {
-                let v = value.get();
-                value.set(if v == 0 { max } else { v - 1 });
+                step_wheel_value(&value, max, -1);
                 on_change();
             });
         }
@@ -87,8 +93,7 @@ impl WheelColumn {
             let value = value.clone();
             let on_change = on_change.clone();
             next_btn.connect_clicked(move |_| {
-                let v = value.get();
-                value.set(if v >= max { 0 } else { v + 1 });
+                step_wheel_value(&value, max, 1);
                 on_change();
             });
         }
@@ -102,14 +107,12 @@ impl WheelColumn {
                 let mut acc = scroll_acc.get() + dy;
                 let mut changed = false;
                 while acc >= 0.8 {
-                    let v = value.get();
-                    value.set(if v >= max { 0 } else { v + 1 });
+                    step_wheel_value(&value, max, 1);
                     acc -= 1.0;
                     changed = true;
                 }
                 while acc <= -0.8 {
-                    let v = value.get();
-                    value.set(if v == 0 { max } else { v - 1 });
+                    step_wheel_value(&value, max, -1);
                     acc += 1.0;
                     changed = true;
                 }
@@ -140,6 +143,12 @@ impl WheelColumn {
         self.curr_btn.set_label(&format!("{v:02}"));
         self.next_btn.set_label(&format!("{next:02}"));
     }
+}
+
+fn step_wheel_value(value: &Cell<u32>, max: u32, delta: i32) {
+    let span = (max as i32) + 1;
+    let next = (value.get() as i32 + delta).rem_euclid(span) as u32;
+    value.set(next);
 }
 
 fn build_timer_ui(
@@ -313,7 +322,7 @@ fn build_timer_ui(
         "ram-tbar-symbolic",
         19,
         36,
-        "Toggle draggable floating timer widget",
+        "Toggle draggable floating timer widget (T)",
     );
     if is_tbar_enabled(&data_dir) {
         tbar_btn.add_css_class("header-icon-btn-active");
@@ -324,10 +333,10 @@ fn build_timer_ui(
     let spacer = GtkBox::new(Orientation::Horizontal, 0);
     spacer.set_hexpand(true);
 
-    let stop_btn = fixed_icon_button("ram-stop-symbolic", 19, 36, "Terminate timer");
+    let stop_btn = fixed_icon_button("ram-stop-symbolic", 19, 36, "Terminate timer (X / Del)");
     stop_btn.add_css_class("header-danger-btn");
 
-    let start_btn = fixed_icon_button("ram-play-symbolic", 19, 36, "Start timer");
+    let start_btn = fixed_icon_button("ram-play-symbolic", 19, 36, "Start timer (Enter)");
     start_btn.add_css_class("header-icon-btn-active");
 
     action_row.append(&tbar_btn);
@@ -449,6 +458,111 @@ fn build_timer_ui(
         user_edited.get() && total != initial_minutes_shared.get()
     });
 
+    // Keyboard navigation on hour & minute wheels (Up/Down/PgUp/PgDn to adjust, Left/Right to switch, Enter to start)
+    for (is_hour, wheel, sibling_btn) in [
+        (true, &hour_wheel, &min_wheel.curr_btn),
+        (false, &min_wheel, &hour_wheel.curr_btn),
+    ] {
+        let key_ctrl = EventControllerKey::new();
+        let value = wheel.value.clone();
+        let max = wheel.max;
+        let on_change = on_wheel_user_change.clone();
+        let sibling_c = sibling_btn.clone();
+        let start_c = start_btn.clone();
+        key_ctrl.connect_key_pressed(move |_, key, _, mods| {
+            if mods.contains(gdk::ModifierType::CONTROL_MASK) {
+                return glib::Propagation::Proceed;
+            }
+            match key {
+                gdk::Key::Up | gdk::Key::k | gdk::Key::K | gdk::Key::plus | gdk::Key::equal => {
+                    step_wheel_value(&value, max, 1);
+                    on_change();
+                    glib::Propagation::Stop
+                }
+                gdk::Key::Down | gdk::Key::j | gdk::Key::J | gdk::Key::minus => {
+                    step_wheel_value(&value, max, -1);
+                    on_change();
+                    glib::Propagation::Stop
+                }
+                gdk::Key::Page_Up => {
+                    step_wheel_value(&value, max, 5);
+                    on_change();
+                    glib::Propagation::Stop
+                }
+                gdk::Key::Page_Down => {
+                    step_wheel_value(&value, max, -5);
+                    on_change();
+                    glib::Propagation::Stop
+                }
+                gdk::Key::Right if is_hour => {
+                    sibling_c.grab_focus();
+                    glib::Propagation::Stop
+                }
+                gdk::Key::Left if !is_hour => {
+                    sibling_c.grab_focus();
+                    glib::Propagation::Stop
+                }
+                gdk::Key::Return | gdk::Key::KP_Enter => {
+                    start_c.emit_clicked();
+                    glib::Propagation::Stop
+                }
+                _ => glib::Propagation::Proceed,
+            }
+        });
+        wheel.curr_btn.add_controller(key_ctrl);
+    }
+
+    // Root shortcuts: 1-4 presets, T toggle top bar, X/Del stop, Ctrl+Enter/Ctrl+S start
+    {
+        let key_ctrl = EventControllerKey::new();
+        let freq_buttons_c = freq_buttons.clone();
+        let start_c = start_btn.clone();
+        let stop_c = stop_btn.clone();
+        let tbar_c = tbar_btn.clone();
+        key_ctrl.connect_key_pressed(move |_, key, _, mods| {
+            let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
+            if ctrl {
+                if matches!(
+                    key,
+                    gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::s | gdk::Key::S
+                ) {
+                    start_c.emit_clicked();
+                    return glib::Propagation::Stop;
+                }
+                return glib::Propagation::Proceed;
+            }
+            let preset_idx = match key {
+                gdk::Key::_1 | gdk::Key::KP_1 => Some(0),
+                gdk::Key::_2 | gdk::Key::KP_2 => Some(1),
+                gdk::Key::_3 | gdk::Key::KP_3 => Some(2),
+                gdk::Key::_4 | gdk::Key::KP_4 => Some(3),
+                _ => None,
+            };
+            if let Some(idx) = preset_idx {
+                if let Some(btn) = freq_buttons_c.borrow().get(idx) {
+                    if btn.is_visible() {
+                        btn.emit_clicked();
+                        return glib::Propagation::Stop;
+                    }
+                }
+            }
+            match key {
+                gdk::Key::t | gdk::Key::T => {
+                    tbar_c.emit_clicked();
+                    glib::Propagation::Stop
+                }
+                gdk::Key::x | gdk::Key::X | gdk::Key::Delete | gdk::Key::BackSpace => {
+                    if stop_c.is_visible() {
+                        stop_c.emit_clicked();
+                    }
+                    glib::Propagation::Stop
+                }
+                _ => glib::Propagation::Proceed,
+            }
+        });
+        root.add_controller(key_ctrl);
+    }
+
     (init_from_state_fn)();
     (refresh_fn)();
 
@@ -458,6 +572,7 @@ fn build_timer_ui(
         init_from_state_fn,
         is_dirty_fn,
         close_btn,
+        initial_focus: min_wheel.curr_btn.clone(),
     }
 }
 
@@ -481,6 +596,18 @@ pub fn create_timer_window(
     };
     let built = build_timer_ui(state.clone(), data_dir, false, on_started);
     window.set_child(Some(&built.root));
+    {
+        let win_c = window.clone();
+        let key_ctrl = EventControllerKey::new();
+        key_ctrl.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                win_c.set_visible(false);
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        window.add_controller(key_ctrl);
+    }
 
     {
         let state = state.clone();
@@ -501,6 +628,7 @@ pub fn create_timer_window(
         window,
         refresh_fn: built.refresh_fn,
         init_from_state_fn: built.init_from_state_fn,
+        initial_focus: built.initial_focus,
     }
 }
 
@@ -543,6 +671,11 @@ pub fn open_timer_popup(
         let handle_c = handle.clone();
         btn.connect_clicked(move |_| handle_c.close());
     }
+    built.initial_focus.grab_focus();
+    let focus_c = built.initial_focus.clone();
+    glib::idle_add_local_once(move || {
+        focus_c.grab_focus();
+    });
 
     {
         let state = state.clone();

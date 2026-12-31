@@ -14,6 +14,7 @@ struct PopupEntry {
     is_dirty: Rc<dyn Fn() -> bool>,
     dirty_message: String,
     on_close: Option<Rc<dyn Fn()>>,
+    on_escape: Rc<RefCell<Option<Rc<dyn Fn() -> bool>>>>,
     shake_gen: Rc<Cell<u64>>,
 }
 
@@ -27,6 +28,12 @@ pub struct PopupHandle {
 impl PopupHandle {
     pub fn close(&self) {
         close_popup_by_id(&self.overlay, &self.stack, self.id);
+    }
+
+    pub fn set_on_escape(&self, cb: Rc<dyn Fn() -> bool>) {
+        if let Some(entry) = self.stack.borrow().iter().find(|e| e.id == self.id) {
+            *entry.on_escape.borrow_mut() = Some(cb);
+        }
     }
 
     #[allow(dead_code)]
@@ -58,6 +65,15 @@ impl PopupHost {
             let stack_c = stack.clone();
             key_ctrl.connect_key_pressed(move |_, key, _, _| {
                 if key == gtk4::gdk::Key::Escape && !stack_c.borrow().is_empty() {
+                    let on_esc = stack_c
+                        .borrow()
+                        .last()
+                        .and_then(|e| e.on_escape.borrow().clone());
+                    if let Some(cb) = on_esc {
+                        if cb() {
+                            return gtk4::glib::Propagation::Stop;
+                        }
+                    }
                     try_dismiss_top(&overlay_c, &stack_c);
                     return gtk4::glib::Propagation::Stop;
                 }
@@ -75,6 +91,10 @@ impl PopupHost {
 
     pub fn widget(&self) -> &Overlay {
         &self.overlay
+    }
+
+    pub fn has_open_popup(&self) -> bool {
+        !self.stack.borrow().is_empty()
     }
 
     pub fn max_popup_content_height(&self, reserved_chrome_px: i32) -> i32 {
@@ -166,6 +186,7 @@ impl PopupHost {
             is_dirty,
             dirty_message: dirty_message.into(),
             on_close,
+            on_escape: Rc::new(RefCell::new(None)),
             shake_gen,
         });
         self.overlay.add_overlay(&scrim);

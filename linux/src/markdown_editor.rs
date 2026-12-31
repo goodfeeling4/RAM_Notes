@@ -1061,6 +1061,43 @@ pub fn open_markdown_editor(
         cb();
     }
 
+    {
+        let win_c = win.clone();
+        let find_bar_c = find_bar.clone();
+        let find_entry_c = find_entry.clone();
+        let ed_view_c = editor_view.clone();
+        let save_c = save_doc.clone();
+        let key_ctrl = gtk4::EventControllerKey::new();
+        key_ctrl.connect_key_pressed(move |_, key, _, mods| {
+            let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
+            if key == gdk::Key::Escape {
+                if find_bar_c.is_visible() {
+                    find_bar_c.set_visible(false);
+                    ed_view_c.grab_focus();
+                } else {
+                    win_c.close();
+                }
+                return glib::Propagation::Stop;
+            }
+            if ctrl {
+                match key {
+                    gdk::Key::s | gdk::Key::S => {
+                        save_c();
+                        return glib::Propagation::Stop;
+                    }
+                    gdk::Key::f | gdk::Key::F => {
+                        find_bar_c.set_visible(true);
+                        find_entry_c.grab_focus();
+                        return glib::Propagation::Stop;
+                    }
+                    _ => {}
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        win.add_controller(key_ctrl);
+    }
+
     win.present();
 }
 
@@ -1427,6 +1464,28 @@ fn wire_find_replace(
 
     btn_next.connect_clicked(jump_match(true));
     btn_prev.connect_clicked(jump_match(false));
+    {
+        let btn_next = btn_next.clone();
+        find_entry.connect_activate(move |_| btn_next.emit_clicked());
+    }
+    {
+        let btn_prev = btn_prev.clone();
+        let key_ctrl = gtk4::EventControllerKey::new();
+        key_ctrl.connect_key_pressed(move |_, key, _, mods| {
+            if (key == gdk::Key::Return || key == gdk::Key::KP_Enter)
+                && mods.contains(gdk::ModifierType::SHIFT_MASK)
+            {
+                btn_prev.emit_clicked();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        find_entry.add_controller(key_ctrl);
+    }
+    {
+        let btn_replace_one = btn_replace_one.clone();
+        replace_entry.connect_activate(move |_| btn_replace_one.emit_clicked());
+    }
 
     {
         let find_entry = find_entry.clone();

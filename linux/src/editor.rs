@@ -9,8 +9,9 @@ use crate::popup::PopupHost;
 use chrono::{Datelike, Local, NaiveDate, TimeZone, Timelike};
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box as GtkBox, Button, Calendar, CheckButton, DropDown, Entry, Label, Orientation,
-    PolicyType, ScrolledWindow, SpinButton, StringList, TextView,
+    gdk, glib, Align, Box as GtkBox, Button, Calendar, CheckButton, DropDown, Entry,
+    EventControllerKey, Label, Orientation, PolicyType, PropagationPhase, ScrolledWindow,
+    SpinButton, StringList, TextView,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -136,7 +137,7 @@ pub fn open_task_editor(
     heading_lbl.add_css_class("app-title");
     heading_lbl.set_hexpand(true);
     heading_lbl.set_halign(Align::Start);
-    let top_close_btn = fixed_icon_button("ram-close-symbolic", 16, 30, "Close");
+    let top_close_btn = fixed_icon_button("ram-close-symbolic", 16, 30, "Close (Esc)");
     top_close_btn.add_css_class("bucket-icon-btn");
     heading_row.append(&heading_lbl);
     heading_row.append(&top_close_btn);
@@ -197,6 +198,7 @@ pub fn open_task_editor(
     // 4. Description (optional, hidden until show clicked)
     let desc_view = TextView::new();
     desc_view.set_wrap_mode(gtk4::WrapMode::WordChar);
+    desc_view.set_accepts_tab(false);
     if let Some(t) = &existing {
         desc_view.buffer().set_text(&t.description);
     }
@@ -211,7 +213,9 @@ pub fn open_task_editor(
     let flags_row = GtkBox::new(Orientation::Horizontal, 16);
     flags_row.set_halign(Align::Start);
     let important_check = CheckButton::with_label("Important");
+    important_check.set_tooltip_text(Some("Toggle important (Alt+I)"));
     let pinned_check = CheckButton::with_label("Pin task");
+    pinned_check.set_tooltip_text(Some("Toggle pin (Alt+P)"));
     if let Some(t) = &existing {
         important_check.set_active(t.is_important);
         pinned_check.set_active(t.is_pinned);
@@ -233,6 +237,7 @@ pub fn open_task_editor(
     let sub_title_entry = Entry::new();
     sub_title_entry.add_css_class("subtask-input");
     sub_title_entry.set_placeholder_text(Some("Add subtask..."));
+    sub_title_entry.set_tooltip_text(Some("Focus subtask input (Alt+S) · Enter to add"));
     sub_title_entry.set_hexpand(true);
 
     let sub_time_options = Rc::new(RefCell::new({
@@ -267,11 +272,13 @@ pub fn open_task_editor(
     let deadline_btn_row = GtkBox::new(Orientation::Horizontal, 8);
     let date_btn = icon_text_button("ram-calendar-symbolic", "Set date", 14);
     date_btn.add_css_class("pill-btn");
+    date_btn.set_tooltip_text(Some("Pick deadline date (Alt+D)"));
     date_btn.set_hexpand(true);
     let time_btn = icon_text_button("ram-clock-symbolic", "Set time", 14);
     time_btn.add_css_class("pill-btn");
+    time_btn.set_tooltip_text(Some("Pick deadline time (Alt+T)"));
     time_btn.set_hexpand(true);
-    let clear_deadline_btn = fixed_icon_button("ram-close-symbolic", 16, 36, "Clear deadline");
+    let clear_deadline_btn = fixed_icon_button("ram-close-symbolic", 16, 36, "Clear deadline (Alt+X)");
     clear_deadline_btn.add_css_class("bucket-danger-btn");
     clear_deadline_btn.set_visible(initial_deadline_ms > 0);
     deadline_btn_row.append(&date_btn);
@@ -282,13 +289,19 @@ pub fn open_task_editor(
     // Quick deadline preset chips (+1h, +3h, +1d, +3d, +7d)
     let quick_row = GtkBox::new(Orientation::Horizontal, 6);
     quick_row.set_homogeneous(true);
-    for (label, hours) in [("+1h", 1i64), ("+3h", 3), ("+1d", 24), ("+3d", 72), ("+7d", 168)] {
+    let mut quick_chips: Vec<Button> = Vec::new();
+    for (idx, (label, hours)) in [("+1h", 1i64), ("+3h", 3), ("+1d", 24), ("+3d", 72), ("+7d", 168)]
+        .into_iter()
+        .enumerate()
+    {
         let chip = Button::with_label(label);
         chip.add_css_class("pill-btn");
+        chip.set_tooltip_text(Some(&format!("Set deadline {label} from now (Alt+{})", idx + 1)));
         chip.set_hexpand(true);
         quick_row.append(&chip);
         // Wired after inline pickers are created
         chip.set_widget_name(&hours.to_string());
+        quick_chips.push(chip);
     }
     root.append(&quick_row);
 
@@ -429,6 +442,9 @@ pub fn open_task_editor(
             picker_container.set_visible(show);
             calendar.set_visible(show);
             time_picker_box.set_visible(false);
+            if show {
+                calendar.grab_focus();
+            }
         });
     }
     {
@@ -436,6 +452,7 @@ pub fn open_task_editor(
         let picker_container = picker_container.clone();
         let calendar = calendar.clone();
         let time_picker_box = time_picker_box.clone();
+        let hour_spin = hour_spin.clone();
         let update_deadline_ui = update_deadline_ui.clone();
         time_btn.connect_clicked(move |_| {
             let show = !time_picker_box.is_visible();
@@ -446,6 +463,9 @@ pub fn open_task_editor(
             picker_container.set_visible(show);
             time_picker_box.set_visible(show);
             calendar.set_visible(false);
+            if show {
+                hour_spin.grab_focus();
+            }
         });
     }
     {
@@ -892,14 +912,20 @@ pub fn open_task_editor(
 
     {
         let append = append_pending_subtask.clone();
+        let sub_entry = sub_title_entry.clone();
         add_sub_btn.connect_clicked(move |_| {
-            append();
+            if append() {
+                sub_entry.grab_focus();
+            }
         });
     }
     {
         let append = append_pending_subtask.clone();
+        let sub_entry = sub_title_entry.clone();
         sub_title_entry.connect_activate(move |_| {
-            append();
+            if append() {
+                sub_entry.grab_focus();
+            }
         });
     }
 
@@ -912,7 +938,7 @@ pub fn open_task_editor(
     actions.set_margin_top(8);
     actions.set_margin_bottom(12);
     actions.set_margin_end(18);
-    let cancel_btn = fixed_icon_button("ram-close-symbolic", 19, 36, "Cancel");
+    let cancel_btn = fixed_icon_button("ram-close-symbolic", 19, 36, "Cancel (Esc)");
     cancel_btn.add_css_class("header-icon-btn");
     let save_btn = fixed_icon_button(
         if is_edit {
@@ -922,7 +948,11 @@ pub fn open_task_editor(
         },
         19,
         36,
-        if is_edit { "Save task" } else { "Add task" },
+        if is_edit {
+            "Save task (Enter in title · Ctrl+Enter)"
+        } else {
+            "Add task (Enter in title · Ctrl+Enter)"
+        },
     );
     save_btn.add_css_class("header-icon-btn-active");
     actions.append(&cancel_btn);
@@ -995,7 +1025,7 @@ pub fn open_task_editor(
         cancel_btn.connect_clicked(move |_| handle.close());
     }
 
-    {
+    let submit_task: Rc<dyn Fn()> = {
         let handle = popup_handle.clone();
         let title_entry = title_entry.clone();
         let desc_view = desc_view.clone();
@@ -1008,12 +1038,15 @@ pub fn open_task_editor(
         let buckets_owned: Vec<String> = buckets.iter().map(|b| b.id.clone()).collect();
         let bucket_dropdown = bucket_dropdown.clone();
         let fallback_bucket = initial_bucket_id.to_string();
+        let important_check = important_check.clone();
+        let pinned_check = pinned_check.clone();
 
-        save_btn.connect_clicked(move |_| {
+        Rc::new(move || {
             let title = title_entry.text().trim().to_string();
             if title.is_empty() {
                 error_lbl.set_text("Enter a task title");
                 error_lbl.set_visible(true);
+                title_entry.grab_focus();
                 return;
             }
             if !append_pending_subtask() {
@@ -1050,10 +1083,143 @@ pub fn open_task_editor(
             );
             on_save(target_bucket_id, note);
             handle.close();
+        })
+    };
+
+    {
+        let submit = submit_task.clone();
+        save_btn.connect_clicked(move |_| submit());
+    }
+    {
+        let submit = submit_task.clone();
+        title_entry.connect_activate(move |_| submit());
+    }
+    for chk in [&important_check, &pinned_check] {
+        let submit = submit_task.clone();
+        let key_ctrl = EventControllerKey::new();
+        key_ctrl.connect_key_pressed(move |_, key, _, mods| {
+            if !mods.contains(gdk::ModifierType::CONTROL_MASK)
+                && !mods.contains(gdk::ModifierType::ALT_MASK)
+                && (key == gdk::Key::Return || key == gdk::Key::KP_Enter)
+            {
+                submit();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
         });
+        chk.add_controller(key_ctrl);
     }
 
-    if !is_edit {
+    {
+        let editing_subtask_id = editing_subtask_id.clone();
+        let cancel_edit_subtask = cancel_edit_subtask.clone();
+        let sub_title_entry = sub_title_entry.clone();
+        let picker_container = picker_container.clone();
+        let calendar = calendar.clone();
+        let time_picker_box = time_picker_box.clone();
+        popup_handle.set_on_escape(Rc::new(move || {
+            if editing_subtask_id.borrow().is_some() {
+                cancel_edit_subtask();
+                sub_title_entry.grab_focus();
+                return true;
+            }
+            if picker_container.is_visible() {
+                picker_container.set_visible(false);
+                calendar.set_visible(false);
+                time_picker_box.set_visible(false);
+                return true;
+            }
+            false
+        }));
+    }
+
+    {
+        let key_ctrl = EventControllerKey::new();
+        key_ctrl.set_propagation_phase(PropagationPhase::Capture);
+        let submit = submit_task.clone();
+        let important_check = important_check.clone();
+        let pinned_check = pinned_check.clone();
+        let sub_title_entry = sub_title_entry.clone();
+        let date_btn = date_btn.clone();
+        let time_btn = time_btn.clone();
+        let clear_deadline_btn = clear_deadline_btn.clone();
+        key_ctrl.connect_key_pressed(move |_, key, _, mods| {
+            let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
+            let alt = mods.contains(gdk::ModifierType::ALT_MASK);
+            if ctrl {
+                match key {
+                    gdk::Key::s | gdk::Key::S | gdk::Key::Return | gdk::Key::KP_Enter => {
+                        submit();
+                        return glib::Propagation::Stop;
+                    }
+                    _ => {}
+                }
+            }
+            if alt && !ctrl {
+                match key {
+                    gdk::Key::i | gdk::Key::I => {
+                        important_check.set_active(!important_check.is_active());
+                        return glib::Propagation::Stop;
+                    }
+                    gdk::Key::p | gdk::Key::P => {
+                        pinned_check.set_active(!pinned_check.is_active());
+                        return glib::Propagation::Stop;
+                    }
+                    gdk::Key::s | gdk::Key::S => {
+                        sub_title_entry.grab_focus();
+                        return glib::Propagation::Stop;
+                    }
+                    gdk::Key::d | gdk::Key::D => {
+                        date_btn.emit_clicked();
+                        return glib::Propagation::Stop;
+                    }
+                    gdk::Key::t | gdk::Key::T => {
+                        time_btn.emit_clicked();
+                        return glib::Propagation::Stop;
+                    }
+                    gdk::Key::x | gdk::Key::X | gdk::Key::BackSpace => {
+                        if clear_deadline_btn.is_visible() {
+                            clear_deadline_btn.emit_clicked();
+                        }
+                        return glib::Propagation::Stop;
+                    }
+                    _ => {
+                        let chip_idx = match key {
+                            gdk::Key::_1 | gdk::Key::KP_1 => Some(0),
+                            gdk::Key::_2 | gdk::Key::KP_2 => Some(1),
+                            gdk::Key::_3 | gdk::Key::KP_3 => Some(2),
+                            gdk::Key::_4 | gdk::Key::KP_4 => Some(3),
+                            gdk::Key::_5 | gdk::Key::KP_5 => Some(4),
+                            _ => None,
+                        };
+                        if let Some(chip) = chip_idx.and_then(|i| quick_chips.get(i)) {
+                            chip.emit_clicked();
+                            return glib::Propagation::Stop;
+                        }
+                    }
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        outer.add_controller(key_ctrl);
+    }
+
+    if initial_edit_subtask_id.is_none() {
         title_entry.grab_focus();
+        if is_edit {
+            title_entry.set_position(-1);
+        }
+        let title_c = title_entry.clone();
+        glib::idle_add_local_once(move || {
+            title_c.grab_focus();
+            if is_edit {
+                title_c.set_position(-1);
+            }
+        });
+    } else {
+        let sub_c = sub_title_entry.clone();
+        glib::idle_add_local_once(move || {
+            sub_c.grab_focus();
+        });
     }
 }

@@ -15,9 +15,9 @@ use crate::style::build_css;
 use crate::timer_window::{create_timer_window, open_timer_popup};
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Application, ApplicationWindow, Box as GtkBox, Button, CenterBox, CheckButton,
-    CssProvider, Entry, Label, Orientation, PolicyType, ScrolledWindow, Stack,
-    StackTransitionType, Window,
+    gdk, glib, Align, Application, ApplicationWindow, Box as GtkBox, Button, CenterBox,
+    CheckButton, CssProvider, Entry, EventControllerKey, Label, Orientation, PolicyType,
+    ScrolledWindow, Stack, StackTransitionType, Window,
 };
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -35,6 +35,15 @@ struct OverduePopupState {
     list_box: GtkBox,
 }
 
+struct RenderedBucketUi {
+    bucket_id: String,
+    card: GtkBox,
+    name_entry: Entry,
+    add_task_btn: Button,
+    overdue_btn: Button,
+    task_cards: Vec<(String, gtk4::Widget)>,
+}
+
 struct AppCtx {
     state: Rc<RefCell<HotState>>,
     data_dir: PathBuf,
@@ -43,14 +52,20 @@ struct AppCtx {
     buckets_scroll: ScrolledWindow,
     buckets_row: GtkBox,
     rendered_bucket_cards: Rc<RefCell<Vec<(String, GtkBox)>>>,
+    rendered_buckets: Rc<RefCell<Vec<RenderedBucketUi>>>,
     active_drag_bucket: Rc<RefCell<Option<ActiveBucketDrag>>>,
     last_rendered_bucket_count: Rc<Cell<usize>>,
     pending_scroll_bucket_idx: Rc<Cell<Option<usize>>>,
+    selected_bucket_id: Rc<RefCell<Option<String>>>,
+    pending_focus_task: Rc<RefCell<Option<(String, String)>>>,
+    pending_rename_bucket: Rc<RefCell<Option<String>>>,
     history_scroll: ScrolledWindow,
     history_row: GtkBox,
     css_provider: CssProvider,
     main_window: ApplicationWindow,
     popup_host: PopupHost,
+    sync_btn: Button,
+    timer_btn: Button,
     history_btn: Button,
     theme_btn: Button,
     timer_popup_refresh: Rc<RefCell<Option<Rc<dyn Fn()>>>>,
@@ -107,27 +122,43 @@ pub fn run(start_timer_only: bool) {
         let spacer = GtkBox::new(Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
 
-        let add_bucket_btn =
-            fixed_icon_button("ram-bucket-add-symbolic", 19, 36, "Create a new bucket");
+        let add_bucket_btn = fixed_icon_button(
+            "ram-bucket-add-symbolic",
+            19,
+            36,
+            "Create a new bucket (B / Ctrl+Shift+N)",
+        );
         add_bucket_btn.add_css_class("header-icon-btn-active");
 
-        let sync_btn = fixed_icon_button("ram-sync-symbolic", 19, 36, "Direct Hotspot / LAN Sync");
+        let sync_btn = fixed_icon_button(
+            "ram-sync-symbolic",
+            19,
+            36,
+            "Direct Hotspot / LAN Sync (S / Ctrl+L)",
+        );
         sync_btn.add_css_class("header-icon-btn");
 
-        let timer_btn = fixed_icon_button("ram-timer-symbolic", 19, 36, "Open focus timer");
+        let timer_btn =
+            fixed_icon_button("ram-timer-symbolic", 19, 36, "Open focus timer (T / Ctrl+T)");
         timer_btn.add_css_class("header-icon-btn");
 
         let history_btn = fixed_icon_button(
             "ram-history-symbolic",
             19,
             36,
-            "View 30-day deleted task history",
+            "View 30-day deleted task history (H / Ctrl+H)",
         );
         history_btn.add_css_class("header-icon-btn");
 
         let (theme_icon, theme_tip) = match state.borrow().theme {
-            ThemePreference::Paper => ("ram-theme-dark-symbolic", "Switch to Ink theme"),
-            ThemePreference::Ink => ("ram-theme-light-symbolic", "Switch to Paper theme"),
+            ThemePreference::Paper => (
+                "ram-theme-dark-symbolic",
+                "Switch to Ink theme (Ctrl+Shift+T)",
+            ),
+            ThemePreference::Ink => (
+                "ram-theme-light-symbolic",
+                "Switch to Paper theme (Ctrl+Shift+T)",
+            ),
         };
         let theme_btn = fixed_icon_button(theme_icon, 19, 36, theme_tip);
         theme_btn.add_css_class("header-icon-btn");
@@ -252,14 +283,20 @@ pub fn run(start_timer_only: bool) {
             buckets_scroll,
             buckets_row,
             rendered_bucket_cards,
+            rendered_buckets: Rc::new(RefCell::new(Vec::new())),
             active_drag_bucket,
             last_rendered_bucket_count: Rc::new(Cell::new(0)),
             pending_scroll_bucket_idx,
+            selected_bucket_id: Rc::new(RefCell::new(None)),
+            pending_focus_task: Rc::new(RefCell::new(None)),
+            pending_rename_bucket: Rc::new(RefCell::new(None)),
             history_scroll,
             history_row,
             css_provider,
             main_window: main_window.clone(),
             popup_host,
+            sync_btn: sync_btn.clone(),
+            timer_btn: timer_btn.clone(),
             history_btn: history_btn.clone(),
             theme_btn: theme_btn.clone(),
             timer_popup_refresh: Rc::new(RefCell::new(None)),
@@ -383,32 +420,7 @@ pub fn run(start_timer_only: bool) {
         {
             let ctx = ctx.clone();
             add_bucket_btn.connect_clicked(move |_| {
-                let new_idx = {
-                    let mut st = ctx.state.borrow_mut();
-                    let count = st.buckets.len() + 1;
-                    let ts = now_ms();
-                    let has_explicit_order = st.buckets.iter().any(|b| b.order_updated_at_ms > 0);
-                    let next_sort_order = if has_explicit_order {
-                        st.buckets.iter().map(|b| b.sort_order).max().unwrap_or(-1) + 1
-                    } else {
-                        0
-                    };
-                    st.buckets.push(TaskBucket {
-                        id: new_id("bucket"),
-                        name: format!("Bucket {count}"),
-                        tasks: Vec::new(),
-                        created_at_ms: ts,
-                        updated_at_ms: ts,
-                        name_updated_at_ms: ts,
-                        sort_order: next_sort_order,
-                        order_updated_at_ms: if has_explicit_order { ts } else { 0 },
-                    });
-                    let _ = save_state(&ctx.data_dir, &st);
-                    st.buckets.len().saturating_sub(1)
-                };
-                *ctx.show_history.borrow_mut() = false;
-                ctx.pending_scroll_bucket_idx.set(Some(new_idx));
-                render(&ctx);
+                create_bucket_and_focus(&ctx, false);
             });
         }
 
@@ -468,8 +480,14 @@ pub fn run(start_timer_only: bool) {
                 };
                 ctx.css_provider.load_from_string(&build_css(new_theme));
                 let (icon_name, theme_tip) = match new_theme {
-                    ThemePreference::Paper => ("ram-theme-dark-symbolic", "Switch to Ink theme"),
-                    ThemePreference::Ink => ("ram-theme-light-symbolic", "Switch to Paper theme"),
+                    ThemePreference::Paper => (
+                        "ram-theme-dark-symbolic",
+                        "Switch to Ink theme (Ctrl+Shift+T)",
+                    ),
+                    ThemePreference::Ink => (
+                        "ram-theme-light-symbolic",
+                        "Switch to Paper theme (Ctrl+Shift+T)",
+                    ),
                 };
                 update_icon_only_button(&ctx.theme_btn, icon_name, theme_tip);
                 if let Some(refresh) = ctx.timer_popup_refresh.borrow().as_ref() {
@@ -589,6 +607,176 @@ pub fn run(start_timer_only: bool) {
             });
         }
 
+        // Keyboard-driven main window navigation and shortcuts
+        {
+            let ctx_k = ctx.clone();
+            let key_ctrl = EventControllerKey::new();
+            key_ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
+            key_ctrl.connect_key_pressed(move |_, key, _, mods| {
+                if ctx_k.popup_host.has_open_popup() {
+                    return glib::Propagation::Proceed;
+                }
+                let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
+                let shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
+                let alt = mods.contains(gdk::ModifierType::ALT_MASK);
+                if alt {
+                    return glib::Propagation::Proceed;
+                }
+                let in_history = *ctx_k.show_history.borrow();
+
+                if ctrl {
+                    if shift {
+                        match key {
+                            gdk::Key::n | gdk::Key::N => {
+                                create_bucket_and_focus(&ctx_k, true);
+                                return glib::Propagation::Stop;
+                            }
+                            gdk::Key::t | gdk::Key::T => {
+                                ctx_k.theme_btn.emit_clicked();
+                                return glib::Propagation::Stop;
+                            }
+                            _ => {}
+                        }
+                    } else {
+                        match key {
+                            gdk::Key::n | gdk::Key::N if !in_history => {
+                                if let Some(idx) = target_bucket_index(&ctx_k) {
+                                    if let Some(rb) = ctx_k.rendered_buckets.borrow().get(idx) {
+                                        rb.add_task_btn.emit_clicked();
+                                        return glib::Propagation::Stop;
+                                    }
+                                }
+                            }
+                            gdk::Key::t | gdk::Key::T => {
+                                ctx_k.timer_btn.emit_clicked();
+                                return glib::Propagation::Stop;
+                            }
+                            gdk::Key::h | gdk::Key::H => {
+                                ctx_k.history_btn.emit_clicked();
+                                return glib::Propagation::Stop;
+                            }
+                            gdk::Key::l | gdk::Key::L => {
+                                ctx_k.sync_btn.emit_clicked();
+                                return glib::Propagation::Stop;
+                            }
+                            gdk::Key::o | gdk::Key::O if !in_history => {
+                                if let Some(idx) = target_bucket_index(&ctx_k) {
+                                    if let Some(rb) = ctx_k.rendered_buckets.borrow().get(idx) {
+                                        rb.overdue_btn.emit_clicked();
+                                        return glib::Propagation::Stop;
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    return glib::Propagation::Proceed;
+                }
+
+                if is_text_input_focused(&ctx_k.main_window) {
+                    return glib::Propagation::Proceed;
+                }
+
+                if key == gdk::Key::Escape && in_history {
+                    ctx_k.history_btn.emit_clicked();
+                    return glib::Propagation::Stop;
+                }
+
+                match key {
+                    gdk::Key::n | gdk::Key::N if !in_history => {
+                        if let Some(idx) = target_bucket_index(&ctx_k) {
+                            if let Some(rb) = ctx_k.rendered_buckets.borrow().get(idx) {
+                                rb.add_task_btn.emit_clicked();
+                                return glib::Propagation::Stop;
+                            }
+                        }
+                    }
+                    gdk::Key::b | gdk::Key::B => {
+                        create_bucket_and_focus(&ctx_k, true);
+                        return glib::Propagation::Stop;
+                    }
+                    gdk::Key::t | gdk::Key::T => {
+                        ctx_k.timer_btn.emit_clicked();
+                        return glib::Propagation::Stop;
+                    }
+                    gdk::Key::h | gdk::Key::H => {
+                        ctx_k.history_btn.emit_clicked();
+                        return glib::Propagation::Stop;
+                    }
+                    gdk::Key::s | gdk::Key::S => {
+                        ctx_k.sync_btn.emit_clicked();
+                        return glib::Propagation::Stop;
+                    }
+                    gdk::Key::o | gdk::Key::O if !in_history => {
+                        if let Some(idx) = target_bucket_index(&ctx_k) {
+                            if let Some(rb) = ctx_k.rendered_buckets.borrow().get(idx) {
+                                rb.overdue_btn.emit_clicked();
+                                return glib::Propagation::Stop;
+                            }
+                        }
+                    }
+                    gdk::Key::F2 if !in_history => {
+                        if let Some(idx) = target_bucket_index(&ctx_k) {
+                            let entry_opt = ctx_k
+                                .rendered_buckets
+                                .borrow()
+                                .get(idx)
+                                .map(|rb| rb.name_entry.clone());
+                            if let Some(entry) = entry_opt {
+                                entry.set_can_focus(true);
+                                entry.grab_focus();
+                                entry.select_region(0, -1);
+                                return glib::Propagation::Stop;
+                            }
+                        }
+                    }
+                    gdk::Key::Up | gdk::Key::k | gdk::Key::K if !in_history => {
+                        if move_task_focus_vertical(&ctx_k, -1) {
+                            return glib::Propagation::Stop;
+                        }
+                    }
+                    gdk::Key::Down | gdk::Key::j | gdk::Key::J if !in_history => {
+                        if move_task_focus_vertical(&ctx_k, 1) {
+                            return glib::Propagation::Stop;
+                        }
+                    }
+                    gdk::Key::Left if !in_history => {
+                        if move_bucket_focus_horizontal(&ctx_k, -1) {
+                            return glib::Propagation::Stop;
+                        }
+                    }
+                    gdk::Key::Right if !in_history => {
+                        if move_bucket_focus_horizontal(&ctx_k, 1) {
+                            return glib::Propagation::Stop;
+                        }
+                    }
+                    _ => {
+                        if !in_history {
+                            let digit_idx = match key {
+                                gdk::Key::_1 | gdk::Key::KP_1 => Some(0),
+                                gdk::Key::_2 | gdk::Key::KP_2 => Some(1),
+                                gdk::Key::_3 | gdk::Key::KP_3 => Some(2),
+                                gdk::Key::_4 | gdk::Key::KP_4 => Some(3),
+                                gdk::Key::_5 | gdk::Key::KP_5 => Some(4),
+                                gdk::Key::_6 | gdk::Key::KP_6 => Some(5),
+                                gdk::Key::_7 | gdk::Key::KP_7 => Some(6),
+                                gdk::Key::_8 | gdk::Key::KP_8 => Some(7),
+                                gdk::Key::_9 | gdk::Key::KP_9 => Some(8),
+                                _ => None,
+                            };
+                            if let Some(idx) = digit_idx {
+                                if focus_bucket_by_index(&ctx_k, idx) {
+                                    return glib::Propagation::Stop;
+                                }
+                            }
+                        }
+                    }
+                }
+                glib::Propagation::Proceed
+            });
+            main_window.add_controller(key_ctrl);
+        }
+
         main_window.present();
     });
 
@@ -637,6 +825,173 @@ fn render(ctx: &Rc<AppCtx>) {
     refresh_overdue_popup(ctx);
 }
 
+fn create_bucket_and_focus(ctx: &Rc<AppCtx>, focus_rename: bool) {
+    let (new_idx, new_id_str) = {
+        let mut st = ctx.state.borrow_mut();
+        let count = st.buckets.len() + 1;
+        let ts = now_ms();
+        let has_explicit_order = st.buckets.iter().any(|b| b.order_updated_at_ms > 0);
+        let next_sort_order = if has_explicit_order {
+            st.buckets.iter().map(|b| b.sort_order).max().unwrap_or(-1) + 1
+        } else {
+            0
+        };
+        let b_id = new_id("bucket");
+        st.buckets.push(TaskBucket {
+            id: b_id.clone(),
+            name: format!("Bucket {count}"),
+            tasks: Vec::new(),
+            created_at_ms: ts,
+            updated_at_ms: ts,
+            name_updated_at_ms: ts,
+            sort_order: next_sort_order,
+            order_updated_at_ms: if has_explicit_order { ts } else { 0 },
+        });
+        let _ = save_state(&ctx.data_dir, &st);
+        (st.buckets.len().saturating_sub(1), b_id)
+    };
+    *ctx.show_history.borrow_mut() = false;
+    *ctx.selected_bucket_id.borrow_mut() = Some(new_id_str.clone());
+    ctx.pending_scroll_bucket_idx.set(Some(new_idx));
+    if focus_rename {
+        *ctx.pending_rename_bucket.borrow_mut() = Some(new_id_str);
+    }
+    render(ctx);
+}
+
+fn set_selected_bucket(ctx: &Rc<AppCtx>, bucket_id: &str) {
+    *ctx.selected_bucket_id.borrow_mut() = Some(bucket_id.to_string());
+    let buckets = ctx.rendered_buckets.borrow();
+    for rb in buckets.iter() {
+        if rb.bucket_id == bucket_id {
+            rb.card.add_css_class("bucket-card-focused");
+        } else {
+            rb.card.remove_css_class("bucket-card-focused");
+        }
+    }
+}
+
+fn is_text_input_focused(window: &ApplicationWindow) -> bool {
+    let Some(focused) = gtk4::prelude::GtkWindowExt::focus(window) else {
+        return false;
+    };
+    focused.is::<gtk4::Text>()
+        || focused.is::<gtk4::TextView>()
+        || focused.is::<Entry>()
+        || focused.ancestor(Entry::static_type()).is_some()
+        || focused.ancestor(gtk4::TextView::static_type()).is_some()
+}
+
+fn target_bucket_index(ctx: &Rc<AppCtx>) -> Option<usize> {
+    let focused_b_id = {
+        let buckets = ctx.rendered_buckets.borrow();
+        if buckets.is_empty() {
+            return None;
+        }
+        if let Some(focused) = gtk4::prelude::GtkWindowExt::focus(&ctx.main_window) {
+            if let Some(idx) = buckets
+                .iter()
+                .position(|rb| focused == rb.card || focused.is_ancestor(&rb.card))
+            {
+                let b_id = buckets[idx].bucket_id.clone();
+                drop(buckets);
+                set_selected_bucket(ctx, &b_id);
+                return Some(idx);
+            }
+        }
+        ctx.selected_bucket_id.borrow().clone()
+    };
+
+    let buckets = ctx.rendered_buckets.borrow();
+    if let Some(b_id) = focused_b_id {
+        if let Some(idx) = buckets.iter().position(|rb| rb.bucket_id == b_id) {
+            return Some(idx);
+        }
+    }
+    Some(0)
+}
+
+fn scroll_bucket_into_view(ctx: &Rc<AppCtx>, idx: usize) {
+    let hadj = ctx.buckets_scroll.hadjustment();
+    let upper = hadj.upper();
+    let page = hadj.page_size();
+    if upper > page && page > 0.0 {
+        let max_x = (upper - page).max(0.0);
+        let step = 370.0 + 12.0;
+        let center = (idx as f64) * step + 185.0;
+        let target_x = (center - page * 0.5).clamp(0.0, max_x);
+        hadj.set_value(target_x);
+    }
+}
+
+fn focus_bucket_by_index(ctx: &Rc<AppCtx>, idx: usize) -> bool {
+    let (b_id, target_widget) = {
+        let buckets = ctx.rendered_buckets.borrow();
+        let Some(rb) = buckets.get(idx) else {
+            return false;
+        };
+        let w = rb
+            .task_cards
+            .first()
+            .map(|(_, w)| w.clone())
+            .unwrap_or_else(|| rb.add_task_btn.clone().upcast());
+        (rb.bucket_id.clone(), w)
+    };
+    set_selected_bucket(ctx, &b_id);
+    scroll_bucket_into_view(ctx, idx);
+    target_widget.grab_focus();
+    true
+}
+
+fn move_bucket_focus_horizontal(ctx: &Rc<AppCtx>, delta: isize) -> bool {
+    let count = ctx.rendered_buckets.borrow().len();
+    if count == 0 {
+        return false;
+    }
+    let cur = target_bucket_index(ctx).unwrap_or(0) as isize;
+    let next = (cur + delta).clamp(0, (count - 1) as isize) as usize;
+    focus_bucket_by_index(ctx, next)
+}
+
+fn move_task_focus_vertical(ctx: &Rc<AppCtx>, delta: isize) -> bool {
+    let Some(b_idx) = target_bucket_index(ctx) else {
+        return false;
+    };
+    let focused = gtk4::prelude::GtkWindowExt::focus(&ctx.main_window);
+    let (b_id, target_widget) = {
+        let buckets = ctx.rendered_buckets.borrow();
+        let Some(rb) = buckets.get(b_idx) else {
+            return false;
+        };
+        let w = if rb.task_cards.is_empty() {
+            rb.add_task_btn.clone().upcast()
+        } else {
+            let cur_pos = focused.as_ref().and_then(|f| {
+                rb.task_cards
+                    .iter()
+                    .position(|(_, w)| f == w || f.is_ancestor(w))
+            });
+            let next_pos = match cur_pos {
+                Some(pos) => ((pos as isize) + delta).clamp(0, (rb.task_cards.len() - 1) as isize)
+                    as usize,
+                None => {
+                    if delta >= 0 {
+                        0
+                    } else {
+                        rb.task_cards.len() - 1
+                    }
+                }
+            };
+            rb.task_cards[next_pos].1.clone()
+        };
+        (rb.bucket_id.clone(), w)
+    };
+    set_selected_bucket(ctx, &b_id);
+    scroll_bucket_into_view(ctx, b_idx);
+    target_widget.grab_focus();
+    true
+}
+
 fn render_buckets_view(ctx: &Rc<AppCtx>) {
     let current_ms = now_ms();
     let st = ctx.state.borrow();
@@ -644,7 +999,19 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
     let prev_bucket_count = ctx.last_rendered_bucket_count.get();
     ctx.last_rendered_bucket_count.set(bucket_count);
 
+    let active_bucket_id = {
+        let mut sel = ctx.selected_bucket_id.borrow_mut();
+        let valid = sel
+            .as_ref()
+            .is_some_and(|id| st.buckets.iter().any(|b| &b.id == id));
+        if !valid {
+            *sel = st.buckets.first().map(|b| b.id.clone());
+        }
+        sel.clone()
+    };
+
     ctx.rendered_bucket_cards.borrow_mut().clear();
+    ctx.rendered_buckets.borrow_mut().clear();
     while let Some(child) = ctx.buckets_row.first_child() {
         ctx.buckets_row.remove(&child);
     }
@@ -652,8 +1019,22 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
     for bucket in &st.buckets {
         let card = GtkBox::new(Orientation::Vertical, 10);
         card.add_css_class("bucket-card");
+        if active_bucket_id.as_deref() == Some(bucket.id.as_str()) {
+            card.add_css_class("bucket-card-focused");
+        }
         card.set_size_request(370, -1);
         card.set_vexpand(true);
+        {
+            let ctx_c = ctx.clone();
+            let b_id = bucket.id.clone();
+            let click_ctrl = gtk4::GestureClick::new();
+            click_ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
+            click_ctrl.set_button(0);
+            click_ctrl.connect_pressed(move |_, _, _, _| {
+                set_selected_bucket(&ctx_c, &b_id);
+            });
+            card.add_controller(click_ctrl);
+        }
         ctx.rendered_bucket_cards
             .borrow_mut()
             .push((bucket.id.clone(), card.clone()));
@@ -742,7 +1123,7 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
         name_entry.set_width_chars(16);
         name_entry.set_can_focus(false);
         name_entry.add_css_class("bucket-title-entry");
-        name_entry.set_tooltip_text(Some("Click to rename bucket"));
+        name_entry.set_tooltip_text(Some("Click or press F2 to rename bucket"));
 
         {
             let entry_c = name_entry.clone();
@@ -817,7 +1198,7 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
         }
 
         let add_task_btn =
-            fixed_icon_button("ram-add-symbolic", 17, 32, "Add task to this bucket");
+            fixed_icon_button("ram-add-symbolic", 17, 32, "Add task to this bucket (N / Ctrl+N)");
         add_task_btn.add_css_class("bucket-icon-btn");
         {
             let b_id = bucket.id.clone();
@@ -832,6 +1213,7 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
                     None,
                     None,
                     Rc::new(move |target_bucket_id, note| {
+                        let saved_id = note.id.clone();
                         {
                             let mut st = ctx_save.state.borrow_mut();
                             let ts = now_ms().max(note.updated_at_ms);
@@ -842,6 +1224,8 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
                             }
                             let _ = save_state(&ctx_save.data_dir, &st);
                         }
+                        *ctx_save.pending_focus_task.borrow_mut() =
+                            Some((target_bucket_id, saved_id));
                         render(&ctx_save);
                     }),
                 );
@@ -863,11 +1247,12 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
 
         let active_tasks = bucket.active_tasks(current_ms);
         let overdue_count = bucket.overdue_tasks(current_ms).len();
+        let mut rendered_task_cards: Vec<(String, gtk4::Widget)> = Vec::new();
         if active_tasks.is_empty() {
             let empty_msg = if overdue_count > 0 {
                 format!("No upcoming tasks · {overdue_count} overdue")
             } else {
-                "No tasks yet · Click + to add".to_string()
+                "No tasks yet · Click + or press N to add".to_string()
             };
             let empty = Label::new(Some(&empty_msg));
             empty.add_css_class("muted-label");
@@ -875,6 +1260,7 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
             list_box.append(&empty);
         } else {
             for task in active_tasks {
+                let task_id = task.id.clone();
                 let task_card = build_task_card(
                     ctx,
                     &task,
@@ -883,6 +1269,7 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
                     },
                     current_ms,
                 );
+                rendered_task_cards.push((task_id, task_card.clone()));
                 list_box.append(&task_card);
             }
         }
@@ -896,7 +1283,7 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
             let btn = icon_text_button("ram-clock-symbolic", &overdue_count.to_string(), 14);
             btn.add_css_class("overdue-pill-btn");
             btn.set_tooltip_text(Some(&format!(
-                "Show {overdue_count} overdue tasks in {}",
+                "Show {overdue_count} overdue tasks in {} (O)",
                 bucket.name
             )));
             btn
@@ -905,7 +1292,7 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
                 "ram-clock-symbolic",
                 15,
                 30,
-                &format!("No overdue tasks in {}", bucket.name),
+                &format!("No overdue tasks in {} (O)", bucket.name),
             );
             btn.add_css_class("overdue-pill-btn-muted");
             btn
@@ -920,6 +1307,14 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
         bottom_row.append(&overdue_btn);
         card.append(&bottom_row);
 
+        ctx.rendered_buckets.borrow_mut().push(RenderedBucketUi {
+            bucket_id: bucket.id.clone(),
+            card: card.clone(),
+            name_entry,
+            add_task_btn,
+            overdue_btn,
+            task_cards: rendered_task_cards,
+        });
         ctx.buckets_row.append(&card);
     }
 
@@ -941,6 +1336,38 @@ fn render_buckets_view(ctx: &Rc<AppCtx>) {
             let target_x = (center - page * 0.5).clamp(0.0, max_x);
             hadj.set_value(target_x);
             ctx.pending_scroll_bucket_idx.set(None);
+        }
+    }
+
+    if let Some(rename_b_id) = ctx.pending_rename_bucket.borrow_mut().take() {
+        let entry_opt = ctx
+            .rendered_buckets
+            .borrow()
+            .iter()
+            .find(|rb| rb.bucket_id == rename_b_id)
+            .map(|rb| rb.name_entry.clone());
+        if let Some(entry) = entry_opt {
+            entry.set_can_focus(true);
+            entry.grab_focus();
+            entry.select_region(0, -1);
+        }
+    } else if let Some((target_b_id, target_t_id)) = ctx.pending_focus_task.borrow_mut().take() {
+        let widget_opt = {
+            let buckets = ctx.rendered_buckets.borrow();
+            buckets
+                .iter()
+                .find(|rb| rb.bucket_id == target_b_id)
+                .and_then(|rb| {
+                    rb.task_cards
+                        .iter()
+                        .find(|(tid, _)| tid == &target_t_id)
+                        .or_else(|| rb.task_cards.first())
+                        .map(|(_, w)| w.clone())
+                        .or_else(|| Some(rb.add_task_btn.clone().upcast()))
+                })
+        };
+        if let Some(w) = widget_opt {
+            w.grab_focus();
         }
     }
 }
@@ -1052,6 +1479,43 @@ fn open_overdue_popup(ctx: &Rc<AppCtx>, bucket_id: &str) {
         .vexpand(true)
         .build();
     let list_box = GtkBox::new(Orientation::Vertical, 8);
+    {
+        let lb_c = list_box.clone();
+        let key_ctrl = EventControllerKey::new();
+        key_ctrl.connect_key_pressed(move |_, key, _, mods| {
+            if mods.contains(gdk::ModifierType::CONTROL_MASK)
+                || mods.contains(gdk::ModifierType::ALT_MASK)
+            {
+                return glib::Propagation::Proceed;
+            }
+            let delta = match key {
+                gdk::Key::Down | gdk::Key::j | gdk::Key::J => 1isize,
+                gdk::Key::Up | gdk::Key::k | gdk::Key::K => -1isize,
+                _ => return glib::Propagation::Proceed,
+            };
+            let mut cards = Vec::new();
+            let mut child = lb_c.first_child();
+            while let Some(w) = child {
+                let next = w.next_sibling();
+                if w.is_focusable() {
+                    cards.push(w);
+                }
+                child = next;
+            }
+            if cards.is_empty() {
+                return glib::Propagation::Proceed;
+            }
+            let cur_pos = cards.iter().position(|w| w.has_focus() || w.is_focus());
+            let next_pos = match cur_pos {
+                Some(p) => ((p as isize) + delta).clamp(0, (cards.len() - 1) as isize) as usize,
+                None if delta >= 0 => 0,
+                None => cards.len() - 1,
+            };
+            cards[next_pos].grab_focus();
+            glib::Propagation::Stop
+        });
+        list_box.add_controller(key_ctrl);
+    }
     scroll.set_child(Some(&list_box));
     root.append(&scroll);
 
@@ -1086,10 +1550,18 @@ fn open_overdue_popup(ctx: &Rc<AppCtx>, bucket_id: &str) {
         handle,
         title_lbl,
         badge_lbl,
-        list_box,
+        list_box: list_box.clone(),
     });
 
     refresh_overdue_popup(ctx);
+    let lb_c = list_box;
+    glib::idle_add_local_once(move || {
+        if let Some(first_card) = lb_c.first_child() {
+            if first_card.is_focusable() {
+                first_card.grab_focus();
+            }
+        }
+    });
 }
 
 enum TaskCardMode {
@@ -1110,6 +1582,7 @@ fn build_task_card(
 ) -> gtk4::Widget {
     let level = task.deadline_color_level(current_ms);
     let card = GtkBox::new(Orientation::Vertical, 6);
+    card.set_focusable(true);
     card.add_css_class("task-card");
     card.add_css_class(&format!("deadline-level-{level}"));
     if task.uses_dark_text(current_ms) {
@@ -1152,13 +1625,14 @@ fn build_task_card(
         actions_box.append(&time_badge);
     }
 
+    let mut toggle_btn_opt: Option<Button> = None;
     if task.has_sub_notes() {
         let toggle_icon = if task.is_sub_notes_visible {
             "ram-chevron-down-symbolic"
         } else {
             "ram-chevron-right-symbolic"
         };
-        let toggle_btn = fixed_icon_button(toggle_icon, 16, 28, "Show/hide sub-notes");
+        let toggle_btn = fixed_icon_button(toggle_icon, 16, 28, "Show/hide sub-notes (Space / V)");
         toggle_btn.add_css_class("icon-btn");
         let t_id = task.id.clone();
         let ctx_c = ctx.clone();
@@ -1201,6 +1675,7 @@ fn build_task_card(
             }
         }
         actions_box.append(&toggle_btn);
+        toggle_btn_opt = Some(toggle_btn);
     }
 
     let md_btn = fixed_icon_button(
@@ -1386,9 +1861,10 @@ fn build_task_card(
     actions_box.append(&md_btn);
     actions_box.append(&pin_btn);
 
-    match &mode {
+    let mut del_btn_opt: Option<Button> = None;
+    let primary_btn = match &mode {
         TaskCardMode::Active { bucket_id } => {
-            let edit_btn = fixed_icon_button("ram-edit-symbolic", 16, 28, "Edit task");
+            let edit_btn = fixed_icon_button("ram-edit-symbolic", 16, 28, "Edit task (Enter / E)");
             edit_btn.add_css_class("icon-btn");
             {
                 let b_id = bucket_id.clone();
@@ -1436,6 +1912,8 @@ fn build_task_card(
                                 }
                                 let _ = save_state(&ctx_save.data_dir, &st);
                             }
+                            *ctx_save.pending_focus_task.borrow_mut() =
+                                Some((target_bucket_id, t_id_save.clone()));
                             render(&ctx_save);
                         }),
                     );
@@ -1448,7 +1926,7 @@ fn build_task_card(
                     "ram-delete-symbolic",
                     16,
                     28,
-                    "Delete (moves to 30-day history)",
+                    "Delete (moves to 30-day history · Del)",
                 );
                 del_btn.add_css_class("icon-btn");
                 {
@@ -1465,7 +1943,9 @@ fn build_task_card(
                     });
                 }
                 actions_box.append(&del_btn);
+                del_btn_opt = Some(del_btn);
             }
+            edit_btn
         }
         TaskCardMode::History { deleted_at_ms, .. } => {
             let del_at = *deleted_at_ms;
@@ -1473,7 +1953,7 @@ fn build_task_card(
                 "ram-restore-symbolic",
                 16,
                 28,
-                "Restore task back to bucket",
+                "Restore task back to bucket (Enter / R)",
             );
             restore_btn.add_css_class("restore-icon-btn");
             {
@@ -1492,7 +1972,7 @@ fn build_task_card(
 
             if !task.is_pinned {
                 let purge_btn =
-                    fixed_icon_button("ram-delete-symbolic", 16, 28, "Delete permanently");
+                    fixed_icon_button("ram-delete-symbolic", 16, 28, "Delete permanently (Del)");
                 purge_btn.add_css_class("danger-icon-btn");
                 {
                     let t_id = task.id.clone();
@@ -1507,8 +1987,93 @@ fn build_task_card(
                     });
                 }
                 actions_box.append(&purge_btn);
+                del_btn_opt = Some(purge_btn);
             }
+            restore_btn
         }
+    };
+
+    {
+        let active_bucket_id = match &mode {
+            TaskCardMode::Active { bucket_id } => Some(bucket_id.clone()),
+            TaskCardMode::History { .. } => None,
+        };
+        let t_id = task.id.clone();
+        let ctx_k = ctx.clone();
+        let md_c = md_btn.clone();
+        let pin_c = pin_btn.clone();
+        let toggle_c = toggle_btn_opt.clone();
+        let primary_c = primary_btn;
+        let del_c = del_btn_opt;
+        let key_ctrl = EventControllerKey::new();
+        key_ctrl.connect_key_pressed(move |_, key, _, mods| {
+            if mods.contains(gdk::ModifierType::CONTROL_MASK)
+                || mods.contains(gdk::ModifierType::ALT_MASK)
+            {
+                return glib::Propagation::Proceed;
+            }
+            match key {
+                gdk::Key::Return | gdk::Key::KP_Enter => {
+                    primary_c.emit_clicked();
+                    return glib::Propagation::Stop;
+                }
+                gdk::Key::e | gdk::Key::E if active_bucket_id.is_some() => {
+                    primary_c.emit_clicked();
+                    return glib::Propagation::Stop;
+                }
+                gdk::Key::r | gdk::Key::R if active_bucket_id.is_none() => {
+                    primary_c.emit_clicked();
+                    return glib::Propagation::Stop;
+                }
+                gdk::Key::p | gdk::Key::P => {
+                    if let Some(b_id) = &active_bucket_id {
+                        *ctx_k.pending_focus_task.borrow_mut() = Some((b_id.clone(), t_id.clone()));
+                    }
+                    pin_c.emit_clicked();
+                    return glib::Propagation::Stop;
+                }
+                gdk::Key::m | gdk::Key::M => {
+                    md_c.emit_clicked();
+                    return glib::Propagation::Stop;
+                }
+                gdk::Key::space | gdk::Key::v | gdk::Key::V => {
+                    if let Some(btn) = &toggle_c {
+                        if let Some(b_id) = &active_bucket_id {
+                            *ctx_k.pending_focus_task.borrow_mut() =
+                                Some((b_id.clone(), t_id.clone()));
+                        }
+                        btn.emit_clicked();
+                        return glib::Propagation::Stop;
+                    }
+                }
+                gdk::Key::Delete | gdk::Key::BackSpace => {
+                    if let Some(btn) = &del_c {
+                        if let Some(b_id) = &active_bucket_id {
+                            let next_focus = {
+                                let buckets = ctx_k.rendered_buckets.borrow();
+                                buckets.iter().find(|rb| &rb.bucket_id == b_id).and_then(|rb| {
+                                    let pos =
+                                        rb.task_cards.iter().position(|(id, _)| id == &t_id)?;
+                                    rb.task_cards
+                                        .get(pos + 1)
+                                        .or_else(|| {
+                                            pos.checked_sub(1).and_then(|i| rb.task_cards.get(i))
+                                        })
+                                        .map(|(id, _)| (b_id.clone(), id.clone()))
+                                })
+                            };
+                            *ctx_k.pending_focus_task.borrow_mut() =
+                                next_focus.or_else(|| Some((b_id.clone(), String::new())));
+                        }
+                        btn.emit_clicked();
+                        return glib::Propagation::Stop;
+                    }
+                }
+                _ => {}
+            }
+            glib::Propagation::Proceed
+        });
+        card.add_controller(key_ctrl);
     }
 
     if meta_text.is_empty() {
@@ -2166,8 +2731,12 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
     peer_entry.set_text(&saved_peer);
     peer_entry.set_hexpand(true);
 
-    let sync_now_btn = fixed_icon_button("ram-sync-symbolic", 18, 34, "Sync Now");
+    let sync_now_btn = fixed_icon_button("ram-sync-symbolic", 18, 34, "Sync Now (Enter)");
     sync_now_btn.add_css_class("header-icon-btn-active");
+    {
+        let sync_btn_c = sync_now_btn.clone();
+        peer_entry.connect_activate(move |_| sync_btn_c.emit_clicked());
+    }
     peer_row.append(&peer_entry);
     peer_row.append(&sync_now_btn);
 

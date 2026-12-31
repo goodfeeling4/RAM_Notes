@@ -376,6 +376,10 @@ button.danger-icon-btn:hover label {{
     padding: 10px;
 }}
 
+.bucket-card-focused {{
+    border: 1.5px solid {accent};
+}}
+
 .bucket-card-dragging {{
     opacity: 0.48;
     border-color: {accent};
@@ -1296,6 +1300,18 @@ button.md-danger-btn:hover image {{
     padding: 6px 10px;
     font-size: 12px;
     font-weight: 700;
+}}
+
+.task-card:focus-visible {{
+    outline: 2px solid {accent};
+    outline-offset: -2px;
+}}
+
+button:focus-visible,
+dropdown:focus-visible > button,
+checkbutton:focus-visible > check {{
+    outline: 2px solid {accent};
+    outline-offset: 2px;
 }}
 "#,
     );
