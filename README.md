@@ -1,17 +1,19 @@
 # RAM-Notes
 
-Low-RAM, ADHD-friendly sticky task buckets & runway timer for **Android** and **Linux**, backed by a shared WAL SQLite schema and E2E-encrypted LAN/hotspot QR sync.
+Low-RAM, ADHD-friendly sticky task buckets, Markdown workspace, & runway timer for **Android** and **Linux**, backed by a shared WAL SQLite schema (`DB_VERSION = 13`) and E2E-encrypted LAN/hotspot QR sync.
 
 ## Stack
 - **Android:** Pure native Kotlin (JVM 17), classic Views (`android.app.Activity`, `android.widget.*`), `SQLiteOpenHelper`, `AppWidgetProvider`, `TileService`, ZXing QR (`com.google.zxing:core`). Zero Flutter/Compose/AndroidX/Coroutines.
-- **Linux:** Rust (`gtk4`, `rusqlite`, `wayland-client` + `wayland-protocols-wlr`, `p256`, `aes-gcm`, `hkdf`, `qrcode`).
+- **Linux:** Rust (`gtk4`, `rusqlite`, `pulldown-cmark`, `wayland-client` + `wayland-protocols-wlr`, `p256`, `aes-gcm`, `hkdf`, `qrcode`).
 
 ## Core Features
-- **Task Buckets & Subtasks:** Bucketed tasks with important flag (red dot), take-time presets, 7-day deadline horizon, and expandable subtasks.
-- **Runway Timer:** `[15, 25, 45, 60]m` presets, 5-minute exit cue, Android color-wash notification + widget, Linux Wayland top-bar overlay (`--tbar`).
-- **30-Day History & Tombstones:** Soft-deleted tasks retained for 30 days with restore/purge and conflict-free sync tombstones.
+- **Task Buckets & Subtasks:** Bucketed tasks with drag-and-drop column reordering, Important task styling, optional duration & 7-day urgency deadline ramp, per-bucket bottom-left Overdue popup, expandable subtasks, and pinned-task protection.
+- **Markdown Workspace:** Direct `.md` attachment per task and subtask with disk mirroring (`md_notes/`), live split preview, LaTeX-to-Unicode math, and Find & Replace.
+- **Keyboard-Driven Linux UI:** Full keyboard navigation across buckets (`Left`/`Right`, `1`–`9`), task cards (`Up`/`Down`/`J`/`K`, `Enter`/`E`, `P`, `M`, `Space`/`V`, `Del`), global shortcuts (`N`, `B`, `F2`, `O`, `T`, `H`, `S`), and `Enter`-to-save in task popups.
+- **Runway Timer:** Frequent duration chips (`[15, 25, 45, 60]m` defaults), 5-minute exit cue, Android color-wash notification + widget, Linux Wayland top-bar overlay (`--tbar`).
+- **30-Day History & Tombstones:** Soft-deleted tasks and unlinked `.md` files retained for 30 days with restore/purge and conflict-free sync tombstones.
 - **Encrypted LAN/Hotspot Sync:** QR pairing + ECDH/AES-256-GCM + ECDSA-signed sync on port `47474`.
-- **Linux Wallpaper:** Renders active tasks onto desktop wallpaper (`--render-wallpaper`).
+- **Linux Wallpaper:** Renders active tasks onto desktop wallpaper (`--render-wallpaper`) with lock/logout privacy via `ram-notesd.service`.
 
 ## Build & Test
 - **Android:**
@@ -60,6 +62,14 @@ cargo build --release --locked
 ### Launch in Linux (Super key)
 Press the **Super** (Windows) key, type `RAM-Notes`, and press **Enter** (also searchable by `hram`, `notes`, `sticky`, `timer`, or `todo`).
 
+### Linux CLI Quick Reference
+- `ram-notes` — Launch desktop app
+- `ram-notes --timer` — Launch timer-only window
+- `ram-notes --daemon` — Run LAN sync + wallpaper lock/unlock daemon (`47474`)
+- `ram-notes --tbar [MINS|stop]` — Start/update or stop Wayland top-bar timer overlay
+- `ram-notes --wallpaper-on` / `--wallpaper-off` / `--render-wallpaper [PATH]` — Control desktop wallpaper task rendering
+- `ram-notes --install [--no-daemon]` / `--uninstall` — Install or remove desktop integration
+
 ### Uninstall
 ```bash
 ./install-linux.sh --uninstall
@@ -70,8 +80,10 @@ ram-notes --uninstall
 ```
 
 ## Docs
-- [Architecture](docs/00_ARCHITECTURE_DECISION_RECORD.md)
-- [Data, Storage & Sync](docs/01_DATA_AND_STORAGE_SPEC.md)
-- [UI & Platform Surfaces](docs/02_UI_AND_FEATURE_PARITY_SPEC.md)
+- [Architecture Decision Record](docs/00_ARCHITECTURE_DECISION_RECORD.md)
+- [Data, Storage & Sync Spec](docs/01_DATA_AND_STORAGE_SPEC.md)
+- [UI & Platform Surfaces Spec](docs/02_UI_AND_FEATURE_PARITY_SPEC.md)
 - [SQLite Schema & Queries](docs/03_SQLITE_SCHEMA_AND_QUERIES.md)
+- [Full System Explanation & Keyboard Reference](docs/04_FULL_EXPLANATION.md)
+- [Operational Runbook](docs/05_OPERATIONAL_RUNBOOK.md)
 - [Archive](docs/archive/)
