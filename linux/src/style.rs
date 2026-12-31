@@ -676,7 +676,10 @@ button.overdue-pill-btn {{
     font-weight: 700;
 }}
 
-button.overdue-pill-btn label,
+button.overdue-pill-btn label {{
+    color: {accent};
+}}
+
 button.overdue-pill-btn image {{
     color: {danger};
 }}
