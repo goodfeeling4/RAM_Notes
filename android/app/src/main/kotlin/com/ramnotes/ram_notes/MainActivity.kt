@@ -184,6 +184,9 @@ class MainActivity : Activity() {
         mainHandler.removeCallbacks(minuteRefreshRunnable)
         mainHandler.postDelayed(minuteRefreshRunnable, 60_000L)
         LanSyncManager.triggerStartupSyncIfNeeded(this, repo)
+        if (currentState.timer.isRunning && !TimerForegroundService.isActive()) {
+            TimerWidgetProvider.updateTimerWidgets(this)
+        }
     }
 
     override fun onStop() {

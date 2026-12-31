@@ -26,28 +26,33 @@ class SyncForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         active.set(true)
-        val notification = TimerNotificationHelper.prepareForegroundNotification(applicationContext)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                TimerNotificationHelper.NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            )
-        } else {
-            startForeground(TimerNotificationHelper.NOTIFICATION_ID, notification)
-        }
+        val notification = TimerNotificationHelper.prepareForegroundNotification(
+            applicationContext,
+            forceShowSyncEndpoint = true
+        )
+        promoteToForeground(notification)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             LanSyncManager.stopServer()
             val shouldRefresh = active.compareAndSet(true, false)
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            stopForegroundAndSelf(shouldKeepNotification())
             if (shouldRefresh) {
                 TimerNotificationHelper.onSyncServiceStopped(applicationContext)
             }
             return START_NOT_STICKY
+        }
+
+        if (intent?.action == ACTION_REBIND) {
+            if (active.get()) {
+                val notification = TimerNotificationHelper.prepareForegroundNotification(
+                    applicationContext,
+                    forceShowSyncEndpoint = true
+                )
+                promoteToForeground(notification)
+            }
+            return START_STICKY
         }
 
         active.set(true)
@@ -61,8 +66,7 @@ class SyncForegroundService : Service() {
             onError = {
                 mainHandler.post {
                     if (!LanSyncManager.isServerRunning() && active.compareAndSet(true, false)) {
-                        stopForeground(STOP_FOREGROUND_REMOVE)
-                        stopSelf()
+                        stopForegroundAndSelf(shouldKeepNotification())
                         TimerNotificationHelper.onSyncServiceStopped(applicationContext)
                     }
                 }
@@ -70,6 +74,27 @@ class SyncForegroundService : Service() {
         )
         TimerNotificationHelper.refresh(applicationContext)
         return START_STICKY
+    }
+
+    private fun promoteToForeground(notification: android.app.Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                TimerNotificationHelper.NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            )
+        } else {
+            startForeground(TimerNotificationHelper.NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun shouldKeepNotification(): Boolean =
+        TimerForegroundService.isActive() ||
+            RamNotesRepository.getInstance(applicationContext).loadState().timer.hasStarted
+
+    private fun stopForegroundAndSelf(keepNotification: Boolean) {
+        stopForeground(if (keepNotification) STOP_FOREGROUND_DETACH else STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     override fun onDestroy() {
@@ -83,6 +108,7 @@ class SyncForegroundService : Service() {
     companion object {
         const val ACTION_START = "com.ramnotes.ram_notes.ACTION_SYNC_START"
         const val ACTION_STOP = "com.ramnotes.ram_notes.ACTION_SYNC_STOP"
+        const val ACTION_REBIND = "com.ramnotes.ram_notes.ACTION_SYNC_REBIND"
 
         private val active = AtomicBoolean(false)
 
@@ -93,9 +119,21 @@ class SyncForegroundService : Service() {
             context.startForegroundService(intent)
         }
 
+        fun refreshForegroundBinding(context: Context) {
+            if (!active.get()) return
+            val intent = Intent(context, SyncForegroundService::class.java).setAction(ACTION_REBIND)
+            try {
+                context.startService(intent)
+            } catch (_: Exception) {
+            }
+        }
+
         fun stop(context: Context) {
             val intent = Intent(context, SyncForegroundService::class.java).setAction(ACTION_STOP)
-            context.startService(intent)
+            try {
+                context.startService(intent)
+            } catch (_: Exception) {
+            }
         }
     }
 }

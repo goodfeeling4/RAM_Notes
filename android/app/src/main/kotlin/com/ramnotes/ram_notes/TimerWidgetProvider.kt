@@ -38,7 +38,13 @@ class TimerWidgetProvider : AppWidgetProvider() {
         val (timer, nowMs) = resolveTimerState(repo)
         val frequentPresets = repo.getFrequentTimerPresets(PRESET_SLOT_IDS.size)
         syncTimerAlarm(context, timer)
-        TimerNotificationHelper.syncNotification(context, timer, nowMs)
+        val fgsManaged = TimerForegroundService.syncWithTimer(context, timer, nowMs)
+        TimerNotificationHelper.syncNotification(
+            context = context,
+            timer = timer,
+            nowMs = nowMs,
+            allowTickAlarmFallback = !fgsManaged
+        )
         val views = buildTimerViews(context, timer, nowMs, frequentPresets)
         for (appWidgetId in appWidgetIds) {
             appWidgetManager.updateAppWidget(appWidgetId, views)
@@ -82,15 +88,27 @@ class TimerWidgetProvider : AppWidgetProvider() {
                         val (timer, nowMs) = resolveTimerState(repo)
                         if (timer.isRunning && timer.isCompleted(nowMs)) {
                             repo.completeTimerIfExpired()
-                        } else {
+                        } else if (!TimerForegroundService.isActive()) {
                             TimerNotificationHelper.syncNotification(appCtx, timer, nowMs)
-                            maybeRefreshWidgetsOnTick(appCtx, repo, timer, nowMs)
+                            refreshWidgetsOnTick(appCtx, repo, timer, nowMs)
                         }
                     }
                     ACTION_TIMER_REPOST -> {
                         val (timer, nowMs) = resolveTimerState(repo)
                         if ((timer.isRunning && !timer.isCompleted(nowMs)) || SyncForegroundService.isActive()) {
-                            TimerNotificationHelper.forceRepost(appCtx, timer, nowMs)
+                            val fgsManaged = TimerForegroundService.syncWithTimer(appCtx, timer, nowMs)
+                            TimerNotificationHelper.forceRepost(
+                                context = appCtx,
+                                timer = timer,
+                                nowMs = nowMs,
+                                allowTickAlarmFallback = !fgsManaged
+                            )
+                            if (TimerForegroundService.isActive()) {
+                                TimerForegroundService.refreshForegroundBinding(appCtx)
+                            }
+                            if (SyncForegroundService.isActive()) {
+                                SyncForegroundService.refreshForegroundBinding(appCtx)
+                            }
                         }
                     }
                 }
@@ -151,7 +169,13 @@ class TimerWidgetProvider : AppWidgetProvider() {
             val (timer, nowMs) = resolveTimerState(repo)
             val frequentPresets = repo.getFrequentTimerPresets(PRESET_SLOT_IDS.size)
             syncTimerAlarm(context, timer)
-            TimerNotificationHelper.syncNotification(context, timer, nowMs)
+            val fgsManaged = TimerForegroundService.syncWithTimer(context, timer, nowMs)
+            TimerNotificationHelper.syncNotification(
+                context = context,
+                timer = timer,
+                nowMs = nowMs,
+                allowTickAlarmFallback = !fgsManaged
+            )
             if (ids.isNotEmpty()) {
                 lastWidgetRenderKey = computeWidgetRenderKey(context, timer, nowMs, frequentPresets)
                 val views = buildTimerViews(context, timer, nowMs, frequentPresets)
@@ -161,7 +185,7 @@ class TimerWidgetProvider : AppWidgetProvider() {
             }
         }
 
-        private fun maybeRefreshWidgetsOnTick(
+        internal fun refreshWidgetsOnTick(
             context: Context,
             repo: RamNotesRepository,
             timer: RunwayTimerState,
@@ -347,7 +371,7 @@ class TimerWidgetProvider : AppWidgetProvider() {
             )
         }
 
-        private fun syncTimerAlarm(context: Context, timer: RunwayTimerState) {
+        internal fun syncTimerAlarm(context: Context, timer: RunwayTimerState) {
             val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
             val pending = broadcastPendingIntent(context, 299, ACTION_TIMER_COMPLETE)
             alarmManager.cancel(pending)

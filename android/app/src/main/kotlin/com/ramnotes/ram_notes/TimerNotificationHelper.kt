@@ -72,7 +72,12 @@ object TimerNotificationHelper {
     @Volatile
     private var lastRenderKey: String? = null
 
-    fun syncNotification(context: Context, timer: RunwayTimerState, nowMs: Long) {
+    fun syncNotification(
+        context: Context,
+        timer: RunwayTimerState,
+        nowMs: Long,
+        allowTickAlarmFallback: Boolean = !TimerForegroundService.isActive()
+    ) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val syncEndpoint = currentSyncEndpoint()
         val isDark = isNightMode(context)
@@ -105,7 +110,7 @@ object TimerNotificationHelper {
                 nm.notify(NOTIFICATION_ID, notification)
             }
 
-            if (spec.showChronometer) {
+            if (allowTickAlarmFallback && spec.showChronometer) {
                 scheduleNextTick(context, timer, nowMs)
             } else {
                 cancelTickAlarm(context)
@@ -114,13 +119,21 @@ object TimerNotificationHelper {
     }
 
     /**
-     * Builds the unified notification for [SyncForegroundService.startForeground],
-     * syncing `lastRenderKey` and tick alarms in the same atomic step.
+     * Builds the unified notification for [SyncForegroundService.startForeground] or
+     * [TimerForegroundService.startForeground], syncing `lastRenderKey` and tick alarms
+     * in the same atomic step.
      */
-    fun prepareForegroundNotification(context: Context): Notification {
+    fun prepareForegroundNotification(
+        context: Context,
+        forceShowSyncEndpoint: Boolean = SyncForegroundService.isActive()
+    ): Notification {
         val (timer, nowMs) = resolveTimerState(context)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-        val syncEndpoint = "${LanSyncManager.detectLocalIpAddress()}:${LanSyncManager.DEFAULT_SYNC_PORT}"
+        val syncEndpoint = if (forceShowSyncEndpoint) {
+            "${LanSyncManager.detectLocalIpAddress()}:${LanSyncManager.DEFAULT_SYNC_PORT}"
+        } else {
+            null
+        }
         val isDark = isNightMode(context)
         val spec = computeNotificationUiSpec(timer, nowMs, isDark, syncEndpoint)
 
@@ -128,8 +141,8 @@ object TimerNotificationHelper {
             if (nm != null) {
                 ensureChannel(nm)
             }
-            lastRenderKey = spec.renderKey
-            if (spec.showChronometer) {
+            lastRenderKey = if (spec.shouldShow) spec.renderKey else null
+            if (!TimerForegroundService.isActive() && spec.showChronometer) {
                 scheduleNextTick(context, timer, nowMs)
             } else {
                 cancelTickAlarm(context)
@@ -151,8 +164,11 @@ object TimerNotificationHelper {
 
     fun onSyncServiceStopped(context: Context) {
         val (timer, nowMs) = resolveTimerState(context)
-        if (timer.hasStarted) {
+        if (timer.hasStarted || TimerForegroundService.isActive()) {
             forceRepost(context, timer, nowMs)
+            if (TimerForegroundService.isActive()) {
+                TimerForegroundService.refreshForegroundBinding(context)
+            }
         } else {
             cancel(context)
         }
@@ -169,13 +185,18 @@ object TimerNotificationHelper {
 
     /**
      * Immediately re-posts the active notification (e.g. if Android 14+ allows swiping it away,
-     * or after [SyncForegroundService] stops while a timer is still active).
+     * or after [SyncForegroundService] / [TimerForegroundService] detaches).
      */
-    fun forceRepost(context: Context, timer: RunwayTimerState, nowMs: Long) {
+    fun forceRepost(
+        context: Context,
+        timer: RunwayTimerState,
+        nowMs: Long,
+        allowTickAlarmFallback: Boolean = !TimerForegroundService.isActive()
+    ) {
         synchronized(lock) {
             lastRenderKey = null
         }
-        syncNotification(context, timer, nowMs)
+        syncNotification(context, timer, nowMs, allowTickAlarmFallback)
     }
 
     internal fun computeNotificationUiSpec(
@@ -437,17 +458,21 @@ object TimerNotificationHelper {
         return notification
     }
 
-    private fun scheduleNextTick(context: Context, timer: RunwayTimerState, nowMs: Long) {
-        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-        val endsAtMs = timer.endsAtMs ?: return
+    internal fun computeNextTickDelayMs(timer: RunwayTimerState, nowMs: Long): Long? {
+        if (!timer.isRunning) return null
+        val endsAtMs = timer.endsAtMs ?: return null
         val remainingMs = (endsAtMs - nowMs).coerceAtLeast(0L)
-        if (remainingMs <= 0L) return
-
-        // Schedule a non-wakeup ELAPSED_REALTIME alarm: it will not wake a sleeping screen,
-        // fires cleanly on CPU/screen wake if overdue, and avoids Android 12+ inexact batching delays.
+        if (remainingMs <= 0L) return null
         val msPerStep = (timer.totalSeconds * 1000L) / WAVE_TICK_STEPS
         val intervalMs = msPerStep.coerceIn(MIN_TICK_INTERVAL_MS, MAX_TICK_INTERVAL_MS)
-        val delayMs = minOf(intervalMs, remainingMs)
+        return minOf(intervalMs, remainingMs)
+    }
+
+    private fun scheduleNextTick(context: Context, timer: RunwayTimerState, nowMs: Long) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val delayMs = computeNextTickDelayMs(timer, nowMs) ?: return
+
+        // Fallback non-wakeup ELAPSED_REALTIME alarm when TimerForegroundService could not start from background.
         val triggerAtElapsed = SystemClock.elapsedRealtime() + delayMs
         val pending = timerBroadcastPendingIntent(context, 305, TimerWidgetProvider.ACTION_TIMER_TICK)
 
@@ -463,7 +488,7 @@ object TimerNotificationHelper {
         }
     }
 
-    private fun cancelTickAlarm(context: Context) {
+    fun cancelTickAlarm(context: Context) {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         alarmManager.cancel(timerBroadcastPendingIntent(context, 305, TimerWidgetProvider.ACTION_TIMER_TICK))
     }

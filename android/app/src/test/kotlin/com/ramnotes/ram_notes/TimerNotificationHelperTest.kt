@@ -126,4 +126,26 @@ class TimerNotificationHelperTest {
         assertEquals(0f, doneWithSync.waveFraction, 0.0001f)
         assertTrue(doneWithSync.isOngoing)
     }
+
+    @Test
+    fun computeNextTickDelayMsClampsIntervalAndHandlesStoppedOrExpiredTimers() {
+        val startMs = 1_000L
+
+        val idle = RunwayTimerState.initial(25)
+        assertNull(TimerNotificationHelper.computeNextTickDelayMs(idle, startMs))
+
+        val shortRunning = RunwayTimerState.initial(1).start(startMs)
+        assertEquals(5_000L, TimerNotificationHelper.computeNextTickDelayMs(shortRunning, startMs))
+        assertEquals(2_000L, TimerNotificationHelper.computeNextTickDelayMs(shortRunning, startMs + 58_000L))
+        assertNull(TimerNotificationHelper.computeNextTickDelayMs(shortRunning, startMs + 60_000L))
+
+        val mediumRunning = RunwayTimerState.initial(25).start(startMs)
+        assertEquals(6_250L, TimerNotificationHelper.computeNextTickDelayMs(mediumRunning, startMs))
+
+        val longRunning = RunwayTimerState.initial(120).start(startMs)
+        assertEquals(15_000L, TimerNotificationHelper.computeNextTickDelayMs(longRunning, startMs))
+
+        val paused = mediumRunning.pause(startMs + 10_000L)
+        assertNull(TimerNotificationHelper.computeNextTickDelayMs(paused, startMs + 10_000L))
+    }
 }
