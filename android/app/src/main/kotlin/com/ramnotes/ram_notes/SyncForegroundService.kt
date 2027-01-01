@@ -59,6 +59,7 @@ class SyncForegroundService : Service() {
         val repo = RamNotesRepository.getInstance(applicationContext)
         LanSyncManager.startServer(
             repo = repo,
+            context = applicationContext,
             onMerged = {
                 RamNotesWidgetProvider.updateTaskListWidgets(applicationContext)
                 TimerWidgetProvider.updateTimerWidgets(applicationContext)

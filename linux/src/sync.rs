@@ -1,6 +1,7 @@
 use crate::crypto::{
-    compute_device_id, decrypt_aes_gcm, encrypt_aes_gcm, hkdf_derive_b64, random_hex_16,
-    verify_signature, DeviceIdentity, NonceCache, MAX_CLOCK_SKEW_MS,
+    build_aes_aad, compute_device_id, decrypt_aes_gcm, derive_ecdh_hkdf_aes_key_b64,
+    encrypt_aes_gcm, generate_ephemeral_ecdh_pair, hkdf_derive_b64, is_valid_ecdsa_spki_b64,
+    random_hex_16, verify_signature, DeviceIdentity, NonceCache, MAX_CLOCK_SKEW_MS,
 };
 use crate::models::{now_ms, HotState};
 use crate::storage::{
@@ -14,9 +15,9 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufReader, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -27,6 +28,8 @@ const MAX_SYNC_BODY_BYTES: usize = 8 * 1024 * 1024;
 const MAX_HEADER_LINE_BYTES: usize = 8 * 1024;
 const MAX_HEADER_COUNT: usize = 64;
 const MAX_ACTIVE_SYNC_CONNS: usize = 16;
+const MAX_CONNS_PER_IP: usize = 4;
+const MAX_NONCE_LEN: usize = 128;
 const HEALTH_CONNECT_TIMEOUT_MS: u64 = 1500;
 const HEALTH_READ_TIMEOUT_MS: u64 = 1500;
 const HEALTH_RETRY_DELAY_MS: u64 = 1200;
@@ -601,24 +604,72 @@ fn client_nonce_cache() -> &'static NonceCache {
     CACHE.get_or_init(NonceCache::new)
 }
 
-struct ConnSlot(Arc<AtomicUsize>);
-impl Drop for ConnSlot {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
+#[derive(Default)]
+struct ConnTrackerState {
+    total: usize,
+    per_ip: HashMap<String, usize>,
+}
+
+struct ConnTracker {
+    state: Mutex<ConnTrackerState>,
+}
+
+impl ConnTracker {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(ConnTrackerState::default()),
+        })
+    }
+
+    fn try_acquire(self: &Arc<Self>, ip: &str) -> Option<ConnSlot> {
+        let Ok(mut st) = self.state.lock() else {
+            return None;
+        };
+        if st.total >= MAX_ACTIVE_SYNC_CONNS {
+            return None;
+        }
+        let ip_count = st.per_ip.get(ip).copied().unwrap_or(0);
+        if ip_count >= MAX_CONNS_PER_IP {
+            return None;
+        }
+        st.total += 1;
+        st.per_ip.insert(ip.to_string(), ip_count + 1);
+        Some(ConnSlot {
+            tracker: self.clone(),
+            ip: ip.to_string(),
+        })
     }
 }
 
-fn try_acquire_conn_slot(counter: &Arc<AtomicUsize>) -> Option<ConnSlot> {
-    loop {
-        let cur = counter.load(Ordering::Acquire);
-        if cur >= MAX_ACTIVE_SYNC_CONNS {
-            return None;
+struct ConnSlot {
+    tracker: Arc<ConnTracker>,
+    ip: String,
+}
+
+impl Drop for ConnSlot {
+    fn drop(&mut self) {
+        if let Ok(mut st) = self.tracker.state.lock() {
+            st.total = st.total.saturating_sub(1);
+            if let Some(count) = st.per_ip.get_mut(&self.ip) {
+                if *count <= 1 {
+                    st.per_ip.remove(&self.ip);
+                } else {
+                    *count -= 1;
+                }
+            }
         }
-        if counter
-            .compare_exchange(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
-            return Some(ConnSlot(counter.clone()));
+    }
+}
+
+fn normalize_remote_ip(addr: SocketAddr) -> String {
+    match addr.ip() {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                v4.to_string()
+            } else {
+                v6.to_string()
+            }
         }
     }
 }
@@ -660,19 +711,23 @@ fn read_bounded_line(
 }
 
 fn read_exact_bounded(reader: &mut impl Read, count: usize, deadline: Instant) -> Option<Vec<u8>> {
-    let mut buf = vec![0u8; count];
-    let mut offset = 0usize;
-    while offset < count {
+    // Allocate incrementally in 8 KB chunks so an unauthenticated peer sending a large
+    // Content-Length header without body bytes cannot trigger an immediate multi-MB allocation.
+    let mut out = Vec::with_capacity(count.min(16 * 1024));
+    let mut chunk = [0u8; 8192];
+    while out.len() < count {
         if Instant::now() > deadline {
             return None;
         }
-        match reader.read(&mut buf[offset..]) {
+        let remaining = count - out.len();
+        let to_read = remaining.min(chunk.len());
+        match reader.read(&mut chunk[..to_read]) {
             Ok(0) => return None,
-            Ok(n) => offset += n,
+            Ok(n) => out.extend_from_slice(&chunk[..n]),
             Err(_) => return None,
         }
     }
-    Some(buf)
+    Some(out)
 }
 
 fn read_bounded_stream(
@@ -721,13 +776,21 @@ pub fn create_pairing_uri(data_dir: &Path, local_ip: &str, port: u16) -> Result<
     let id = DeviceIdentity::load_or_create(data_dir)?;
     let tok = random_hex_16();
     let expires_ms = now_ms() + PAIRING_TTL_MS;
+    let (eph_priv_b64, eph_pub_b64url) = generate_ephemeral_ecdh_pair()?;
     set_meta(data_dir, "pairing_token", &tok);
     set_meta(data_dir, "pairing_expires_ms", &expires_ms.to_string());
+    set_meta(data_dir, "pairing_eph_priv_b64", &eph_priv_b64);
     Ok(format!(
-        "ramnotes://{local_ip}:{port}?id={}&pk={}&tok={tok}",
+        "ramnotes://{local_ip}:{port}?id={}&pk={}&epk={eph_pub_b64url}&tok={tok}",
         id.device_id,
         id.public_key_b64url()
     ))
+}
+
+pub fn clear_pairing_session(data_dir: &Path) {
+    delete_meta(data_dir, "pairing_token");
+    delete_meta(data_dir, "pairing_expires_ms");
+    delete_meta(data_dir, "pairing_eph_priv_b64");
 }
 
 pub fn detect_local_ip() -> String {
@@ -772,7 +835,7 @@ pub fn start_sync_server(
 ) -> Result<SyncServerHandle, String> {
     let identity = Arc::new(DeviceIdentity::load_or_create(&data_dir)?);
     let nonces = Arc::new(NonceCache::new());
-    let active_conns = Arc::new(AtomicUsize::new(0));
+    let conn_tracker = ConnTracker::new();
     let listener = TcpListener::bind(("0.0.0.0", port))
         .map_err(|e| format!("Failed to bind port {port}: {e}"))?;
 
@@ -783,15 +846,12 @@ pub fn start_sync_server(
     std::thread::spawn(move || {
         while !stop_clone.load(Ordering::Acquire) {
             match listener.accept() {
-                Ok((mut stream, _)) => {
+                Ok((mut stream, peer_addr)) => {
                     if stop_clone.load(Ordering::Acquire) {
                         break;
                     }
-                    let Some(slot) = try_acquire_conn_slot(&active_conns) else {
-                        let remote = stream
-                            .peer_addr()
-                            .map(|a| a.ip().to_string())
-                            .unwrap_or_else(|_| "unknown".to_string());
+                    let remote = normalize_remote_ip(peer_addr);
+                    let Some(slot) = conn_tracker.try_acquire(&remote) else {
                         log_api_receiving(
                             "ANY",
                             "*",
@@ -829,46 +889,92 @@ pub fn start_sync_server(
     Ok(SyncServerHandle { stop_flag, port })
 }
 
-fn verify_incoming_headers(
+struct PrecheckedSyncHeaders {
+    dev_id: String,
+    ts_ms: i64,
+    nonce: String,
+    sig: String,
+    iv: String,
+    pub_b64: String,
+    shared_key_b64: String,
+}
+
+fn precheck_sync_headers(
     data_dir: &Path,
     headers: &HashMap<String, String>,
-    body: &[u8],
-    nonces: &NonceCache,
-) -> Result<(String, String, String), &'static str> {
-    let dev_id = headers
-        .get("x-device-id")
-        .map(String::as_str)
-        .unwrap_or("");
-    let ts_str = headers
-        .get("x-sync-ts")
-        .map(String::as_str)
-        .unwrap_or("");
-    let nonce = headers
-        .get("x-sync-nonce")
-        .map(String::as_str)
-        .unwrap_or("");
-    let sig = headers
-        .get("x-sync-sig")
-        .map(String::as_str)
-        .unwrap_or("");
+) -> Result<PrecheckedSyncHeaders, &'static str> {
+    let dev_id = headers.get("x-device-id").map(String::as_str).unwrap_or("");
+    let ts_str = headers.get("x-sync-ts").map(String::as_str).unwrap_or("");
+    let nonce = headers.get("x-sync-nonce").map(String::as_str).unwrap_or("");
+    let sig = headers.get("x-sync-sig").map(String::as_str).unwrap_or("");
+    let enc = headers.get("x-sync-enc").map(String::as_str).unwrap_or("");
+    let iv = headers.get("x-sync-iv").map(String::as_str).unwrap_or("");
 
+    if dev_id.trim().is_empty() {
+        return Err("missing device id");
+    }
     let ts_ms: i64 = ts_str.parse().map_err(|_| "invalid timestamp")?;
     let current = now_ms();
     if (current - ts_ms).abs() > MAX_CLOCK_SKEW_MS {
         return Err("timestamp out of window");
     }
-    if !nonces.check_and_record(nonce, current)
-        || !check_and_record_nonce_db(data_dir, nonce, current, MAX_CLOCK_SKEW_MS * 2)
-    {
-        return Err("replayed nonce");
+    if nonce.trim().is_empty() || nonce.len() > MAX_NONCE_LEN {
+        return Err("invalid nonce");
+    }
+    if sig.trim().is_empty() {
+        return Err("missing signature");
+    }
+    if enc != "aes-256-gcm" || iv.trim().is_empty() {
+        return Err("encryption required");
     }
     let Some((pub_b64, shared_key_b64)) = get_trusted_peer_keys(data_dir, dev_id) else {
         return Err("untrusted device");
     };
-    if !verify_signature(&pub_b64, ts_ms, nonce, body, sig) {
+    if shared_key_b64.is_empty() {
+        return Err("shared key required (re-pair)");
+    }
+    Ok(PrecheckedSyncHeaders {
+        dev_id: dev_id.to_string(),
+        ts_ms,
+        nonce: nonce.to_string(),
+        sig: sig.to_string(),
+        iv: iv.to_string(),
+        pub_b64,
+        shared_key_b64,
+    })
+}
+
+fn verify_sync_sig_and_record_nonce(
+    data_dir: &Path,
+    pre: &PrecheckedSyncHeaders,
+    body: &[u8],
+    nonces: &NonceCache,
+) -> Result<(), &'static str> {
+    // Verify ECDSA signature BEFORE recording the nonce so unauthenticated traffic cannot
+    // pollute SQLite/memory nonce caches or burn a legitimate peer's nonce.
+    if !verify_signature(
+        &pre.pub_b64,
+        "REQ",
+        "POST",
+        "/sync",
+        &pre.dev_id,
+        pre.ts_ms,
+        &pre.nonce,
+        "aes-256-gcm",
+        &pre.iv,
+        body,
+        &pre.sig,
+    ) {
         return Err("invalid signature");
     }
-    Ok((dev_id.to_string(), shared_key_b64, nonce.to_string()))
+    let current = now_ms();
+    let scoped_nonce = format!("{}:{}", pre.dev_id, pre.nonce);
+    if !nonces.check_and_record(&scoped_nonce, current)
+        || !check_and_record_nonce_db(data_dir, &scoped_nonce, current, MAX_CLOCK_SKEW_MS * 2)
+    {
+        return Err("replayed nonce");
+    }
+    Ok(())
 }
 
 fn handle_client(
@@ -882,12 +988,31 @@ fn handle_client(
     let deadline = Instant::now() + Duration::from_secs(10);
     let remote = stream
         .peer_addr()
-        .map(|a| a.ip().to_string())
+        .map(normalize_remote_ip)
         .unwrap_or_else(|_| "unknown".to_string());
     let local_target = stream
         .local_addr()
         .map(|a| format!("{}:{}", a.ip(), a.port()))
         .unwrap_or_else(|_| format!("0.0.0.0:{DEFAULT_SYNC_PORT}"));
+
+    if !is_peer_in_active_lan_subnet(&remote) {
+        log_api_receiving(
+            "ANY",
+            "*",
+            &local_target,
+            &remote,
+            "403 Forbidden",
+            Some("outside active LAN/hotspot subnet"),
+        );
+        write_http_json(
+            &mut stream,
+            "403 Forbidden",
+            r#"{"error":"forbidden outside active LAN/hotspot subnet"}"#,
+            None,
+        );
+        return;
+    }
+
     let mut reader = BufReader::new(match stream.try_clone() {
         Ok(s) => s,
         Err(_) => return,
@@ -966,28 +1091,14 @@ fn handle_client(
                 write_http_json(&mut stream, "400 Bad Request", r#"{"error":"invalid body"}"#, None);
                 return;
             }
-            let Some(body) = read_exact_bounded(&mut reader, content_length, deadline) else {
-                log_api_receiving(
-                    "POST",
-                    "/pair",
-                    &local_target,
-                    &remote,
-                    "400 Bad Request",
-                    Some("incomplete body"),
-                );
-                write_http_json(&mut stream, "400 Bad Request", r#"{"error":"incomplete body"}"#, None);
-                return;
-            };
             let active_tok = get_meta(data_dir, "pairing_token").unwrap_or_default();
             let expires_ms: i64 = get_meta(data_dir, "pairing_expires_ms")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(0);
-            // Immediately invalidate one-time token on first attempt
-            delete_meta(data_dir, "pairing_token");
-            delete_meta(data_dir, "pairing_expires_ms");
-
+            let eph_priv_b64 = get_meta(data_dir, "pairing_eph_priv_b64").unwrap_or_default();
             let current = now_ms();
-            if active_tok.is_empty() || current > expires_ms {
+            if active_tok.is_empty() || eph_priv_b64.is_empty() || current > expires_ms {
+                clear_pairing_session(data_dir);
                 log_api_receiving(
                     "POST",
                     "/pair",
@@ -1024,7 +1135,60 @@ fn handle_client(
             }
             let iv = headers.get("x-sync-iv").map(String::as_str).unwrap_or("");
             let eph_pk = headers.get("x-sync-eph-pk").map(String::as_str).unwrap_or("");
-            let Ok(pair_key) = identity.derive_hkdf_aes_key_b64(
+            let dev_id = headers.get("x-device-id").map(String::as_str).unwrap_or("");
+            let ts_str = headers.get("x-sync-ts").map(String::as_str).unwrap_or("");
+            let nonce = headers.get("x-sync-nonce").map(String::as_str).unwrap_or("");
+            let sig = headers.get("x-sync-sig").map(String::as_str).unwrap_or("");
+            let Ok(ts_ms) = ts_str.parse::<i64>() else {
+                log_api_receiving(
+                    "POST",
+                    "/pair",
+                    &local_target,
+                    &remote,
+                    "401 Unauthorized",
+                    Some("invalid timestamp"),
+                );
+                write_http_json(&mut stream, "401 Unauthorized", r#"{"error":"invalid timestamp"}"#, None);
+                return;
+            };
+            if (current - ts_ms).abs() > MAX_CLOCK_SKEW_MS {
+                log_api_receiving(
+                    "POST",
+                    "/pair",
+                    &local_target,
+                    &remote,
+                    "401 Unauthorized",
+                    Some("timestamp out of window"),
+                );
+                write_http_json(&mut stream, "401 Unauthorized", r#"{"error":"timestamp out of window"}"#, None);
+                return;
+            }
+            if dev_id.trim().is_empty()
+                || nonce.trim().is_empty()
+                || nonce.len() > MAX_NONCE_LEN
+                || sig.trim().is_empty()
+                || iv.trim().is_empty()
+                || eph_pk.trim().is_empty()
+            {
+                log_api_receiving(
+                    "POST",
+                    "/pair",
+                    &local_target,
+                    &remote,
+                    "401 Unauthorized",
+                    Some("missing pairing auth headers"),
+                );
+                write_http_json(
+                    &mut stream,
+                    "401 Unauthorized",
+                    r#"{"error":"missing pairing auth headers"}"#,
+                    None,
+                );
+                return;
+            }
+
+            let Ok(pair_key) = derive_ecdh_hkdf_aes_key_b64(
+                &eph_priv_b64,
                 eph_pk,
                 active_tok.as_bytes(),
                 b"ramnotes-pair-v1",
@@ -1040,7 +1204,21 @@ fn handle_client(
                 write_http_json(&mut stream, "400 Bad Request", r#"{"error":"invalid pair eph key"}"#, None);
                 return;
             };
-            let plaintext = match decrypt_aes_gcm(&pair_key, iv, &body) {
+
+            let Some(body) = read_exact_bounded(&mut reader, content_length, deadline) else {
+                log_api_receiving(
+                    "POST",
+                    "/pair",
+                    &local_target,
+                    &remote,
+                    "400 Bad Request",
+                    Some("incomplete body"),
+                );
+                write_http_json(&mut stream, "400 Bad Request", r#"{"error":"incomplete body"}"#, None);
+                return;
+            };
+            let pair_aad = build_aes_aad("REQ", "POST", "/pair", dev_id, ts_ms, nonce);
+            let plaintext = match decrypt_aes_gcm(&pair_key, iv, &body, pair_aad.as_bytes()) {
                 Ok(pt) => pt,
                 Err(_) => {
                     log_api_receiving(
@@ -1085,6 +1263,18 @@ fn handle_client(
                 );
                 return;
             }
+            if req.device_id != dev_id || req.ecdh_public_key.trim() != eph_pk {
+                log_api_receiving(
+                    "POST",
+                    "/pair",
+                    &local_target,
+                    &remote,
+                    "400 Bad Request",
+                    Some("device or ecdh key mismatch"),
+                );
+                write_http_json(&mut stream, "400 Bad Request", r#"{"error":"device or ecdh key mismatch"}"#, None);
+                return;
+            }
             let Ok(pub_bytes) = B64_STD.decode(req.public_key.trim()) else {
                 log_api_receiving(
                     "POST",
@@ -1097,26 +1287,92 @@ fn handle_client(
                 write_http_json(&mut stream, "400 Bad Request", r#"{"error":"invalid public key"}"#, None);
                 return;
             };
-            if compute_device_id(&pub_bytes) != req.device_id {
+            if !is_valid_ecdsa_spki_b64(req.public_key.trim())
+                || compute_device_id(&pub_bytes) != req.device_id
+            {
                 log_api_receiving(
                     "POST",
                     "/pair",
                     &local_target,
                     &remote,
                     "400 Bad Request",
-                    Some("device id mismatch"),
+                    Some("invalid public key or device id mismatch"),
                 );
-                write_http_json(&mut stream, "400 Bad Request", r#"{"error":"device id mismatch"}"#, None);
+                write_http_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    r#"{"error":"invalid public key or device id mismatch"}"#,
+                    None,
+                );
+                return;
+            }
+            if !verify_signature(
+                req.public_key.trim(),
+                "REQ",
+                "POST",
+                "/pair",
+                dev_id,
+                ts_ms,
+                nonce,
+                "aes-256-gcm",
+                iv,
+                &body,
+                sig,
+            ) {
+                log_api_receiving(
+                    "POST",
+                    "/pair",
+                    &local_target,
+                    &remote,
+                    "401 Unauthorized",
+                    Some("invalid proof-of-possession signature"),
+                );
+                write_http_json(
+                    &mut stream,
+                    "401 Unauthorized",
+                    r#"{"error":"invalid proof-of-possession signature"}"#,
+                    None,
+                );
+                return;
+            }
+            if let Some((existing_pk, _)) = get_trusted_peer_keys(data_dir, &req.device_id) {
+                if existing_pk.trim() != req.public_key.trim() {
+                    log_api_receiving(
+                        "POST",
+                        "/pair",
+                        &local_target,
+                        &remote,
+                        "409 Conflict",
+                        Some("device id collision with existing trusted peer"),
+                    );
+                    write_http_json(
+                        &mut stream,
+                        "409 Conflict",
+                        r#"{"error":"device id already bound to another key"}"#,
+                        None,
+                    );
+                    return;
+                }
+            }
+            let scoped_nonce = format!("{dev_id}:{nonce}");
+            if !nonces.check_and_record(&scoped_nonce, current)
+                || !check_and_record_nonce_db(data_dir, &scoped_nonce, current, MAX_CLOCK_SKEW_MS * 2)
+            {
+                log_api_receiving(
+                    "POST",
+                    "/pair",
+                    &local_target,
+                    &remote,
+                    "401 Unauthorized",
+                    Some("replayed nonce"),
+                );
+                write_http_json(&mut stream, "401 Unauthorized", r#"{"error":"replayed nonce"}"#, None);
                 return;
             }
 
-            let ecdh_pub = if req.ecdh_public_key.trim().is_empty() {
-                req.public_key.trim()
-            } else {
-                req.ecdh_public_key.trim()
-            };
-            let shared_key_b64 = match identity.derive_hkdf_aes_key_b64(
-                ecdh_pub,
+            let shared_key_b64 = match derive_ecdh_hkdf_aes_key_b64(
+                &eph_priv_b64,
+                eph_pk,
                 active_tok.as_bytes(),
                 b"ramnotes-shared-v1",
             ) {
@@ -1134,6 +1390,8 @@ fn handle_client(
                     return;
                 }
             };
+            // Consume one-time pairing session only after full authentication & key derivation succeed.
+            clear_pairing_session(data_dir);
 
             upsert_trusted_peer(
                 data_dir,
@@ -1171,63 +1429,11 @@ fn handle_client(
                     "200 OK",
                     Some(&format!("peer={}", req.device_id)),
                 );
-                write_http_json(&mut stream, "200 OK", &json, Some(identity));
-            }
-        }
-        ("GET", "/state") => {
-            let shared_key = match verify_incoming_headers(data_dir, &headers, b"", nonces) {
-                Ok((_, sk, _)) => sk,
-                Err(reason) => {
-                    log_api_receiving(
-                        "GET",
-                        "/state",
-                        &local_target,
-                        &remote,
-                        "401 Unauthorized",
-                        Some(reason),
-                    );
-                    write_http_json(
-                        &mut stream,
-                        "401 Unauthorized",
-                        &format!(r#"{{"error":"{reason}"}}"#),
-                        None,
-                    );
-                    return;
-                }
-            };
-            if shared_key.is_empty() {
-                log_api_receiving(
-                    "GET",
-                    "/state",
-                    &local_target,
-                    &remote,
-                    "401 Unauthorized",
-                    Some("shared key required"),
-                );
                 write_http_json(
                     &mut stream,
-                    "401 Unauthorized",
-                    r#"{"error":"shared key required (re-pair)"}"#,
-                    None,
-                );
-                return;
-            }
-            let local = load_state(data_dir);
-            if let Ok(json) = serde_json::to_string(&local) {
-                log_api_receiving(
-                    "GET",
-                    "/state",
-                    &local_target,
-                    &remote,
                     "200 OK",
-                    Some(&format!("bytes={}", json.len())),
-                );
-                write_http_encrypted(
-                    &mut stream,
-                    "200 OK",
-                    json.as_bytes(),
-                    identity,
-                    Some(&shared_key),
+                    &json,
+                    Some((identity, "POST", "/pair")),
                 );
             }
         }
@@ -1244,6 +1450,26 @@ fn handle_client(
                 write_http_json(&mut stream, "400 Bad Request", r#"{"error":"invalid body size"}"#, None);
                 return;
             }
+            let pre = match precheck_sync_headers(data_dir, &headers) {
+                Ok(p) => p,
+                Err(reason) => {
+                    log_api_receiving(
+                        "POST",
+                        "/sync",
+                        &local_target,
+                        &remote,
+                        "401 Unauthorized",
+                        Some(reason),
+                    );
+                    write_http_json(
+                        &mut stream,
+                        "401 Unauthorized",
+                        &format!(r#"{{"error":"{reason}"}}"#),
+                        None,
+                    );
+                    return;
+                }
+            };
             let Some(body) = read_exact_bounded(&mut reader, content_length, deadline) else {
                 log_api_receiving(
                     "POST",
@@ -1256,59 +1482,25 @@ fn handle_client(
                 write_http_json(&mut stream, "400 Bad Request", r#"{"error":"incomplete body"}"#, None);
                 return;
             };
-            let (peer_id, shared_key, req_nonce) =
-                match verify_incoming_headers(data_dir, &headers, &body, nonces) {
-                    Ok(triple) => triple,
-                    Err(reason) => {
-                        log_api_receiving(
-                            "POST",
-                            "/sync",
-                            &local_target,
-                            &remote,
-                            "401 Unauthorized",
-                            Some(reason),
-                        );
-                        write_http_json(
-                            &mut stream,
-                            "401 Unauthorized",
-                            &format!(r#"{{"error":"{reason}"}}"#),
-                            None,
-                        );
-                        return;
-                    }
-                };
-
-            if shared_key.is_empty() {
+            if let Err(reason) = verify_sync_sig_and_record_nonce(data_dir, &pre, &body, nonces) {
                 log_api_receiving(
                     "POST",
                     "/sync",
                     &local_target,
                     &remote,
                     "401 Unauthorized",
-                    Some("shared key required"),
+                    Some(reason),
                 );
                 write_http_json(
                     &mut stream,
                     "401 Unauthorized",
-                    r#"{"error":"shared key required (re-pair)"}"#,
+                    &format!(r#"{{"error":"{reason}"}}"#),
                     None,
                 );
                 return;
             }
-            let iv = headers.get("x-sync-iv").map(String::as_str).unwrap_or("");
-            if headers.get("x-sync-enc").map(String::as_str) != Some("aes-256-gcm") || iv.is_empty() {
-                log_api_receiving(
-                    "POST",
-                    "/sync",
-                    &local_target,
-                    &remote,
-                    "401 Unauthorized",
-                    Some("encryption required"),
-                );
-                write_http_json(&mut stream, "401 Unauthorized", r#"{"error":"encryption required"}"#, None);
-                return;
-            }
-            let Ok(msg_key) = hkdf_derive_b64(&shared_key, req_nonce.as_bytes(), b"ramnotes-sync-v1") else {
+
+            let Ok(msg_key) = hkdf_derive_b64(&pre.shared_key_b64, pre.nonce.as_bytes(), b"ramnotes-sync-v1") else {
                 log_api_receiving(
                     "POST",
                     "/sync",
@@ -1320,7 +1512,8 @@ fn handle_client(
                 write_http_json(&mut stream, "401 Unauthorized", r#"{"error":"hkdf failed"}"#, None);
                 return;
             };
-            let plaintext = match decrypt_aes_gcm(&msg_key, iv, &body) {
+            let req_aad = build_aes_aad("REQ", "POST", "/sync", &pre.dev_id, pre.ts_ms, &pre.nonce);
+            let plaintext = match decrypt_aes_gcm(&msg_key, &pre.iv, &body, req_aad.as_bytes()) {
                 Ok(pt) => pt,
                 Err(_) => {
                     log_api_receiving(
@@ -1348,6 +1541,8 @@ fn handle_client(
                 write_http_json(&mut stream, "400 Bad Request", r#"{"error":"invalid json"}"#, None);
                 return;
             };
+            let peer_id = pre.dev_id;
+            let shared_key = pre.shared_key_b64;
             let local = load_state(data_dir);
             let merged = local.merge_with(&remote_state, now_ms());
             if !merged.same_sync_content(&local) {
@@ -1388,6 +1583,8 @@ fn handle_client(
                 write_http_encrypted(
                     &mut stream,
                     "200 OK",
+                    "POST",
+                    "/sync",
                     json.as_bytes(),
                     identity,
                     Some(&shared_key),
@@ -1411,30 +1608,35 @@ fn handle_client(
 fn write_http_encrypted(
     stream: &mut TcpStream,
     status: &str,
+    method: &str,
+    path: &str,
     plaintext: &[u8],
     identity: &DeviceIdentity,
     enc_key: Option<&str>,
 ) {
     let nonce = random_hex_16();
-    let (content_type, enc_headers, wire_body) = match enc_key {
+    let ts = now_ms();
+    let (content_type, enc_name, iv_val, enc_headers, wire_body) = match enc_key {
         Some(k) => {
             let Ok(msg_key) = hkdf_derive_b64(k, nonce.as_bytes(), b"ramnotes-sync-v1") else {
                 return;
             };
-            match encrypt_aes_gcm(&msg_key, plaintext) {
+            let aad = build_aes_aad("RESP", method, path, &identity.device_id, ts, &nonce);
+            match encrypt_aes_gcm(&msg_key, plaintext, aad.as_bytes()) {
                 Ok((iv_b64, ct)) => (
                     "application/octet-stream",
+                    "aes-256-gcm",
+                    iv_b64.clone(),
                     format!("X-Sync-Enc: aes-256-gcm\r\nX-Sync-Iv: {iv_b64}\r\n"),
                     ct,
                 ),
                 Err(_) => return,
             }
         }
-        None => ("application/json", String::new(), plaintext.to_vec()),
+        None => ("application/json", "", String::new(), String::new(), plaintext.to_vec()),
     };
 
-    let ts = now_ms();
-    let sig = identity.sign_payload(ts, &nonce, &wire_body);
+    let sig = identity.sign_payload("RESP", method, path, ts, &nonce, enc_name, &iv_val, &wire_body);
     let header = format!(
         "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{enc_headers}X-Device-Id: {}\r\nX-Sync-Ts: {ts}\r\nX-Sync-Nonce: {nonce}\r\nX-Sync-Sig: {sig}\r\nConnection: close\r\n\r\n",
         wire_body.len(),
@@ -1449,13 +1651,13 @@ fn write_http_json(
     stream: &mut TcpStream,
     status: &str,
     body: &str,
-    sign_with: Option<&DeviceIdentity>,
+    sign_ctx: Option<(&DeviceIdentity, &str, &str)>,
 ) {
     let mut extra_headers = String::new();
-    if let Some(id) = sign_with {
+    if let Some((id, method, path)) = sign_ctx {
         let ts = now_ms();
         let nonce = random_hex_16();
-        let sig = id.sign_payload(ts, &nonce, body.as_bytes());
+        let sig = id.sign_payload("RESP", method, path, ts, &nonce, "", "", body.as_bytes());
         extra_headers = format!(
             "X-Device-Id: {}\r\nX-Sync-Ts: {ts}\r\nX-Sync-Nonce: {nonce}\r\nX-Sync-Sig: {sig}\r\n",
             id.device_id
@@ -1531,13 +1733,23 @@ fn execute_sync_with_peer(
         .ok_or_else(|| format!("No unambiguous paired peer key for {addr} (scan QR to pair)"))?;
 
     let nonce = random_hex_16();
+    let ts = now_ms();
     let msg_key = hkdf_derive_b64(&target_peer, nonce.as_bytes(), b"ramnotes-sync-v1")?;
-    let (iv_b64, wire_body) = encrypt_aes_gcm(&msg_key, &plaintext_body)?;
+    let req_aad = build_aes_aad("REQ", "POST", "/sync", &identity.device_id, ts, &nonce);
+    let (iv_b64, wire_body) = encrypt_aes_gcm(&msg_key, &plaintext_body, req_aad.as_bytes())?;
     let content_type = "application/octet-stream";
     let enc_headers = format!("X-Sync-Enc: aes-256-gcm\r\nX-Sync-Iv: {iv_b64}\r\n");
 
-    let ts = now_ms();
-    let sig = identity.sign_payload(ts, &nonce, &wire_body);
+    let sig = identity.sign_payload(
+        "REQ",
+        "POST",
+        "/sync",
+        ts,
+        &nonce,
+        "aes-256-gcm",
+        &iv_b64,
+        &wire_body,
+    );
     let req_head = format!(
         "POST /sync HTTP/1.1\r\nHost: {addr}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{enc_headers}X-Device-Id: {}\r\nX-Sync-Ts: {ts}\r\nX-Sync-Nonce: {nonce}\r\nX-Sync-Sig: {sig}\r\nConnection: close\r\n\r\n",
         wire_body.len(),
@@ -1628,33 +1840,53 @@ fn execute_sync_with_peer(
         return Err("Peer response timestamp out of window".to_string());
     }
     let resp_nonce = resp_headers.get("x-sync-nonce").map(String::as_str).unwrap_or("");
-    if !client_nonce_cache().check_and_record(resp_nonce, resp_now)
-        || !check_and_record_nonce_db(data_dir, resp_nonce, resp_now, MAX_CLOCK_SKEW_MS * 2)
-    {
-        log_api_requesting("POST", "/sync", addr, "FAIL", Some("replayed nonce"));
-        return Err("Replayed peer response nonce".to_string());
+    if resp_nonce.trim().is_empty() || resp_nonce.len() > MAX_NONCE_LEN {
+        log_api_requesting("POST", "/sync", addr, "FAIL", Some("invalid peer nonce"));
+        return Err("Invalid peer response nonce".to_string());
     }
     let resp_sig = resp_headers.get("x-sync-sig").map(String::as_str).unwrap_or("");
+    let iv = resp_headers.get("x-sync-iv").map(String::as_str).unwrap_or("");
+    let resp_enc = resp_headers.get("x-sync-enc").map(String::as_str).unwrap_or("");
+    if resp_enc != "aes-256-gcm" || iv.is_empty() {
+        log_api_requesting("POST", "/sync", addr, "FAIL", Some("unencrypted response"));
+        return Err("Peer response was not encrypted".to_string());
+    }
     let Some((pub_b64, shared_key)) = get_trusted_peer_keys(data_dir, peer_id) else {
         log_api_requesting("POST", "/sync", addr, "FAIL", Some("untrusted peer"));
         return Err("Peer device is not in trusted_peers (scan QR to pair)".to_string());
     };
-    if !verify_signature(&pub_b64, resp_ts, resp_nonce, resp_body, resp_sig) {
-        log_api_requesting("POST", "/sync", addr, "FAIL", Some("invalid peer signature"));
-        return Err("Peer response signature verification failed".to_string());
-    }
-
     if shared_key.is_empty() {
         log_api_requesting("POST", "/sync", addr, "FAIL", Some("missing shared key"));
         return Err("Trusted peer lacks shared encryption key (re-pair via QR)".to_string());
     }
-    let iv = resp_headers.get("x-sync-iv").map(String::as_str).unwrap_or("");
-    if resp_headers.get("x-sync-enc").map(String::as_str) != Some("aes-256-gcm") || iv.is_empty() {
-        log_api_requesting("POST", "/sync", addr, "FAIL", Some("unencrypted response"));
-        return Err("Peer response was not encrypted".to_string());
+    // Verify signature BEFORE recording nonce in memory/SQLite.
+    if !verify_signature(
+        &pub_b64,
+        "RESP",
+        "POST",
+        "/sync",
+        peer_id,
+        resp_ts,
+        resp_nonce,
+        resp_enc,
+        iv,
+        resp_body,
+        resp_sig,
+    ) {
+        log_api_requesting("POST", "/sync", addr, "FAIL", Some("invalid peer signature"));
+        return Err("Peer response signature verification failed".to_string());
     }
+    let scoped_resp_nonce = format!("{peer_id}:{resp_nonce}");
+    if !client_nonce_cache().check_and_record(&scoped_resp_nonce, resp_now)
+        || !check_and_record_nonce_db(data_dir, &scoped_resp_nonce, resp_now, MAX_CLOCK_SKEW_MS * 2)
+    {
+        log_api_requesting("POST", "/sync", addr, "FAIL", Some("replayed nonce"));
+        return Err("Replayed peer response nonce".to_string());
+    }
+
     let resp_msg_key = hkdf_derive_b64(&shared_key, resp_nonce.as_bytes(), b"ramnotes-sync-v1")?;
-    let resp_plaintext = match decrypt_aes_gcm(&resp_msg_key, iv, resp_body) {
+    let resp_aad = build_aes_aad("RESP", "POST", "/sync", peer_id, resp_ts, resp_nonce);
+    let resp_plaintext = match decrypt_aes_gcm(&resp_msg_key, iv, resp_body, resp_aad.as_bytes()) {
         Ok(pt) => pt,
         Err(e) => {
             log_api_requesting("POST", "/sync", addr, "FAIL", Some(&e));
@@ -1897,14 +2129,14 @@ pub fn run_daemon(data_dir: &Path) {
         }
     });
 
-    let active_conns = Arc::new(AtomicUsize::new(0));
+    let conn_tracker = ConnTracker::new();
     for incoming in listener.incoming() {
         let Ok(mut stream) = incoming else { continue };
-        let Some(slot) = try_acquire_conn_slot(&active_conns) else {
-            let remote = stream
-                .peer_addr()
-                .map(|a| a.ip().to_string())
-                .unwrap_or_else(|_| "unknown".to_string());
+        let remote = stream
+            .peer_addr()
+            .map(normalize_remote_ip)
+            .unwrap_or_else(|_| "unknown".to_string());
+        let Some(slot) = conn_tracker.try_acquire(&remote) else {
             log_api_receiving(
                 "ANY",
                 "*",
@@ -1985,6 +2217,7 @@ pub fn restart_systemd_daemon() -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::models::{TaskBucket, TaskNote};
+    use std::sync::atomic::AtomicUsize;
 
     fn make_task(id: &str, title: &str, ts: i64) -> TaskNote {
         TaskNote {
@@ -2103,8 +2336,9 @@ mod tests {
                 paired_at_ms: now_ms(),
             },
         );
-        set_meta(&base, "pairing_token", "tok123");
-        set_meta(&base, "pairing_expires_ms", &(now_ms() + 60_000).to_string());
+        let uri = create_pairing_uri(&base, "127.0.0.1", 47474).unwrap();
+        assert!(uri.contains("epk="));
+        let tok = get_meta(&base, "pairing_token").unwrap();
 
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -2112,10 +2346,10 @@ mod tests {
         let handle = start_sync_server(port, base.clone(), Arc::new(|| {})).unwrap();
         std::thread::sleep(Duration::from_millis(40));
 
-        // 1) Plaintext /pair must return 401
+        // 1) Plaintext /pair must return 401 AND must NOT burn the pairing token
         let mut s1 = TcpStream::connect(("127.0.0.1", port)).unwrap();
         let body = format!(
-            r#"{{"deviceId":"{}","label":"X","publicKey":"{}","token":"tok123"}}"#,
+            r#"{{"deviceId":"{}","label":"X","publicKey":"{}","token":"{tok}"}}"#,
             id_cli.device_id,
             id_cli.public_key_b64()
         );
@@ -2128,15 +2362,16 @@ mod tests {
         let mut resp1 = String::new();
         s1.read_to_string(&mut resp1).unwrap();
         assert!(resp1.contains("401 Unauthorized"));
+        assert_eq!(get_meta(&base, "pairing_token").as_deref(), Some(tok.as_str()));
 
-        // 2) Signed /state with empty shared_key must return 401
+        // 2) Signed /sync with empty shared_key must return 401 and NOT insert into seen_nonces
         let ts = now_ms();
         let nonce = random_hex_16();
-        let sig = id_cli.sign_payload(ts, &nonce, b"");
+        let sig = id_cli.sign_payload("REQ", "POST", "/sync", ts, &nonce, "aes-256-gcm", "AAAA", b"{}");
         let mut s2 = TcpStream::connect(("127.0.0.1", port)).unwrap();
         write!(
             s2,
-            "GET /state HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Device-Id: {}\r\nX-Sync-Ts: {ts}\r\nX-Sync-Nonce: {nonce}\r\nX-Sync-Sig: {sig}\r\n\r\n",
+            "POST /sync HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\nX-Sync-Enc: aes-256-gcm\r\nX-Sync-Iv: AAAA\r\nX-Device-Id: {}\r\nX-Sync-Ts: {ts}\r\nX-Sync-Nonce: {nonce}\r\nX-Sync-Sig: {sig}\r\n\r\n{{}}",
             id_cli.device_id
         )
         .unwrap();
@@ -2144,6 +2379,127 @@ mod tests {
         s2.read_to_string(&mut resp2).unwrap();
         assert!(resp2.contains("401 Unauthorized"));
         assert!(!resp2.contains(&id_srv.device_id));
+
+        // 3) Unused GET /state endpoint must return 404
+        let mut s3 = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(s3, "GET /state HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
+        let mut resp3 = String::new();
+        s3.read_to_string(&mut resp3).unwrap();
+        assert!(resp3.contains("404 Not Found"));
+
+        // 4) Unauthenticated /sync with fake nonce must NOT record nonce in seen_nonces DB
+        let fake_nonce = random_hex_16();
+        let mut s4 = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(
+            s4,
+            "POST /sync HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\nX-Sync-Enc: aes-256-gcm\r\nX-Sync-Iv: AAAA\r\nX-Device-Id: untrusted_dev\r\nX-Sync-Ts: {ts}\r\nX-Sync-Nonce: {fake_nonce}\r\nX-Sync-Sig: badsig\r\n\r\n{{}}"
+        )
+        .unwrap();
+        let mut resp4 = String::new();
+        s4.read_to_string(&mut resp4).unwrap();
+        assert!(resp4.contains("401 Unauthorized"));
+        let conn = open_db(&base).unwrap();
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM seen_nonces", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+
+        handle.stop();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn authenticated_pairing_uses_ephemeral_ecdh_and_verifies_pop_signature() {
+        let base = std::env::temp_dir().join(format!("ram_notes_pair_e2e_{}", now_ms()));
+        let dir_srv = base.join("srv");
+        let dir_cli = base.join("cli");
+        let _ = std::fs::remove_dir_all(&base);
+
+        let id_srv = DeviceIdentity::load_or_create(&dir_srv).unwrap();
+        let id_cli = DeviceIdentity::load_or_create(&dir_cli).unwrap();
+        let uri = create_pairing_uri(&dir_srv, "127.0.0.1", 47474).unwrap();
+        let query = uri.split_once('?').unwrap().1;
+        let params: HashMap<&str, &str> = query
+            .split('&')
+            .filter_map(|kv| kv.split_once('='))
+            .collect();
+        let epk_std = crate::crypto::decode_b64url_to_std(params["epk"]).unwrap();
+        let tok = params["tok"];
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let handle = start_sync_server(port, dir_srv.clone(), Arc::new(|| {})).unwrap();
+        std::thread::sleep(Duration::from_millis(40));
+
+        let (cli_eph_sk, cli_eph_pk_url) = generate_ephemeral_ecdh_pair().unwrap();
+        let cli_eph_pk_std = crate::crypto::decode_b64url_to_std(&cli_eph_pk_url).unwrap();
+        let pair_key = derive_ecdh_hkdf_aes_key_b64(
+            &cli_eph_sk,
+            &epk_std,
+            tok.as_bytes(),
+            b"ramnotes-pair-v1",
+        )
+        .unwrap();
+        let expected_shared = derive_ecdh_hkdf_aes_key_b64(
+            &cli_eph_sk,
+            &epk_std,
+            tok.as_bytes(),
+            b"ramnotes-shared-v1",
+        )
+        .unwrap();
+
+        let req_json = serde_json::json!({
+            "deviceId": id_cli.device_id,
+            "label": "Android",
+            "publicKey": id_cli.public_key_b64(),
+            "ecdhPublicKey": cli_eph_pk_std,
+            "token": tok,
+        })
+        .to_string();
+
+        // Attempt 1: valid encryption & token, but wrong PoP signature -> must fail 401 and keep token
+        let ts1 = now_ms();
+        let nonce1 = random_hex_16();
+        let aad1 = build_aes_aad("REQ", "POST", "/pair", &id_cli.device_id, ts1, &nonce1);
+        let (iv1, ct1) = encrypt_aes_gcm(&pair_key, req_json.as_bytes(), aad1.as_bytes()).unwrap();
+        let bad_sig = id_srv.sign_payload("REQ", "POST", "/pair", ts1, &nonce1, "aes-256-gcm", &iv1, &ct1);
+        let mut s_bad = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(
+            s_bad,
+            "POST /pair HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nX-Sync-Enc: aes-256-gcm\r\nX-Sync-Iv: {iv1}\r\nX-Sync-Eph-Pk: {cli_eph_pk_std}\r\nX-Device-Id: {}\r\nX-Sync-Ts: {ts1}\r\nX-Sync-Nonce: {nonce1}\r\nX-Sync-Sig: {bad_sig}\r\nConnection: close\r\n\r\n",
+            ct1.len(),
+            id_cli.device_id
+        )
+        .unwrap();
+        s_bad.write_all(&ct1).unwrap();
+        let mut resp_bad = String::new();
+        s_bad.read_to_string(&mut resp_bad).unwrap();
+        assert!(resp_bad.contains("401 Unauthorized"));
+
+        // Attempt 2: valid PoP signature -> succeeds 200 OK and consumes pairing session
+        let ts2 = now_ms();
+        let nonce2 = random_hex_16();
+        let aad2 = build_aes_aad("REQ", "POST", "/pair", &id_cli.device_id, ts2, &nonce2);
+        let (iv2, ct2) = encrypt_aes_gcm(&pair_key, req_json.as_bytes(), aad2.as_bytes()).unwrap();
+        let good_sig = id_cli.sign_payload("REQ", "POST", "/pair", ts2, &nonce2, "aes-256-gcm", &iv2, &ct2);
+        let mut s_ok = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(
+            s_ok,
+            "POST /pair HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nX-Sync-Enc: aes-256-gcm\r\nX-Sync-Iv: {iv2}\r\nX-Sync-Eph-Pk: {cli_eph_pk_std}\r\nX-Device-Id: {}\r\nX-Sync-Ts: {ts2}\r\nX-Sync-Nonce: {nonce2}\r\nX-Sync-Sig: {good_sig}\r\nConnection: close\r\n\r\n",
+            ct2.len(),
+            id_cli.device_id
+        )
+        .unwrap();
+        s_ok.write_all(&ct2).unwrap();
+        let mut resp_ok = String::new();
+        s_ok.read_to_string(&mut resp_ok).unwrap();
+        assert!(resp_ok.contains("200 OK"));
+        assert!(get_meta(&dir_srv, "pairing_token").is_none());
+        assert!(get_meta(&dir_srv, "pairing_eph_priv_b64").is_none());
+
+        let (_, stored_sk) = get_trusted_peer_keys(&dir_srv, &id_cli.device_id).unwrap();
+        assert_eq!(stored_sk, expected_shared);
 
         handle.stop();
         let _ = std::fs::remove_dir_all(&base);

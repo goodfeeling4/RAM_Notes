@@ -2804,7 +2804,9 @@ fn open_sync_dialog(ctx: &Rc<AppCtx>) {
     };
     let on_close = {
         let server_handle = server_handle.clone();
+        let data_dir_c = ctx.data_dir.clone();
         Rc::new(move || {
+            crate::sync::clear_pairing_session(&data_dir_c);
             if let Some(h) = server_handle.borrow_mut().take() {
                 h.stop();
             }
@@ -3017,8 +3019,8 @@ fn build_qr_widget(payload: &str, caption: &str) -> GtkBox {
         let width = code.width();
         let colors = code.to_colors();
         let area = gtk4::DrawingArea::new();
-        area.set_content_width(176);
-        area.set_content_height(176);
+        area.set_content_width(216);
+        area.set_content_height(216);
         area.set_halign(Align::Center);
         area.set_draw_func(move |_, cr, w, h| {
             cr.set_source_rgb(1.0, 1.0, 1.0);

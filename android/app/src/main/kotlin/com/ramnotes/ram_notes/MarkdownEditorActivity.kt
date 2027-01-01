@@ -311,6 +311,17 @@ class MarkdownEditorActivity : Activity() {
                         )
                     }.getOrNull()
                 }
+                if (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)) {
+                    // Block external network fetches from synced Markdown previews (tracking pixels / LAN SSRF).
+                    return WebResourceResponse(
+                        "text/plain",
+                        "utf-8",
+                        403,
+                        "Blocked",
+                        emptyMap(),
+                        java.io.ByteArrayInputStream(ByteArray(0))
+                    )
+                }
                 return super.shouldInterceptRequest(view, request)
             }
 

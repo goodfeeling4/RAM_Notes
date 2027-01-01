@@ -139,4 +139,18 @@ class MarkdownEngineTest {
         assertTrue(html.contains("┌───────────────────────┐"))
         assertTrue(html.contains("apps/api (Hono)"))
     }
+
+    @Test
+    fun renderBodyHtml_handlesMalformedUnclosedTagsAtEofWithoutCrashing() {
+        val cases = listOf(
+            "<div>\n<p",
+            "<div>\n<p title=\"unclosed",
+            "<div>\n<script",
+            "<a href=\"https://example.com\">ok</a><b"
+        )
+        for (md in cases) {
+            val out = MarkdownEngine.renderBodyHtml(md, bridgeToken = "tok")
+            assertFalse(out.contains("<script"))
+        }
+    }
 }

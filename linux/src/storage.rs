@@ -415,23 +415,14 @@ pub fn clear_trusted_peers(dir: &Path) {
 }
 
 pub fn check_and_record_nonce_db(dir: &Path, nonce: &str, now_ms: i64, ttl_ms: i64) -> bool {
-    if nonce.trim().is_empty() {
+    if nonce.trim().is_empty() || nonce.len() > 160 {
         return false;
     }
     let Ok(conn) = open_db(dir) else {
         return false;
     };
     let _ = conn.execute("DELETE FROM seen_nonces WHERE expires_at_ms < ?1", params![now_ms]);
-    let exists: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM seen_nonces WHERE nonce = ?1",
-            params![nonce],
-            |r| r.get(0),
-        )
-        .unwrap_or(1);
-    if exists > 0 {
-        return false;
-    }
+    // Atomic PRIMARY KEY insert avoids TOCTOU race between SELECT and INSERT across threads/processes.
     conn.execute(
         "INSERT INTO seen_nonces(nonce, expires_at_ms) VALUES(?1, ?2)",
         params![nonce, now_ms + ttl_ms],

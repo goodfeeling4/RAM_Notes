@@ -19,6 +19,22 @@ android {
         versionName = "1.0.0"
     }
 
+    signingConfigs {
+        val storePath = System.getenv("RAM_NOTES_KEYSTORE_FILE")
+            ?: (project.findProperty("ramNotesKeystoreFile") as String?)
+        if (!storePath.isNullOrBlank()) {
+            create("release") {
+                storeFile = file(storePath)
+                storePassword = System.getenv("RAM_NOTES_KEYSTORE_PASSWORD")
+                    ?: (project.findProperty("ramNotesKeystorePassword") as String?)
+                keyAlias = System.getenv("RAM_NOTES_KEY_ALIAS")
+                    ?: (project.findProperty("ramNotesKeyAlias") as String?)
+                keyPassword = System.getenv("RAM_NOTES_KEY_PASSWORD")
+                    ?: (project.findProperty("ramNotesKeyPassword") as String?)
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -27,7 +43,10 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("debug")
+            val relSigning = signingConfigs.findByName("release")
+            if (relSigning != null) {
+                signingConfig = relSigning
+            }
         }
     }
 

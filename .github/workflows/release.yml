@@ -36,12 +36,32 @@ jobs:
         with:
           gradle-version: '9.5.0'
 
+      - name: Validate & decode Android release keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.RAM_NOTES_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.RAM_NOTES_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RAM_NOTES_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.RAM_NOTES_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
+            echo "ERROR: Missing Android release signing secrets (RAM_NOTES_KEYSTORE_BASE64, RAM_NOTES_KEYSTORE_PASSWORD, RAM_NOTES_KEY_ALIAS, RAM_NOTES_KEY_PASSWORD)."
+            exit 1
+          fi
+          echo "$KEYSTORE_B64" | base64 --decode > "${RUNNER_TEMP}/release.keystore"
+          echo "RAM_NOTES_KEYSTORE_FILE=${RUNNER_TEMP}/release.keystore" >> "$GITHUB_ENV"
+
       - name: Build release APK
         working-directory: android
+        env:
+          RAM_NOTES_KEYSTORE_PASSWORD: ${{ secrets.RAM_NOTES_KEYSTORE_PASSWORD }}
+          RAM_NOTES_KEY_ALIAS: ${{ secrets.RAM_NOTES_KEY_ALIAS }}
+          RAM_NOTES_KEY_PASSWORD: ${{ secrets.RAM_NOTES_KEY_PASSWORD }}
         run: gradle :app:assembleRelease --no-daemon
 
       - name: Stage APK artifact
-        run: cp android/app/build/outputs/apk/release/app-release.apk RAM-Notes-android.apk
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk RAM-Notes-android.apk
+          rm -f "${RUNNER_TEMP}/release.keystore"
 
       - uses: actions/upload-artifact@v4
         with:

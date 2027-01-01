@@ -344,7 +344,7 @@ class RamNotesDbHelper(context: Context) :
 
     @Synchronized
     fun checkAndRecordNonce(nonce: String, nowMs: Long, ttlMs: Long): Boolean {
-        if (nonce.isBlank()) return false
+        if (nonce.isBlank() || nonce.length > 160) return false
         val db = writableDatabase
         db.delete("seen_nonces", "expires_at_ms < ?", arrayOf(nowMs.toString()))
         db.rawQuery("SELECT COUNT(*) FROM seen_nonces WHERE nonce = ?", arrayOf(nonce)).use { c ->

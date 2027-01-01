@@ -796,6 +796,14 @@ function mdScrollToAnchor(slug) {
                 continue
             }
             val tagEnd = findTagClose(html, j)
+            if (tagEnd < j) {
+                if (!isClosing && tagName in BLOCKED_CONTAINER_TAGS) {
+                    break
+                }
+                out.append("&lt;")
+                i++
+                continue
+            }
             if (!isClosing && tagName in BLOCKED_CONTAINER_TAGS) {
                 val closeTagIdx = findClosingContainerTag(html, tagEnd + 1, tagName)
                 i = if (closeTagIdx >= 0) closeTagIdx else n
@@ -841,7 +849,7 @@ function mdScrollToAnchor(slug) {
             }
             i++
         }
-        return html.length - 1
+        return -1
     }
 
     private fun findClosingContainerTag(html: String, start: Int, tagName: String): Int {

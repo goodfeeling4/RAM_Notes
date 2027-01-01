@@ -81,9 +81,18 @@ object DeviceIdentity {
         return Base64.encodeToString(pubBytes, Base64.NO_WRAP).also { cachedPublicKeyB64 = it }
     }
 
-    fun signPayload(tsMs: Long, nonce: String, body: ByteArray): String {
+    fun signPayload(
+        direction: String,
+        method: String,
+        path: String,
+        tsMs: Long,
+        nonce: String,
+        enc: String,
+        iv: String,
+        body: ByteArray
+    ): String {
         val priv: PrivateKey = ensureKeyPair().privateKey
-        val msg = buildSigningMessage(tsMs, nonce, body)
+        val msg = buildSigningMessage(direction, method, path, getDeviceId(), tsMs, nonce, enc, iv, body)
         val sig = Signature.getInstance("SHA256withECDSA").apply {
             initSign(priv)
             update(msg.toByteArray(Charsets.UTF_8))
@@ -91,10 +100,25 @@ object DeviceIdentity {
         return Base64.encodeToString(sig, Base64.NO_WRAP)
     }
 
+    fun isValidEcPublicKey(spkiBytes: ByteArray): Boolean {
+        return try {
+            val pk = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(spkiBytes))
+            pk != null
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun verifySignature(
         spkiB64: String,
+        direction: String,
+        method: String,
+        path: String,
+        senderId: String,
         tsMs: Long,
         nonce: String,
+        enc: String,
+        iv: String,
         body: ByteArray,
         sigB64: String
     ): Boolean {
@@ -102,7 +126,7 @@ object DeviceIdentity {
             val pubBytes = Base64.decode(spkiB64.trim(), Base64.DEFAULT)
             val pubKey = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(pubBytes))
             val sigBytes = Base64.decode(sigB64.trim(), Base64.DEFAULT)
-            val msg = buildSigningMessage(tsMs, nonce, body)
+            val msg = buildSigningMessage(direction, method, path, senderId, tsMs, nonce, enc, iv, body)
             Signature.getInstance("SHA256withECDSA").apply {
                 initVerify(pubKey)
                 update(msg.toByteArray(Charsets.UTF_8))
@@ -136,8 +160,18 @@ object DeviceIdentity {
         return toHex(bytes)
     }
 
-    private fun buildSigningMessage(tsMs: Long, nonce: String, body: ByteArray): String {
-        return "$tsMs:$nonce:${sha256Hex(body)}"
+    private fun buildSigningMessage(
+        direction: String,
+        method: String,
+        path: String,
+        senderId: String,
+        tsMs: Long,
+        nonce: String,
+        enc: String,
+        iv: String,
+        body: ByteArray
+    ): String {
+        return "$direction:$method:$path:$senderId:$tsMs:$nonce:$enc:$iv:${sha256Hex(body)}"
     }
 
     private fun toHex(bytes: ByteArray): String {
@@ -253,11 +287,13 @@ object SyncCipher {
 
     fun unwrapKeyFromStorage(stored: String): String {
         if (stored.isBlank()) return ""
-        if (!stored.startsWith(WRAPPED_PREFIX)) return stored
+        // Reject unwrapped legacy plaintext keys rather than silently downgrading.
+        if (!stored.startsWith(WRAPPED_PREFIX)) return ""
         unwrappedCache[stored]?.let { return it }
         val parts = stored.removePrefix(WRAPPED_PREFIX).split(":", limit = 2)
         if (parts.size != 2) return ""
         val iv = Base64.decode(parts[0], Base64.DEFAULT)
+        if (iv.size != 12) return ""
         val ct = Base64.decode(parts[1], Base64.DEFAULT)
         val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(
@@ -268,7 +304,22 @@ object SyncCipher {
         return String(cipher.doFinal(ct), Charsets.UTF_8).also { unwrappedCache[stored] = it }
     }
 
-    fun encryptAesGcm(aesKeyB64: String, plaintext: ByteArray): Pair<String, ByteArray> {
+    fun buildAesAad(
+        direction: String,
+        method: String,
+        path: String,
+        senderId: String,
+        tsMs: Long,
+        nonce: String
+    ): ByteArray {
+        return "$direction:$method:$path:$senderId:$tsMs:$nonce".toByteArray(Charsets.UTF_8)
+    }
+
+    fun encryptAesGcm(
+        aesKeyB64: String,
+        plaintext: ByteArray,
+        aad: ByteArray = ByteArray(0)
+    ): Pair<String, ByteArray> {
         val keyBytes = Base64.decode(aesKeyB64.trim(), Base64.DEFAULT)
         val iv = ByteArray(12).also { random.nextBytes(it) }
         val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
@@ -277,19 +328,33 @@ object SyncCipher {
             javax.crypto.spec.SecretKeySpec(keyBytes, "AES"),
             javax.crypto.spec.GCMParameterSpec(128, iv)
         )
+        if (aad.isNotEmpty()) {
+            cipher.updateAAD(aad)
+        }
         val ct = cipher.doFinal(plaintext)
         return Base64.encodeToString(iv, Base64.NO_WRAP) to ct
     }
 
-    fun decryptAesGcm(aesKeyB64: String, ivB64: String, ciphertext: ByteArray): ByteArray {
+    fun decryptAesGcm(
+        aesKeyB64: String,
+        ivB64: String,
+        ciphertext: ByteArray,
+        aad: ByteArray = ByteArray(0)
+    ): ByteArray {
         val keyBytes = Base64.decode(aesKeyB64.trim(), Base64.DEFAULT)
         val iv = Base64.decode(ivB64.trim(), Base64.DEFAULT)
+        if (iv.size != 12) {
+            throw IllegalArgumentException("Invalid AES-GCM IV length")
+        }
         val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(
             javax.crypto.Cipher.DECRYPT_MODE,
             javax.crypto.spec.SecretKeySpec(keyBytes, "AES"),
             javax.crypto.spec.GCMParameterSpec(128, iv)
         )
+        if (aad.isNotEmpty()) {
+            cipher.updateAAD(aad)
+        }
         return cipher.doFinal(ciphertext)
     }
 }
